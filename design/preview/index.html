@@ -96,13 +96,6 @@ kbd{font-family:var(--font-mono),monospace;font-size:11px;padding:1px 5px;border
   display:grid;place-items:center;font-size:14px;font-weight:700;
   background:rgba(255,255,255,.94);color:#111;border:3px solid var(--c-accent-danger);
   box-shadow:0 4px 14px rgba(0,0,0,.5)}
-.takeover{height:44px;padding:0 20px;border-radius:var(--radius-pill);border:1px solid var(--c-glass-stroke);
-  background:var(--glass-fill-strong);color:var(--c-text-primary);font:inherit;font-size:14px;font-weight:600;
-  cursor:pointer;display:flex;align-items:center;gap:8px;
-  -webkit-backdrop-filter:blur(calc(var(--blur-md) * var(--glass-blur-k)));backdrop-filter:blur(calc(var(--blur-md) * var(--glass-blur-k)));
-  transition:background var(--dur-instant) var(--ease-standard)}
-.takeover:active{background:var(--c-state-overlay-pressed)}
-.takeover svg{opacity:.8}
 
 .alert{position:absolute;left:50%;top:70px;transform:translate(-50%,-14px);opacity:0;z-index:4;
   display:flex;align-items:center;gap:10px;height:40px;padding:0 16px 0 12px;border-radius:var(--radius-pill);
@@ -259,10 +252,6 @@ input[type=range]:focus-visible{outline:2px solid var(--c-state-focus-ring);outl
       </div>
 
       <div class="speedwrap">
-        <button class="takeover">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 3v4M12 17v4M3 12h4M17 12h4"/><circle cx="12" cy="12" r="3.2"/></svg>
-          接管
-        </button>
         <div class="speedring">
           <svg viewBox="0 0 176 176">
             <defs>
@@ -387,7 +376,7 @@ input[type=range]:focus-visible{outline:2px solid var(--c-state-focus-ring);outl
             </div>
           </div>
           <div class="row">
-            <div class="txt"><b>玻璃不透明度</b><span>卡片/侧栏/浮层的底色浓度，行车中也可调</span></div>
+            <div class="txt"><b>玻璃不透明度</b><span>卡片/侧栏/浮层的底色浓度；行车页最低锁 60%</span></div>
             <div class="ctrl">
               <input type="range" min="30" max="90" step="1" value="55" id="glassAlpha">
               <span class="val" id="glassAlphaVal">55%</span>
@@ -514,6 +503,10 @@ input[type=range]:focus-visible{outline:2px solid var(--c-state-focus-ring);outl
     const a = pct / 100;
     rootStyle.setProperty('--glass-fill', withAlpha(FILL, a));
     rootStyle.setProperty('--glass-fill-strong', withAlpha(FILL_STRONG, Math.min(0.96, a + 0.17)));
+    // 行车页下限 60%：车速/告警必须保住对比度
+    const aOn = Math.max(a, 0.6);
+    scOn.style.setProperty('--glass-fill', withAlpha(FILL, aOn));
+    scOn.style.setProperty('--glass-fill-strong', withAlpha(FILL_STRONG, Math.min(0.96, aOn + 0.17)));
     const el = $('#glassAlpha');
     if (el) el.value = pct;
     $('#glassAlphaVal').textContent = pct + '%';
@@ -747,6 +740,10 @@ input[type=range]:focus-visible{outline:2px solid var(--c-state-focus-ring);outl
     const blurSeg = document.querySelector('[data-blur]');
     blurSeg.querySelectorAll('button')[2].click();
     res.blurStep = cssVar('--glass-blur-k') === '1.4';
+    ga.value = 35;
+    ga.dispatchEvent(new Event('input'));
+    const onFill = getComputedStyle(document.getElementById('sc-onroad')).getPropertyValue('--glass-fill').trim();
+    res.onroadFloor = /0\.6\d*\)/.test(onFill);
     setGlassAlpha(55);
 
     res.tokens = getComputedStyle(document.documentElement).getPropertyValue('--c-glass-sheet').trim();
