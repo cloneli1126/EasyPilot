@@ -11,6 +11,7 @@
     "glass": {
       "fill": "rgba(18,20,24,0.55)",
       "fillStrong": "rgba(18,20,24,0.72)",
+      "sheet": "rgba(16,18,22,0.96)",
       "stroke": "rgba(255,255,255,0.12)",
       "highlight": "rgba(255,255,255,0.06)"
     },
@@ -35,7 +36,7 @@
   },
 
   "blur": {
-    "radius": { "sm": 12, "md": 20, "lg": 28 },
+    "radius": { "sm": 12, "md": 20, "lg": 28, "xl": 44 },
     "downsample": { "normal": 4, "lowPower": 8 },
     "_note": "blur 只作用于背景层；文字与数字永不参与模糊"
   },
