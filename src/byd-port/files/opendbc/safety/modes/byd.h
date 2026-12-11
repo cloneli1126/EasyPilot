@@ -1,0 +1,135 @@
+#pragma once
+
+#include "opendbc/safety/safety_declarations.h"
+
+// =============================================================================
+// BYD 安全模型 —— EasyPilot 自有实现
+//
+// 唯一验证平台：BYD_TANG_DMI_21（唐 DM-i 2021，车主车）
+// 报文定义来源：opendbc/dbc/byd_tang_dmi_21.dbc
+// 校验算法：BYD 私有 byd_checksum(0xAF, data)，见 opendbc/car/byd/bydcan.py
+//
+// 当前版本刻意不校验 counter / checksum（与既有社区实现一致），
+// 后续用实车抓包确认后在 byd_init() 里逐条打开。
+// =============================================================================
+
+#define BYD_CANADDR_IPB           0x1F0
+#define BYD_CANADDR_ACC_MPC_STATE 0x316
+#define BYD_CANADDR_ACC_EPS_STATE 0x318
+#define BYD_CANADDR_ACC_HUD_ADAS  0x32D
+#define BYD_CANADDR_ACC_CMD       0x32E
+#define BYD_CANADDR_PCM_BUTTONS   0x3B0
+#define BYD_CANADDR_DRIVE_STATE   0x242
+#define BYD_CANADDR_PEDAL         0x342
+#define BYD_CANADDR_CARSPEED      0x121
+
+#define BYD_CANBUS_ESC 0
+#define BYD_CANBUS_MRR 1
+#define BYD_CANBUS_MPC 2
+
+// EPS 自己报告的 "ACC 巡航已激活" 位。唐 DM-i 在 LKAS 生效期间该位会被置起，
+// 因此转向请求判定里必须把它也算作 steer_req（否则会被判成"无请求却给扭矩"）。
+static bool byd_eps_cruiseactivated = false;
+
+static void byd_rx_hook(const CANPacket_t *to_push) {
+  const int bus = GET_BUS(to_push);
+  const int addr = GET_ADDR(to_push);
+
+  if (bus == BYD_CANBUS_ESC) {
+    if (addr == BYD_CANADDR_PEDAL) {
+      // 8bit 原始值，0 表示未踩
+      gas_pressed = (GET_BYTE(to_push, 0) != 0U);
+      brake_pressed = (GET_BYTE(to_push, 1) != 0U);
+    } else if (addr == BYD_CANADDR_CARSPEED) {
+      // CarDisplaySpeed: 12bit @ bit0
+      const unsigned int speed_lsb = GET_BYTE(to_push, 0);
+      const unsigned int speed_msb = GET_BYTE(to_push, 1) & 0xFU;
+      vehicle_moving = (speed_lsb > 0U) || (speed_msb > 0U);
+    } else if (addr == BYD_CANADDR_ACC_EPS_STATE) {
+      byd_eps_cruiseactivated = GET_BIT(to_push, 1U);  // CruiseActivated
+      // MainTorque: 12bit signed @ bit8
+      int torque_motor = (((int)(GET_BYTE(to_push, 2) & 0xFU) << 8) | GET_BYTE(to_push, 1));
+      torque_motor = to_signed(torque_motor, 12);
+      update_sample(&torque_meas, torque_motor);
+    }
+  } else if (bus == BYD_CANBUS_MPC) {
+    if (addr == BYD_CANADDR_ACC_HUD_ADAS) {
+      // AccState: bit19..21, 3=active, 5=user force accel
+      const unsigned int accstate = ((GET_BYTE(to_push, 2) >> 3) & 0x07U);
+      pcm_cruise_check((accstate == 3U) || (accstate == 5U));
+    }
+  }
+}
+
+static bool byd_tx_hook(const CANPacket_t *to_send) {
+  // TODO(TANG_DMI_21): 下列限幅沿用汉 DM 的标定值，必须用唐 DM-i 实车数据复核：
+  //   max_torque         —— EPS 允许的最大请求扭矩（LKAS_Output 单位，11bit 有符号）
+  //   driver_torque_*    —— 驾驶员接管时的叠加余量
+  //   max_torque_error   —— 请求与实测扭矩的最大偏差（EPS 拒绝差异过大时会被判故障）
+  const TorqueSteeringLimits BYD_STEERING_LIMITS = {
+    .max_torque = 300,
+    .dynamic_max_torque = false,
+    .max_rate_up = 16,
+    .max_rate_down = 16,
+    .max_rt_delta = 113,
+    .type = TorqueMotorLimited,
+    .driver_torque_allowance = 68,
+    .driver_torque_multiplier = 3,
+    .max_torque_error = 80,
+  };
+
+  bool tx = true;
+
+  if (GET_BUS(to_send) == BYD_CANBUS_ESC) {
+    if (GET_ADDR(to_send) == BYD_CANADDR_ACC_MPC_STATE) {
+      // LKAS_Output: 11bit signed @ bit16
+      int desired_torque = (((int)(GET_BYTE(to_send, 3) & 0x07U) << 8U) | GET_BYTE(to_send, 2));
+      desired_torque = to_signed(desired_torque, 11);
+      const bool steer_req = GET_BIT(to_send, 28U) || byd_eps_cruiseactivated;  // LKAS_Active
+
+      tx = !steer_torque_cmd_checks(desired_torque, steer_req, BYD_STEERING_LIMITS);
+    }
+  }
+
+  return tx;
+}
+
+static bool byd_fwd_hook(int bus_num, int addr) {
+  bool block_msg = false;
+
+  // 原车 MPC 的转向/ACC 指令不允许再往 ESC 方向转发（OP 已经在 ESC 上自己发）
+  const bool is_lkas = (addr == BYD_CANADDR_ACC_MPC_STATE) || (addr == BYD_CANADDR_ACC_CMD);
+  if ((bus_num == BYD_CANBUS_MPC) && is_lkas) {
+    block_msg = true;
+  }
+
+  return block_msg;
+}
+
+static safety_config byd_init(uint16_t param) {
+  UNUSED(param);
+
+  // 平台选择位（与 opendbc/car/byd/values.py 的 BydSafetyFlags 一一对应）
+  // 目前所有平台共用同一组报文，保留标志位是为了后续按平台收紧限幅。
+  static const CanMsg BYD_TX_MSGS[] = {
+    {BYD_CANADDR_ACC_CMD,       BYD_CANBUS_ESC, 8, .check_relay = false},
+    {BYD_CANADDR_ACC_MPC_STATE, BYD_CANBUS_ESC, 8, .check_relay = true},
+    {BYD_CANADDR_ACC_EPS_STATE, BYD_CANBUS_MPC, 8, .check_relay = false},
+  };
+
+  static RxCheck byd_rx_checks[] = {
+    {.msg = {{BYD_CANADDR_PEDAL,        BYD_CANBUS_ESC, 8, 50U, .ignore_checksum = true, .ignore_counter = true}, { 0 }, { 0 }}},
+    {.msg = {{BYD_CANADDR_CARSPEED,     BYD_CANBUS_ESC, 8, 50U, .ignore_checksum = true, .ignore_counter = true}, { 0 }, { 0 }}},
+    {.msg = {{BYD_CANADDR_ACC_EPS_STATE, BYD_CANBUS_ESC, 8, 50U, .ignore_checksum = true, .ignore_counter = true}, { 0 }, { 0 }}},
+    {.msg = {{BYD_CANADDR_ACC_HUD_ADAS, BYD_CANBUS_MPC, 8, 50U, .ignore_checksum = true, .ignore_counter = true}, { 0 }, { 0 }}},
+  };
+
+  return BUILD_SAFETY_CFG(byd_rx_checks, BYD_TX_MSGS);
+}
+
+const safety_hooks byd_hooks = {
+  .init = byd_init,
+  .rx = byd_rx_hook,
+  .tx = byd_tx_hook,
+  .fwd = byd_fwd_hook,
+};

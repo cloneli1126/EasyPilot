@@ -1,0 +1,103 @@
+{
+  "_note": "EasyPilot 设计 token 唯一真源。QSS、预览页、客户端都由这里生成，禁止在代码里硬编码颜色/字号/圆角。",
+  "version": "0.1.0",
+  "theme": "dark-glass",
+
+  "color": {
+    "bg": {
+      "base": "#0B0D10",
+      "scrim": "rgba(0,0,0,0.45)"
+    },
+    "glass": {
+      "fill": "rgba(18,20,24,0.55)",
+      "fillStrong": "rgba(18,20,24,0.72)",
+      "stroke": "rgba(255,255,255,0.12)",
+      "highlight": "rgba(255,255,255,0.06)"
+    },
+    "text": {
+      "primary": "#F2F4F7",
+      "secondary": "rgba(242,244,247,0.72)",
+      "tertiary": "rgba(242,244,247,0.48)",
+      "inverse": "#0B0D10"
+    },
+    "accent": {
+      "info": "#4DA3FF",
+      "success": "#3DDC97",
+      "warning": "#FFB020",
+      "danger": "#FF5A5F",
+      "nav": "#8B7CFF"
+    },
+    "state": {
+      "disabled": "rgba(242,244,247,0.32)",
+      "overlayPressed": "rgba(255,255,255,0.08)",
+      "focusRing": "rgba(77,163,255,0.65)"
+    }
+  },
+
+  "blur": {
+    "radius": { "sm": 12, "md": 20, "lg": 28 },
+    "downsample": { "normal": 4, "lowPower": 8 },
+    "_note": "blur 只作用于背景层；文字与数字永不参与模糊"
+  },
+
+  "radius": {
+    "sm": 12,
+    "md": 16,
+    "lg": 24,
+    "pill": 999
+  },
+
+  "spacing": {
+    "xs": 4,
+    "sm": 8,
+    "md": 12,
+    "lg": 16,
+    "xl": 24,
+    "xxl": 32
+  },
+
+  "typography": {
+    "family": {
+      "ui": "Inter",
+      "mono": "JetBrains Mono"
+    },
+    "size": {
+      "display": 44,
+      "title": 20,
+      "body": 16,
+      "caption": 13,
+      "micro": 11
+    },
+    "weight": {
+      "regular": 400,
+      "medium": 500,
+      "semibold": 600,
+      "bold": 700
+    },
+    "lineHeight": { "display": 1.05, "title": 1.2, "body": 1.45, "caption": 1.35 }
+  },
+
+  "motion": {
+    "duration": { "instant": 120, "standard": 180, "page": 260 },
+    "easing": {
+      "standard": "cubic-bezier(0.2, 0, 0, 1)",
+      "enter": "cubic-bezier(0.0, 0, 0, 1)",
+      "exit": "cubic-bezier(0.4, 0, 1, 1)"
+    },
+    "_note": "行车中禁止使用超过 260ms 的动画"
+  },
+
+  "elevation": {
+    "glass": "0 1px 0 rgba(255,255,255,0.06) inset, 0 8px 24px rgba(0,0,0,0.35)",
+    "sheet": "0 -8px 32px rgba(0,0,0,0.45)",
+    "ring": "0 0 24px rgba(77,163,255,0.25)"
+  },
+
+  "budget": {
+    "onroadTargetFps": 60,
+    "onroadMinFps": 55,
+    "settingsMinFps": 50,
+    "blurPassMaxMs": 4,
+    "degradeBlurAtFps": 50
+  }
+}
