@@ -139,12 +139,18 @@ MARK_PARAM_C = '"Mads"'
 MARK_PARAM_D = '"MadsSteeringModeOnBrake"'
 
 MADS_SRC = os.path.join(REPO, "src", "features", "mads")
+TELEMETRY_SRC = os.path.join(REPO, "src", "features", "telemetry")
 
 
 # first line of the stock latActive statement, used to undo an older wiring
 PRISTINE_LAT_FIRST = ("    CC.latActive = self.sm['selfdriveState'].active and not CS.steerFaultTemporary "
                       "and not CS.steerFaultPermanent and \\")
 MADS_LAT_LINE = "    mads_lat_active = self._mads_update(CS)\n"
+MADS_LAT_COMMENT = (
+    "    # Mads param off -> _mads_update returns None -> stock expression, byte for byte.\n"
+    "    # Mads param on  -> MADS governs lateral, otherwise `active or ...` would force\n"
+    "    # latActive True for as long as ACC is engaged and no MADS state could ever end it.\n"
+)
 OLD_LAT_MARKERS = ("or mads_lat_active) and", "else mads_lat_active) and")
 
 
@@ -163,12 +169,21 @@ def _normalize_mads(text: str) -> str:
         text = text[:start] + text[end + 1:]
 
     text = text.replace(MADS_LAT_LINE, "")
+    # 早期版本每跑一次就在原地再插一遍这段注释，挖出过三份副本；这里统一删干净
+    while MADS_LAT_COMMENT in text:
+        text = text.replace(MADS_LAT_COMMENT, "", 1)
 
     # the brake policy default changed from PAUSE(1) to REMAIN_ACTIVE(0) once the
     # option was chosen; rewrite the cached tuple so an older tree catches up
     text = re.sub(r"    self\._mads_params = \(False, [^)]*\)[^\n]*\n", "", text)
+    for line in ("    self._mads_out = None\n", "    self._mads_state_prev = None\n",
+                 "    self._mads_param_prev = None\n"):
+        text = text.replace(line, "")
     text = text.replace("    self._mads_tick = 0",
                         "    self._mads_params = (False, 0, False)   # (Mads, 刹车策略, MadsLatOnly)\n"
+                        "    self._mads_out = None\n"
+                        "    self._mads_state_prev = None\n"
+                        "    self._mads_param_prev = None\n"
                         "    self._mads_tick = 0")
 
     for marker in OLD_LAT_MARKERS:
@@ -199,7 +214,7 @@ def copy_mads(tree: str, check_only: bool = False) -> list[str]:
 def patch_controlsd(path: str, check_only: bool = False) -> str:
     src = read(path)
     if ("else mads_lat_active) and" in src and MARK_MADS_TICK in src
-            and MARK_MADS_IMPORT in src and "MadsLatOnly" in src):
+            and MARK_MADS_IMPORT in src and "MadsLatOnly" in src and "self._mads_out = out" in src):
         return "already wired"
 
     out = _normalize_mads(src)
@@ -219,6 +234,9 @@ def patch_controlsd(path: str, check_only: bool = False) -> str:
         out = out.replace(anchor, anchor + "\n"
                           "    self.mads = MadsBridge()\n"
                           "    self._mads_params = (False, 0, False)   # (Mads, 刹车策略, MadsLatOnly)\n"
+                          "    self._mads_out = None\n"
+                          "    self._mads_state_prev = None\n"
+                          "    self._mads_param_prev = None\n"
                           "    self._mads_tick = 0", 1)
 
     # 3) make MADS the authority on latActive, but only while the param is on
@@ -226,9 +244,7 @@ def patch_controlsd(path: str, check_only: bool = False) -> str:
            "and not CS.steerFaultPermanent and \\\n"
            "                   (not standstill or self.CP.steerAtStandstill)")
     new = ("    mads_lat_active = self._mads_update(CS)\n"
-           "    # Mads param off -> _mads_update returns None -> stock expression, byte for byte.\n"
-           "    # Mads param on  -> MADS governs lateral, otherwise `active or ...` would force\n"
-           "    # latActive True for as long as ACC is engaged and no MADS state could ever end it.\n"
+           + MADS_LAT_COMMENT +
            "    CC.latActive = (self.sm['selfdriveState'].active if mads_lat_active is None "
            "else mads_lat_active) and not CS.steerFaultTemporary and not CS.steerFaultPermanent and \\\n"
            "                   (not standstill or self.CP.steerAtStandstill)")
@@ -257,7 +273,11 @@ def patch_controlsd(path: str, check_only: bool = False) -> str:
             '                           self.params.get_bool("MadsLatOnly"))\n'
             "    param_on, brake_mode, lat_only = self._mads_params\n"
             "    if not param_on:\n"
+            "      self._mads_out = None\n"
             "      return None\n"
+            "    if (param_on, brake_mode, lat_only) != self._mads_param_prev:\n"
+            "      self.epl.event('param', mads=int(param_on), brake=brake_mode, lat_only=int(lat_only))\n"
+            "      self._mads_param_prev = (param_on, brake_mode, lat_only)\n"
             "    self.mads.brake_mode = brake_mode\n"
             "    # MadsLatOnly 让安全层放开'ACC 关也能横向'（byd.h 的 param bit 0x20）。\n"
             "    # 该位只在 card 启动时下发，所以中途改这个参数要等下一次上电/新行程。\n"
@@ -279,7 +299,15 @@ def patch_controlsd(path: str, check_only: bool = False) -> str:
             "                            steer_ratio_ok=self.sm['liveParameters'].steerRatio > 0,\n"
             "                            steer_fault_temp=CS.steerFaultTemporary,\n"
             "                            steer_fault_perm=CS.steerFaultPermanent)\n"
-            "    return self.mads.update(DT_CTRL, signals).lat_active\n"
+            "    out = self.mads.update(DT_CTRL, signals)\n"
+            "    self._mads_out = out\n"
+            "    if out.state != self._mads_state_prev:\n"
+            "      # 状态跃迁是分析时最值钱的一条：谁把横向关掉的、当时 ACC/刹车什么状态\n"
+            "      self.epl.event('mads', frm=self._mads_state_prev.name if self._mads_state_prev else None,\n"
+            "                     to=out.state.name, alert=out.alert, acc=int(bool(signals.active)),\n"
+            "                     brake=int(bool(signals.brake_pressed)), steer=int(bool(signals.steering_pressed)))\n"
+            "      self._mads_state_prev = out.state\n"
+            "    return out.lat_active\n"
             "\n"
         )
         out = out.replace(anchor, method + anchor, 1)
@@ -304,6 +332,125 @@ def patch_params_keys_mads(path: str, check_only: bool = False) -> str:
     if out.count('{"Mads", {PERSISTENT, BOOL}}') > 1:
         out = out.replace('    {"Mads", {PERSISTENT, BOOL}},\n    {"MadsSteeringModeOnBrake"'
                           ', {PERSISTENT, INT}},\n' + block, block, 1)
+    if not check_only:
+        write(path, out)
+    return "patched"
+
+
+def copy_telemetry(tree: str, check_only: bool = False) -> list[str]:
+    """把功能日志三件套拷进 selfdrive/controls/lib。"""
+    out = []
+    for name in ("epl_log.py", "epl_upload.py", "epl_telemetry.py"):
+        src = os.path.join(TELEMETRY_SRC, name)
+        dst = os.path.join(tree, "selfdrive", "controls", "lib", name)
+        if os.path.exists(dst) and read(dst) == read(src):
+            out.append(f"up to date   selfdrive/controls/lib/{name}")
+            continue
+        if not check_only:
+            shutil.copyfile(src, dst)
+        out.append(f"copied       selfdrive/controls/lib/{name}")
+    return out
+
+
+def patch_params_keys_telemetry(path: str, check_only: bool = False) -> str:
+    src = read(path)
+    if "EplLogUploadUrl" in src:
+        return "already wired"
+    anchor = '    {"NetworkMetered", {PERSISTENT, BOOL}},'
+    if anchor not in src:
+        raise SystemExit("params_keys.h: NetworkMetered anchor not found")
+    block = ('    {"EplLogEnabled", {PERSISTENT, BOOL}},\n'
+             '    {"EplLogUploadUrl", {PERSISTENT, STRING}},\n'
+             '    {"EplLogUploadToken", {PERSISTENT, STRING}},\n'
+             '    {"EplLogUploadNow", {CLEAR_ON_MANAGER_START, BOOL}},\n')
+    out = src.replace(anchor, block + anchor, 1)
+    if not check_only:
+        write(path, out)
+    return "patched"
+
+
+MARK_EPL_IMPORT = "from openpilot.selfdrive.controls.lib.epl_telemetry import EplTelemetry"
+
+
+def patch_controlsd_telemetry(path: str, check_only: bool = False) -> str:
+    """接上功能日志：一行 import、一行构造、一个 _epl_tick 方法、一次调用。
+
+    订阅 `pandaStates` 是特意的：`controlsAllowed` 是"panda 到底放没放行"的唯一直接证据，
+    没有它就无法区分"MADS 没输出"和"MADS 输出了但固件拦了"。
+    """
+    src = read(path)
+    if MARK_EPL_IMPORT in src and "self._epl_tick(CS" in src:
+        return "already wired"
+
+    out = src
+
+    if MARK_EPL_IMPORT not in out:
+        anchor = MARK_MADS_IMPORT
+        if anchor not in out:
+            raise SystemExit("controlsd.py: mads import anchor not found")
+        out = out.replace(anchor, anchor + "\n" + MARK_EPL_IMPORT, 1)
+
+    if "'pandaStates'" not in out:
+        anchor = "'driverAssistance'], poll='selfdriveState')"
+        if anchor not in out:
+            raise SystemExit("controlsd.py: SubMaster anchor not found")
+        out = out.replace(anchor, "'driverAssistance', 'pandaStates'],\n"
+                                  "                                   poll='selfdriveState')", 1)
+
+    if "self.epl = EplTelemetry(" not in out:
+        anchor = "    self._mads_tick = 0"
+        if anchor not in out:
+            raise SystemExit("controlsd.py: __init__ anchor not found")
+        out = out.replace(anchor, anchor + "\n    self.epl = EplTelemetry(self.params, self.CP)", 1)
+
+    if "self._epl_tick(CS" not in out:
+        anchor = "    self.pm.send('carControl', cc_send)"
+        if anchor not in out:
+            raise SystemExit("controlsd.py: carControl send anchor not found")
+        out = out.replace(anchor, anchor + "\n    self._epl_tick(CS, CC)", 1)
+
+    if "def _epl_tick(self, CS" not in out:
+        anchor = "  def update(self):"
+        if anchor not in out:
+            raise SystemExit("controlsd.py: update() anchor not found")
+        method = (
+            "  def _epl_tick(self, CS, CC) -> None:\n"
+            '    """Record one line of context per loop. Field names are short on purpose.\n'
+            "\n"
+            "    Nothing here is allowed to raise: a broken logger must never break control.\n"
+            '    """\n'
+            "    try:\n"
+            "      panda = self.sm['pandaStates'][0] if self.sm.valid['pandaStates'] and self.sm['pandaStates'] else None\n"
+            "      allowed = int(bool(panda.controlsAllowed)) if panda is not None else 1\n"
+            "      out = self._mads_out\n"
+            "      lc = int(self.sm['modelV2'].meta.laneChangeState)\n"
+            "      if lc != self._epl_lc_prev:\n"
+            "        self.epl.event('lc', frm=self._epl_lc_prev, to=lc)\n"
+            "        self._epl_lc_prev = lc\n"
+            "      self.epl.tick({\n"
+            "        'v': round(CS.vEgo, 1),\n"
+            "        'acc': int(bool(self.sm['selfdriveState'].active)),\n"
+            "        'sd': int(bool(CC.enabled)),\n"
+            "        'lat': int(bool(CC.latActive)),\n"
+            "        'mads': out.state.name if out is not None else None,\n"
+            "        'alt': out.alert if out is not None else None,\n"
+            "        'tq': round(CC.actuators.torque, 2),\n"
+            "        'out': round(self.sm['carOutput'].actuatorsOutput.torque, 2),\n"
+            "        'lim': int(bool(self.steer_limited_by_safety)),\n"
+            "        'allowed': allowed,\n"
+            "        'lc': lc,\n"
+            "        'bsd': int(bool(CS.leftBlindspot)) * 2 + int(bool(CS.rightBlindspot)),\n"
+            "        'ev': [e.alertType for e in self.sm['onroadEvents']][:4],\n"
+            "      })\n"
+            "    except Exception:\n"
+            "      pass\n"
+            "\n"
+        )
+        out = out.replace(anchor, method + anchor, 1)
+        out = out.replace("    self.epl = EplTelemetry(self.params, self.CP)",
+                          "    self.epl = EplTelemetry(self.params, self.CP)\n"
+                          "    self._epl_lc_prev = 0", 1)
+
     if not check_only:
         write(path, out)
     return "patched"
@@ -359,9 +506,11 @@ def main() -> int:
         ("common/params_keys.h", patch_params_keys(targets["params_keys.h"], args.check)),
         ("common/params_keys.h (mads)", patch_params_keys_mads(targets["params_keys.h"], args.check)),
         ("selfdrive/controls/controlsd.py", patch_controlsd(targets["controlsd.py"], args.check)),
+        ("common/params_keys.h (telemetry)", patch_params_keys_telemetry(targets["params_keys.h"], args.check)),
+        ("selfdrive/controls/controlsd.py (telemetry)", patch_controlsd_telemetry(targets["controlsd.py"], args.check)),
         ("selfdrive/car/card.py", patch_card(targets["card.py"], args.check)),
     ]
-    for line in copy_mads(tree, args.check):
+    for line in copy_mads(tree, args.check) + copy_telemetry(tree, args.check):
         status, _, name = line.partition("   ")
         results.append((name.strip(), status.strip()))
     bad = 0
