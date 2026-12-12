@@ -7,3 +7,10 @@ refs/
 *.zip
 .DS_Store
 Thumbs.db
+dist/
+.venv/
+venv/
+*.egg-info/
+build/
+.pytest_cache/
+*.log
