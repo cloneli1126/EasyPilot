@@ -130,8 +130,11 @@ class CarState(CarStateBase):
 
     ret.genericToggle = bool(cp.vl["STALKS"]["HeadLight"])
     if self.CP.enableBsm:
-      ret.leftBlindspot = bool(cp.vl["BSD_RADAR"]["LEFT_APPROACH"])
-      ret.rightBlindspot = bool(cp.vl["BSD_RADAR"]["RIGHT_APPROACH"])
+      # see get_can_parsers(): the frame may live on either bus, merge both
+      esc_bsm = cp.vl["BSD_RADAR"]
+      cam_bsm = cp_cam.vl["BSD_RADAR"]
+      ret.leftBlindspot = bool(esc_bsm["LEFT_APPROACH"]) or bool(cam_bsm["LEFT_APPROACH"])
+      ret.rightBlindspot = bool(esc_bsm["RIGHT_APPROACH"]) or bool(cam_bsm["RIGHT_APPROACH"])
 
     ret.leftBlinker = bool(cp.vl["STALKS"]["LeftIndicator"])
     ret.rightBlinker = bool(cp.vl["STALKS"]["RightIndicator"])
@@ -244,6 +247,12 @@ class CarState(CarStateBase):
     ]
 
     if CP.enableBsm:
+      # BSD frame ships on the ESC bus on most platforms, but some route it to
+      # the MPC connector (CAN 2) -- the working sunnypilot fork ships a
+      # "BYDReverseBsmCAN" switch for exactly that.  Instead of a param we
+      # subscribe on both buses and OR the results in update(): the bus that
+      # never sees 0x418 reads all zeros, so the merge is harmless, and a
+      # mis-parse on the wrong bus only ever *adds* a blind spot (fail-safe).
       pt_messages.append(("BSD_RADAR", 20))
 
     cam_messages = [
@@ -252,6 +261,9 @@ class CarState(CarStateBase):
       ("ACC_MPC_STATE", 50),
       ("RADAR_MRR", 60),
     ]
+
+    if CP.enableBsm:
+      cam_messages.append(("BSD_RADAR", 20))
 
     return {
       Bus.pt: CANParser(DBC[CP.carFingerprint][Bus.pt], pt_messages, CanBus.ESC),

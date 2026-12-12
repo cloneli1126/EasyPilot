@@ -63,7 +63,9 @@ class CarInterface(CarInterfaceBase):
     # disable simple pt radar due to mpc solver issue in official OP. It works with carrot/sunny/forg.
     ret.radarUnavailable = candidate not in PT_RADAR_CAR
 
-    ret.enableBsm = 0x418 in fingerprint[CanBus.ESC]
+    # 0x418 (BSD_RADAR) is on the ESC bus on most platforms but on the MPC
+    # connector on others -- accept either so blind spot data is not lost.
+    ret.enableBsm = 0x418 in fingerprint[CanBus.ESC] or 0x418 in fingerprint[CanBus.MPC]
     ret.transmissionType = TransmissionType.direct
 
     ret.minEnableSpeed = -1.
