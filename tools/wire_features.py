@@ -36,12 +36,20 @@ MARK_PARAM_B = '"AutoLaneChangeEnabled"'
 
 
 def read(path: str) -> str:
-    with io.open(path, "r", encoding="utf-8", newline="") as f:
+    # universal newlines: patched trees are Windows checkouts (CRLF), but every
+    # anchor below is written with plain \n, so normalise on the way in
+    with io.open(path, "r", encoding="utf-8") as f:
         return f.read()
 
 
+def _uses_crlf(path: str) -> bool:
+    with io.open(path, "rb") as f:
+        return b"\r\n" in f.read(8192)
+
+
 def write(path: str, text: str) -> None:
-    with io.open(path, "w", encoding="utf-8", newline="") as f:
+    newline = "\r\n" if _uses_crlf(path) else "\n"
+    with io.open(path, "w", encoding="utf-8", newline=newline) as f:
         f.write(text)
 
 
@@ -124,6 +132,125 @@ def copy_module(tree: str, check_only: bool = False) -> str:
     return "copied"
 
 
+MARK_MADS_IMPORT = "from openpilot.selfdrive.controls.lib.mads_bridge import BridgeSignals, MadsBridge"
+MARK_MADS_TICK = "_mads_update("
+MARK_PARAM_C = '"Mads"'
+MARK_PARAM_D = '"MadsSteeringModeOnBrake"'
+
+MADS_SRC = os.path.join(REPO, "src", "features", "mads")
+
+
+def copy_mads(tree: str, check_only: bool = False) -> list[str]:
+    """Copy mads.py + bridge.py into selfdrive/controls/lib (bridge as mads_bridge.py)."""
+    out = []
+    for src_name, dst_name in (("mads.py", "mads.py"), ("bridge.py", "mads_bridge.py")):
+        src = os.path.join(MADS_SRC, src_name)
+        dst = os.path.join(tree, "selfdrive", "controls", "lib", dst_name)
+        if os.path.exists(dst) and read(dst) == read(src):
+            out.append(f"up to date   selfdrive/controls/lib/{dst_name}")
+            continue
+        if not check_only:
+            shutil.copyfile(src, dst)
+        out.append(f"copied       selfdrive/controls/lib/{dst_name}")
+    return out
+
+
+def patch_controlsd(path: str, check_only: bool = False) -> str:
+    src = read(path)
+    if MARK_MADS_TICK in src and MARK_MADS_IMPORT in src:
+        return "already wired"
+
+    out = src
+
+    # 1) import next to the other control lib imports
+    if MARK_MADS_IMPORT not in out:
+        anchor = "from openpilot.selfdrive.controls.lib.longcontrol import LongControl"
+        if anchor not in out:
+            raise SystemExit("controlsd.py: import anchor not found")
+        out = out.replace(anchor, anchor + "\n" + MARK_MADS_IMPORT, 1)
+
+    # 2) instantiate in __init__ (right after CarParams are known)
+    anchor = '    cloudlog.info("controlsd got CarParams")'
+    if "self.mads = MadsBridge()" not in out:
+        if anchor not in out:
+            raise SystemExit("controlsd.py: __init__ anchor not found")
+        out = out.replace(anchor, anchor + "\n"
+                          "    self.mads = MadsBridge()\n"
+                          "    self._mads_params = (False, 1)   # (Mads, MadsSteeringModeOnBrake)\n"
+                          "    self._mads_tick = 0", 1)
+
+    # 3) let MADS keep lateral alive when selfdriveState.active is off
+    old = ("    CC.latActive = self.sm['selfdriveState'].active and not CS.steerFaultTemporary "
+           "and not CS.steerFaultPermanent and \\\n"
+           "                   (not standstill or self.CP.steerAtStandstill)")
+    new = ("    mads_lat_active = self._mads_update(CS)\n"
+           "    CC.latActive = (self.sm['selfdriveState'].active or mads_lat_active) "
+           "and not CS.steerFaultTemporary and not CS.steerFaultPermanent and \\\n"
+           "                   (not standstill or self.CP.steerAtStandstill)")
+    if old in out:
+        out = out.replace(old, new, 1)
+    elif "mads_lat_active = self._mads_update(CS)" not in out:
+        raise SystemExit("controlsd.py: latActive anchor not found")
+
+    # 4) the bridge method, placed just before update()
+    if "def _mads_update(self, CS)" not in out:
+        anchor = "  def update(self):"
+        if anchor not in out:
+            raise SystemExit("controlsd.py: update() anchor not found")
+        method = (
+            "  def _mads_update(self, CS) -> bool:\n"
+            '    """Feed one MADS tick; returns whether lateral should stay active.\n'
+            "\n"
+            "    Params are re-read every 100 frames instead of every tick. When the\n"
+            "    `Mads` param is off the controller returns lat_active=False forever, so\n"
+            "    this whole path is inert and the stock behaviour is untouched.\n"
+            '    """\n'
+            "    self._mads_tick += 1\n"
+            "    if self._mads_tick % 100 == 0:\n"
+            '      self._mads_params = (self.params.get_bool("Mads"),\n'
+            '                           self.params.get_int("MadsSteeringModeOnBrake"))\n'
+            "    param_on, brake_mode = self._mads_params\n"
+            "    self.mads.brake_mode = brake_mode\n"
+            "\n"
+            "    long_active = (self.sm['selfdriveState'].enabled\n"
+            "                   and not any(e.overrideLongitudinal for e in self.sm['onroadEvents'])\n"
+            "                   and self.CP.openpilotLongitudinalControl)\n"
+            "    cancel_pressed = any(be.type == car.CarState.ButtonEvent.Type.cancel\n"
+            "                         for be in CS.buttonEvents)\n"
+            "    signals = BridgeSignals(param_on=param_on,\n"
+            "                            active=self.sm['selfdriveState'].active,\n"
+            "                            long_active=long_active,\n"
+            "                            brake_pressed=CS.brakePressed,\n"
+            "                            steering_pressed=CS.steeringPressed,\n"
+            "                            cancel_pressed=cancel_pressed,\n"
+            "                            steer_ratio_ok=self.sm['liveParameters'].steerRatio > 0,\n"
+            "                            steer_fault_temp=CS.steerFaultTemporary,\n"
+            "                            steer_fault_perm=CS.steerFaultPermanent)\n"
+            "    return self.mads.update(DT_CTRL, signals).lat_active\n"
+            "\n"
+        )
+        out = out.replace(anchor, method + anchor, 1)
+
+    if not check_only:
+        write(path, out)
+    return "patched"
+
+
+def patch_params_keys_mads(path: str, check_only: bool = False) -> str:
+    src = read(path)
+    if MARK_PARAM_C in src and MARK_PARAM_D in src:
+        return "already wired"
+    anchor = '    {"NetworkMetered", {PERSISTENT, BOOL}},'
+    if anchor not in src:
+        raise SystemExit("params_keys.h: NetworkMetered anchor not found")
+    block = ('    {"Mads", {PERSISTENT, BOOL}},\n'
+             '    {"MadsSteeringModeOnBrake", {PERSISTENT, INT}},\n')
+    out = src.replace(anchor, block + anchor, 1)
+    if not check_only:
+        write(path, out)
+    return "patched"
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("tree", help="path to an openpilot source tree")
@@ -133,6 +260,7 @@ def main() -> int:
     tree = os.path.abspath(args.tree)
     targets = {
         "desire_helper.py": os.path.join(tree, "selfdrive", "controls", "lib", "desire_helper.py"),
+        "controlsd.py": os.path.join(tree, "selfdrive", "controls", "controlsd.py"),
         "params_keys.h": os.path.join(tree, "common", "params_keys.h"),
     }
     for name, p in targets.items():
@@ -144,7 +272,12 @@ def main() -> int:
         ("selfdrive/controls/lib/auto_lane_change.py", copy_module(tree, args.check)),
         ("selfdrive/controls/lib/desire_helper.py", patch_desire_helper(targets["desire_helper.py"], args.check)),
         ("common/params_keys.h", patch_params_keys(targets["params_keys.h"], args.check)),
+        ("common/params_keys.h (mads)", patch_params_keys_mads(targets["params_keys.h"], args.check)),
+        ("selfdrive/controls/controlsd.py", patch_controlsd(targets["controlsd.py"], args.check)),
     ]
+    for line in copy_mads(tree, args.check):
+        status, _, name = line.partition("   ")
+        results.append((name.strip(), status.strip()))
     bad = 0
     for name, status in results:
         print(f"  {status:<12} {name}")
