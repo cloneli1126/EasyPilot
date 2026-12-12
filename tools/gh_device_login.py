@@ -58,13 +58,13 @@ def start() -> int:
     return 0
 
 
-def poll() -> int:
+def poll(max_wait: int | None = None) -> int:
     if not STATE.exists():
         print("先运行 start")
         return 1
     info = json.loads(STATE.read_text(encoding="utf-8"))
     interval = int(info.get("interval", 5))
-    deadline = time.time() + int(info.get("expires_in", 900))
+    deadline = time.time() + (max_wait if max_wait else int(info.get("expires_in", 900)))
     while time.time() < deadline:
         res = _post(TOKEN_URL, {
             "client_id": CLIENT_ID,
@@ -108,6 +108,6 @@ if __name__ == "__main__":
     if cmd == "start":
         sys.exit(start())
     if cmd == "poll":
-        sys.exit(poll())
+        sys.exit(poll(int(sys.argv[2]) if len(sys.argv) > 2 else None))
     print(__doc__)
     sys.exit(2)
