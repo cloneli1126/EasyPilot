@@ -25,7 +25,8 @@ def run(bridge, seconds, **kw):
 
 def engaged(**kw):
     """Press ACC once (selfdriveState.active rising) and return the bridge."""
-    b = MadsBridge(brake_mode=kw.pop("brake_mode", int(BrakeMode.PAUSE)))
+    b = MadsBridge(brake_mode=kw.pop("brake_mode", int(BrakeMode.REMAIN_ACTIVE)),
+                   require_long=kw.pop("require_long", True))
     kw.setdefault("param_on", True)
     kw.setdefault("active", True)
     out = run(b, 0.0, **kw)
@@ -46,13 +47,26 @@ def test_engage_on_active_rising_edge():
     assert out.state == MadsState.enabled and out.lat_active
 
 
-def test_lateral_survives_acc_cancel():
-    """The whole point of MADS: driver kills ACC, lane keeping stays."""
-    b = engaged(long_active=True)
+def test_lateral_survives_acc_cancel_when_safety_allows():
+    """The goal of MADS: driver kills ACC, lane keeping stays.
+
+    Needs `require_long=False`, i.e. safety firmware that no longer ties
+    `controls_allowed` to AccState.
+    """
+    b = engaged(long_active=True, require_long=False)
     out = run(b, 2.0, param_on=True, active=False, long_active=False)
     assert out.state == MadsState.enabled, out.state
     assert out.lat_active is True
     assert out.enabled is True
+
+
+def test_lateral_held_back_while_safety_needs_acc():
+    """Until byd.h decouples controls_allowed, a long-off lateral request would be
+    commanded by openpilot and dropped by the panda.  Memory stays, torque does not."""
+    b = engaged(long_active=True)
+    out = run(b, 2.0, param_on=True, active=False, long_active=False)
+    assert out.state == MadsState.enabled, out.state
+    assert out.lat_active is False
 
 
 def test_cancel_pauses_when_long_active():
@@ -73,7 +87,7 @@ def test_cancel_hard_disables_without_long():
 
 
 def test_brake_pause_policy():
-    b = engaged(long_active=True)
+    b = engaged(long_active=True, brake_mode=int(BrakeMode.PAUSE))
     out = run(b, 0.5, param_on=True, active=True, long_active=True, brake_pressed=True)
     assert out.state == MadsState.paused
     assert out.lat_active is False
@@ -92,10 +106,10 @@ def test_brake_disengage_policy():
 
 
 def test_driver_override_then_hand_back():
-    b = engaged(long_active=False)
-    out = run(b, 0.5, param_on=True, active=False, long_active=False, steering_pressed=True)
+    b = engaged(long_active=True)
+    out = run(b, 0.5, param_on=True, active=True, long_active=True, steering_pressed=True)
     assert out.state == MadsState.overriding
-    out = run(b, 0.0, param_on=True, active=False, long_active=False, steering_pressed=False)
+    out = run(b, 0.0, param_on=True, active=True, long_active=True, steering_pressed=False)
     assert out.state == MadsState.enabled and out.lat_active
 
 

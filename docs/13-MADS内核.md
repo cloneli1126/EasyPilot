@@ -57,27 +57,55 @@ enabled  ──(cancel & !long_active)─> disabled
 
 ## 4. 接进 0.10.3（`tools/wire_features.py`）
 
-三件事，幂等：
+三件事，幂等（脚本会先 `_normalize_mads()` 把旧接线拆掉再重装，所以老树也能升级）：
 
 1. 拷 `mads.py` → `selfdrive/controls/lib/mads.py`，`bridge.py` → `.../mads_bridge.py`
-2. `controlsd.py` 三处补丁：import / `__init__` 实例化（含参数缓存）/ `CC.latActive` 改为
-   `(selfdriveState.active or mads_lat_active) and <原有守卫>`
+2. `controlsd.py` 三处补丁：import / `__init__` 实例化（含参数缓存）/ `CC.latActive`
 3. `params_keys.h` 注册 `Mads`(BOOL) / `MadsSteeringModeOnBrake`(INT)
 
-**默认关闭时完全等价官方**：`Mads` 默认 False → 控制器永远 `lat_active=False` →
-`CC.latActive` 退化成原来的表达式。
+`CC.latActive` 现在的样子：
+
+```python
+mads_lat_active = self._mads_update(CS)
+CC.latActive = (self.sm['selfdriveState'].active if mads_lat_active is None
+                else mads_lat_active) and <原有守卫>
+```
+
+**不是 `active or mads_lat_active`。** 那个写法在 `active`（ACC 在跑）时把 `latActive`
+钉死为 True，MADS 任何退出策略都无效——实车表现为"按 ACC 之后永远横向、踩刹车也不掉、
+只能手动退 ACC"。现在 `Mads` 关时 `_mads_update()` 返回 `None`（无意见），表达式退化成官方；
+开时由 MADS 说了算。
+
+三个语义细节，都踩过：
+
+- `long_active` 取 `self.sm['selfdriveState'].active`。0.10.3 里常用
+  `CP.openpilotLongitudinalControl`，但唐 DM-i 的纵向是原车 ACC——那个条件恒为 False，
+  会把每一次"暂停"静默变成"硬退出"。
+- `MadsBridge(require_long=True)`：**临时约束**，不是设计目标。safety 固件还绑 AccState 时，
+  ACC 关掉后若仍要横向，openpilot 会发、panda 会拦，UI 说在控车而车不动。所以现在
+  "记住已激活"但不输出扭矩；`byd.h` 解耦 `controls_allowed` 后置 False 即可。
+- 刹车策略默认 `REMAIN_ACTIVE`(0)：踩刹车横向保持（与官方 ACC 一致）。想要"刹车让出"
+  就把 `MadsSteeringModeOnBrake` 设 1/2，不需要改代码。
 
 参数每 100 帧（约 0.5 s）重读一次，不占每拍开销。
 
 > 顺手修的坑：0.10.3 在 Windows 上检出是 **CRLF**，脚本原先按 `\n` 匹配多行锚点会失败。
 > 现在 `read()` 统一新行、`write()` 按原文件风格写回（`_uses_crlf`）。
 
+
 ## 5. 证据
 
 ```
 src/features/mads/test_mads.py      21/21 passed
-src/features/mads/test_bridge.py    13/13 passed
+src/features/mads/test_bridge.py    14/14 passed
 ```
+
+`test_bridge.py` 里有两条专门盯着这次修正：
+
+- `test_lateral_held_back_while_safety_needs_acc`：ACC 退出后状态仍是 `enabled`（记忆保留），
+  但 `lat_active=False`（safety 还不允许）。
+- `test_lateral_survives_acc_cancel_when_safety_allows`：`require_long=False` 时才给出扭矩，
+  这是 `byd.h` 解耦 `controls_allowed` 之后要达到的目标行为。
 
 树内冒烟（直接用拷进树的模块跑一拍）：
 
@@ -91,11 +119,15 @@ BridgeOutput(lat_active=True, enabled=True, state=<MadsState.enabled: 2>, alert=
 
 ## 6. 还没做（按顺序）
 
-- [ ] **panda safety 代际迁移**：`byd.h` 现在是 panda 一代写法（`steer_torque_cmd_checks` 隐式声明、
-      不用 `controls_allowed`）。MADS 要真上车，必须把这套限幅改写成 0.10.3 的
-      `TorqueSteeringLimits` + `controls_allowed` 风格，否则横向在 ACC 关掉后会被固件挡掉。
+- [ ] **`controls_allowed` 脱离 AccState**（`byd.h`）：这是 MADS "ACC 关也横向" 的唯一卡点，
+      也是 `require_long` 约束存在的原因。改之前先补 `test_byd_safety.py` 的对应期望值。
+      （注：`byd.h` 已经是 0.10.3 的 `TorqueSteeringLimits` API，不再是代际问题，见 docs/12 的更正。）
+      卡点本身是控制策略：panda 看不到 openpilot 的 `latActive`，需要一个显式的"横向使能"信号，
+      方案 A（ACC 键）/ B（0x32E 保留位）/ C（保持依赖）待定。
 - [ ] **UI**：selfdriveState 仍然是"ACC 状态"，MADS 接管时没有可见指示。
       计划把 `MadsBridge` 的 `state/alert` 通过一个新的 `madsState` 话题或复用 `selfdriveState` 的 alert 发出去。
 - [ ] **LKAS 按钮**：v1 只认 `cancel`，BYD 的 LKAS 专用键（`ButtonEvent.Type.lkas`）还没接进 engage/disengage。
+      （0x3B0 里只有 ACC 那组键，没有独立 LKAS 键，要另找信号源。）
 - [ ] **参数 UI**：`Mads` / `MadsSteeringModeOnBrake` 目前只能 `param set`，没有设置页。
-- [ ] 台架：ACC 关、MADS 接管时，`steerTorque` 峰值与 `STEER_MAX=300` 的关系。
+- [ ] 台架：`steerTorque` 峰值与 `STEER_MAX=300` 的关系；以及 `require_long=False` 时
+      panda 是否真的放行（先跑 `test_byd_safety` 的对应用例）。

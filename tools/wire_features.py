@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import io
 import os
+import re
 import shutil
 import sys
 
@@ -140,6 +141,46 @@ MARK_PARAM_D = '"MadsSteeringModeOnBrake"'
 MADS_SRC = os.path.join(REPO, "src", "features", "mads")
 
 
+# first line of the stock latActive statement, used to undo an older wiring
+PRISTINE_LAT_FIRST = ("    CC.latActive = self.sm['selfdriveState'].active and not CS.steerFaultTemporary "
+                      "and not CS.steerFaultPermanent and \\")
+MADS_LAT_LINE = "    mads_lat_active = self._mads_update(CS)\n"
+OLD_LAT_MARKERS = ("or mads_lat_active) and", "else mads_lat_active) and")
+
+
+def _normalize_mads(text: str) -> str:
+    """Strip a previous wiring so the patch can be re-applied after it changes.
+
+    Older EasyPilot builds used `active or mads_lat_active`, which forced latActive
+    True for as long as ACC was engaged; the current wiring lets MADS be the
+    authority. Rewiring an already-patched tree has to undo the old form first.
+    """
+    start = text.find("  def _mads_update(self, CS)")
+    if start != -1:
+        end = text.find("\n  def update(self):", start)
+        if end == -1:
+            raise SystemExit("controlsd.py: cannot find the end of _mads_update")
+        text = text[:start] + text[end + 1:]
+
+    text = text.replace(MADS_LAT_LINE, "")
+
+    # the brake policy default changed from PAUSE(1) to REMAIN_ACTIVE(0) once the
+    # option was chosen; rewrite the cached tuple so an older tree catches up
+    text = re.sub(r"    self\._mads_params = \(False, \d\)[^\n]*\n", "", text)
+    text = text.replace("    self._mads_tick = 0",
+                        "    self._mads_params = (False, 0)   # (Mads, MadsSteeringModeOnBrake); 0 = 刹车保持\n"
+                        "    self._mads_tick = 0")
+
+    for marker in OLD_LAT_MARKERS:
+        i = text.find(marker)
+        if i != -1:
+            line_start = text.rfind("\n", 0, i) + 1
+            line_end = text.find("\n", i)
+            text = text[:line_start] + PRISTINE_LAT_FIRST + text[line_end:]
+            break
+    return text
+
+
 def copy_mads(tree: str, check_only: bool = False) -> list[str]:
     """Copy mads.py + bridge.py into selfdrive/controls/lib (bridge as mads_bridge.py)."""
     out = []
@@ -157,10 +198,11 @@ def copy_mads(tree: str, check_only: bool = False) -> list[str]:
 
 def patch_controlsd(path: str, check_only: bool = False) -> str:
     src = read(path)
-    if MARK_MADS_TICK in src and MARK_MADS_IMPORT in src:
+    if ("else mads_lat_active) and" in src and MARK_MADS_TICK in src
+            and MARK_MADS_IMPORT in src):
         return "already wired"
 
-    out = src
+    out = _normalize_mads(src)
 
     # 1) import next to the other control lib imports
     if MARK_MADS_IMPORT not in out:
@@ -176,16 +218,19 @@ def patch_controlsd(path: str, check_only: bool = False) -> str:
             raise SystemExit("controlsd.py: __init__ anchor not found")
         out = out.replace(anchor, anchor + "\n"
                           "    self.mads = MadsBridge()\n"
-                          "    self._mads_params = (False, 1)   # (Mads, MadsSteeringModeOnBrake)\n"
+                          "    self._mads_params = (False, 0)   # (Mads, MadsSteeringModeOnBrake); 0 = 刹车保持\n"
                           "    self._mads_tick = 0", 1)
 
-    # 3) let MADS keep lateral alive when selfdriveState.active is off
+    # 3) make MADS the authority on latActive, but only while the param is on
     old = ("    CC.latActive = self.sm['selfdriveState'].active and not CS.steerFaultTemporary "
            "and not CS.steerFaultPermanent and \\\n"
            "                   (not standstill or self.CP.steerAtStandstill)")
     new = ("    mads_lat_active = self._mads_update(CS)\n"
-           "    CC.latActive = (self.sm['selfdriveState'].active or mads_lat_active) "
-           "and not CS.steerFaultTemporary and not CS.steerFaultPermanent and \\\n"
+           "    # Mads param off -> _mads_update returns None -> stock expression, byte for byte.\n"
+           "    # Mads param on  -> MADS governs lateral, otherwise `active or ...` would force\n"
+           "    # latActive True for as long as ACC is engaged and no MADS state could ever end it.\n"
+           "    CC.latActive = (self.sm['selfdriveState'].active if mads_lat_active is None "
+           "else mads_lat_active) and not CS.steerFaultTemporary and not CS.steerFaultPermanent and \\\n"
            "                   (not standstill or self.CP.steerAtStandstill)")
     if old in out:
         out = out.replace(old, new, 1)
@@ -198,23 +243,27 @@ def patch_controlsd(path: str, check_only: bool = False) -> str:
         if anchor not in out:
             raise SystemExit("controlsd.py: update() anchor not found")
         method = (
-            "  def _mads_update(self, CS) -> bool:\n"
-            '    """Feed one MADS tick; returns whether lateral should stay active.\n'
+            "  def _mads_update(self, CS) -> bool | None:\n"
+            '    """Feed one MADS tick.\n'
             "\n"
-            "    Params are re-read every 100 frames instead of every tick. When the\n"
-            "    `Mads` param is off the controller returns lat_active=False forever, so\n"
-            "    this whole path is inert and the stock behaviour is untouched.\n"
+            "    Returns None when the `Mads` param is off, which means \"no opinion,\n"
+            "    use the stock latActive expression\". Otherwise it returns whether MADS\n"
+            "    wants lateral active right now.\n"
             '    """\n'
             "    self._mads_tick += 1\n"
             "    if self._mads_tick % 100 == 0:\n"
             '      self._mads_params = (self.params.get_bool("Mads"),\n'
             '                           self.params.get_int("MadsSteeringModeOnBrake"))\n'
             "    param_on, brake_mode = self._mads_params\n"
+            "    if not param_on:\n"
+            "      return None\n"
             "    self.mads.brake_mode = brake_mode\n"
             "\n"
-            "    long_active = (self.sm['selfdriveState'].enabled\n"
-            "                   and not any(e.overrideLongitudinal for e in self.sm['onroadEvents'])\n"
-            "                   and self.CP.openpilotLongitudinalControl)\n"
+            "    # Stock longitudinal: on this car openpilot does not control the pedals, so\n"
+            "    # `selfdriveState.active` *is* \"ACC is engaged\".  Using\n"
+            "    # CP.openpilotLongitudinalControl here would make this permanently false and\n"
+            "    # silently turn every MADS pause into a hard disable.\n"
+            "    long_active = self.sm['selfdriveState'].active\n"
             "    cancel_pressed = any(be.type == car.CarState.ButtonEvent.Type.cancel\n"
             "                         for be in CS.buttonEvents)\n"
             "    signals = BridgeSignals(param_on=param_on,\n"

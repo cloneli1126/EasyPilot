@@ -62,9 +62,16 @@ class BridgeOutput:
 
 
 class MadsBridge:
-    def __init__(self, brake_mode: int = int(BrakeMode.PAUSE)) -> None:
+    def __init__(self, brake_mode: int = int(BrakeMode.REMAIN_ACTIVE), require_long: bool = True) -> None:
         self.ctrl = MadsController()
         self.brake_mode = brake_mode
+        # Temporary constraint, not a design goal: BYD's safety firmware still
+        # only allows steering torque while AccState says ACC is engaged, so a
+        # lateral request with long_active off would be *commanded* by openpilot
+        # and *dropped* by the panda -- the worst combination (the UI says it is
+        # steering, the car is not). Keep this True until `controls_allowed` is
+        # decoupled from AccState in safety/modes/byd.h.
+        self.require_long = require_long
         self._prev_active = False
 
     def update(self, dt: float, s: BridgeSignals) -> BridgeOutput:
@@ -90,5 +97,6 @@ class MadsBridge:
         )
         out: MadsOutputs = self.ctrl.update(dt, i)
 
-        lat_active = out.lat_active and s.steer_ratio_ok and not s.steer_fault_perm and s.param_on
+        lat_active = (out.lat_active and s.steer_ratio_ok and not s.steer_fault_perm and s.param_on
+                      and (s.long_active or not self.require_long))
         return BridgeOutput(lat_active=lat_active, enabled=out.engaged, state=out.state, alert=out.alert)
