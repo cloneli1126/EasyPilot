@@ -81,9 +81,10 @@ CC.latActive = (self.sm['selfdriveState'].active if mads_lat_active is None
 - `long_active` 取 `self.sm['selfdriveState'].active`。0.10.3 里常用
   `CP.openpilotLongitudinalControl`，但唐 DM-i 的纵向是原车 ACC——那个条件恒为 False，
   会把每一次"暂停"静默变成"硬退出"。
-- `MadsBridge(require_long=True)`：**临时约束**，不是设计目标。safety 固件还绑 AccState 时，
-  ACC 关掉后若仍要横向，openpilot 会发、panda 会拦，UI 说在控车而车不动。所以现在
-  "记住已激活"但不输出扭矩；`byd.h` 解耦 `controls_allowed` 后置 False 即可。
+- `MadsBridge(require_long=True)` 是**默认值**，`controlsd` 每拍按 `MadsLatOnly` 参数改写它。
+  之所以默认仍为 True：safety 固件一旦还绑 AccState，ACC 关掉后 openpilot 会发、panda 会拦，
+  UI 说在控车而车不动。把 `MadsLatOnly` 打开（并重新上电，见下）后 `byd.h` 已放行，
+  `require_long` 才会跟着变 False。两条路径同源同一个参数，不会各说各话。
 - 刹车策略默认 `REMAIN_ACTIVE`(0)：踩刹车横向保持（与官方 ACC 一致）。想要"刹车让出"
   就把 `MadsSteeringModeOnBrake` 设 1/2，不需要改代码。
 
@@ -97,7 +98,8 @@ CC.latActive = (self.sm['selfdriveState'].active if mads_lat_active is None
 
 ```
 src/features/mads/test_mads.py      21/21 passed
-src/features/mads/test_bridge.py    14/14 passed
+src/features/mads/test_bridge.py    15/15 passed
+src/byd-port/tests/test_byd_safety.py  18/18 passed（含 5 条 MADS 用例）
 ```
 
 `test_bridge.py` 里有两条专门盯着这次修正：
@@ -114,16 +116,18 @@ src/features/mads/test_bridge.py    14/14 passed
 BridgeOutput(lat_active=True, enabled=True, state=<MadsState.enabled: 2>, alert='enabled')
 ```
 
-`wire_features.py <tree> --check` → 7 项全部 `already wired / up to date`，
-`controlsd.py` / `mads.py` / `mads_bridge.py` 全部 `py_compile` 通过。
+`wire_features.py <tree> --check` → 8 项全部 `already wired / up to date` → `wired`，
+`controlsd.py` / `card.py` / `mads.py` / `mads_bridge.py` 全部 `py_compile` 通过。
 
 ## 6. 还没做（按顺序）
 
-- [ ] **`controls_allowed` 脱离 AccState**（`byd.h`）：这是 MADS "ACC 关也横向" 的唯一卡点，
-      也是 `require_long` 约束存在的原因。改之前先补 `test_byd_safety.py` 的对应期望值。
-      （注：`byd.h` 已经是 0.10.3 的 `TorqueSteeringLimits` API，不再是代际问题，见 docs/12 的更正。）
-      卡点本身是控制策略：panda 看不到 openpilot 的 `latActive`，需要一个显式的"横向使能"信号，
-      方案 A（ACC 键）/ B（0x32E 保留位）/ C（保持依赖）待定。
+- [x] **`controls_allowed` 脱离 AccState**（`byd.h`）—— 已用 **safety param 位 0x20**
+      (`BydSafetyFlags.MADS_LAT_ONLY`) 解耦，选的是 `steer_req` 作为横向使能信号：
+      `lat_allowed = controls_allowed || (mads_lat_only && steer_req)`。限幅/速率/一致性检查不减，
+      默认位为 0 时行为与官方完全一致。见 docs/14 第 4 节与 `test_byd_safety.py` 的 5 条 MADS 用例。
+      为什么不用方案 A（ACC 键）/ B（0x32E 保留位）：A 会让 MADS 与原车 ACC 抢同一个按键语义，
+      B 要在原车正使用的帧里改内容、且等于自证许可；param 位是 panda 本来就有的配置通道。
+      **代价**：param 只在 panda 初始化时下发 —— 改参数后必须重新上电/新行程才生效。
 - [ ] **UI**：selfdriveState 仍然是"ACC 状态"，MADS 接管时没有可见指示。
       计划把 `MadsBridge` 的 `state/alert` 通过一个新的 `madsState` 话题或复用 `selfdriveState` 的 alert 发出去。
 - [ ] **LKAS 按钮**：v1 只认 `cancel`，BYD 的 LKAS 专用键（`ButtonEvent.Type.lkas`）还没接进 engage/disengage。

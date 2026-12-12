@@ -28,6 +28,7 @@ import struct
 import sys
 
 SAFETY_BYD = 35          # opendbc/safety/declarations.h
+MADS_BIT = 0x20          # BydSafetyFlags.MADS_LAT_ONLY
 BUS_ESC, BUS_MRR, BUS_MPC = 0, 1, 2
 
 ADDR_CARSPEED = 0x121
@@ -109,10 +110,10 @@ class LibSafety:
         self._timer += us
         self.lib.set_timer(self._timer)
 
-    def init_byd(self) -> int:
+    def init_byd(self, param: int = 0) -> int:
         self._timer = 0
         self.lib.set_timer(0)
-        return self.lib.set_safety_hooks(SAFETY_BYD, 0)
+        return self.lib.set_safety_hooks(SAFETY_BYD, param)
 
 
 # ------------------------------------------------------------------ frames
@@ -172,14 +173,23 @@ def arm(torque: int) -> None:
     L.lib.set_torque_meas(torque, torque)
 
 
-def fresh() -> None:
+def fresh(param: int = 0) -> None:
     """Re-init the mode and bring the car to 'ACC active, no faults' state."""
-    assert L.init_byd() == 0
+    assert L.init_byd(param) == 0
     L.rx(ADDR_PEDAL, BUS_ESC, f_pedal())
     L.rx(ADDR_CARSPEED, BUS_ESC, f_carspeed(True))
     L.rx(ADDR_ACC_EPS_STATE, BUS_ESC, f_eps_state(False, 0))
     L.rx(ADDR_ACC_HUD_ADAS, BUS_MPC, f_hud_adas(3))     # ACC active -> controls_allowed
     assert L.lib.get_controls_allowed() is True
+
+
+def fresh_mads(acc_state: int = 0) -> None:
+    """MADS enabled (safety param bit), ACC in whatever state the caller wants."""
+    assert L.init_byd(MADS_BIT) == 0
+    L.rx(ADDR_PEDAL, BUS_ESC, f_pedal())
+    L.rx(ADDR_CARSPEED, BUS_ESC, f_carspeed(True))
+    L.rx(ADDR_ACC_EPS_STATE, BUS_ESC, f_eps_state(False, 0))
+    L.rx(ADDR_ACC_HUD_ADAS, BUS_MPC, f_hud_adas(acc_state))
 
 
 def acc_off() -> None:
@@ -274,12 +284,49 @@ def test_rate_limit_rejected():
 
 
 def test_torque_rejected_when_controls_not_allowed():
-    """This is exactly the MADS gap: no torque while ACC is off."""
+    """Stock behaviour, MADS bit clear: no torque while ACC is off."""
     fresh()
     acc_off()
-    L.lib.set_desired_torque_last(90)
-    L.lib.set_torque_meas(90, 90)
+    arm(90)
     assert L.tx_allowed(ADDR_ACC_MPC_STATE, BUS_ESC, f_lkas(100, True)) is False
+
+
+def test_mads_param_off_keeps_stock_rule():
+    """Same as above but with the bit explicitly clear -- pins the default."""
+    fresh(0)
+    L.rx(ADDR_ACC_HUD_ADAS, BUS_MPC, f_hud_adas(0))
+    assert L.lib.get_controls_allowed() is False
+    arm(90)
+    assert L.tx_allowed(ADDR_ACC_MPC_STATE, BUS_ESC, f_lkas(100, True)) is False
+
+
+def test_mads_allows_torque_without_acc():
+    fresh_mads(acc_state=0)
+    assert L.lib.get_controls_allowed() is False
+    arm(90)
+    assert L.tx_allowed(ADDR_ACC_MPC_STATE, BUS_ESC, f_lkas(100, True)) is True
+
+
+def test_mads_still_requires_steer_req():
+    """The request bit *is* the enable: torque without LKAS_Active stays rejected."""
+    fresh_mads(acc_state=0)
+    arm(90)
+    assert L.tx_allowed(ADDR_ACC_MPC_STATE, BUS_ESC, f_lkas(100, False)) is False
+
+
+def test_mads_still_rate_limited():
+    fresh_mads(acc_state=0)
+    arm(0)
+    L.lib.set_torque_meas(200, 200)
+    assert L.tx_allowed(ADDR_ACC_MPC_STATE, BUS_ESC, f_lkas(200, True)) is False
+
+
+def test_mads_still_max_torque_limited():
+    fresh_mads(acc_state=0)
+    arm(290)
+    assert L.tx_allowed(ADDR_ACC_MPC_STATE, BUS_ESC, f_lkas(300, True)) is True
+    arm(300)
+    assert L.tx_allowed(ADDR_ACC_MPC_STATE, BUS_ESC, f_lkas(400, True)) is False
 
 
 def test_non_whitelisted_message_rejected():

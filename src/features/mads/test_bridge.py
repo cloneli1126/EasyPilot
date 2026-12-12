@@ -60,6 +60,14 @@ def test_lateral_survives_acc_cancel_when_safety_allows():
     assert out.enabled is True
 
 
+def test_require_long_can_be_flipped_at_runtime():
+    """The adapter sets this from MadsLatOnly every tick; flipping it must take effect."""
+    b = engaged(long_active=True)
+    assert run(b, 2.0, param_on=True, active=False, long_active=False).lat_active is False
+    b.require_long = False
+    assert run(b, 2.0, param_on=True, active=False, long_active=False).lat_active is True
+
+
 def test_lateral_held_back_while_safety_needs_acc():
     """Until byd.h decouples controls_allowed, a long-off lateral request would be
     commanded by openpilot and dropped by the panda.  Memory stays, torque does not."""

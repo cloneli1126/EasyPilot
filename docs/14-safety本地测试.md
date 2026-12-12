@@ -121,7 +121,38 @@ BYD 没有质量位 hook（也没有任何 BYD 报文带质量位），而移植
 顺带确认了 `byd_fwd_hook` 的坑：`safety_fwd_hook()` 的返回值是"目标总线号"，
 **丢帧返回 -1**，不是 bool。测试助手 `fwd_blocked()` 用 `== -1` 判定。
 
-## 4. 当前覆盖（13 个用例，全绿）
+## 4. MADS：让横向脱离 AccState（param 位 0x20）
+
+默认行为一个字节都没动：`AccState` 不是 3/5 → 横向为 0。置位 `BYD_PARAM_MADS_LAT_ONLY`
+（= `BydSafetyFlags.MADS_LAT_ONLY` = 0x20）之后：
+
+```c
+const bool lat_allowed = controls_allowed || (byd_mads_lat_only && steer_req);
+tx = !byd_steer_checks(desired_torque, steer_req, lat_allowed);
+```
+
+也就是说，**`steer_req`（LKAS_Active 或 EPS 回的 CruiseActivated）本身成为使能信号**；
+限幅、16/帧速率、`max_torque_error`、白名单、转发屏蔽全部照旧。没有扭矩的帧依然免费放行，
+所以打开后也不会出现"零扭矩被拒"这种奇怪状态。
+
+为什么不用"从 0x32E 借一位当请求标志"：那要在原车 ACC 正用着同一帧时改它的内容，而且
+等于自己给自己发许可。safety param 是 panda 本来就有的、只有 openpilot 能写的配置通道，
+语义干净，出问题时一键回退（参数置 0 + 重新上电）。
+
+实现上有个刻意的妥协：`steer_torque_cmd_checks()` 从全局读 `controls_allowed`，改它的签名
+会让整棵树的其他品牌一起动，所以 `byd_steer_checks()` 只在这一次调用期间把该全局换成
+算好的 `lat_allowed`，调用结束立刻还原。检查逻辑仍然 100% 由上游函数执行。
+
+**生效时机**：param 由 `selfdrive/car/card.py` 在启动时按 `MadsLatOnly` 参数叠加到
+`CP.safetyConfigs[0].safetyParam`，panda 只在初始化时读一次 —— 所以改这个参数要等
+下一次上电/新行程，不是立刻生效。`controlsd` 侧的 `require_long` 跟着同一个参数走，
+两边不会各说各话。
+
+对应用例（`test_byd_safety.py`）：`test_mads_param_off_keeps_stock_rule`、
+`test_mads_allows_torque_without_acc`、`test_mads_still_requires_steer_req`、
+`test_mads_still_rate_limited`、`test_mads_still_max_torque_limited`。
+
+## 5. 当前覆盖（18 个用例，全绿）
 
 | 用例 | 守住什么 |
 | --- | --- |
@@ -143,7 +174,7 @@ BYD 没有质量位 hook（也没有任何 BYD 报文带质量位），而移植
 事"写成了可执行的反例。等改 `controls_allowed` 语义时，这条用例的期望要跟着改成
 "参数位打开后允许"，改一行就能验证，不必上实车。
 
-## 5. 必须用实车/台架才能确认的部分（测试测不出来）
+## 6. 必须用实车/台架才能确认的部分（测试测不出来）
 
 - `max_torque = 300`、`driver_torque_allowance = 68`、`max_torque_error = 80` 全部沿用汉 DM 的
   标定值（`byd.h` 里的 TODO）。唐 DM-i 的 EPS 真实限幅需要台架打扭矩看 `MainTorque` 回读。
@@ -152,7 +183,7 @@ BYD 没有质量位 hook（也没有任何 BYD 报文带质量位），而移植
 - 0x418 盲区报文在两总线上的分布（`BSD_RADAR` 订阅已做 OR，但信号值 2/3 是否等同"有车"
   需要 CAN log 核对，`carstate` 用的是 `bool()`）。
 
-## 6. 相关脚本
+## 7. 相关脚本
 
 | 脚本 | 作用 |
 | --- | --- |

@@ -166,9 +166,9 @@ def _normalize_mads(text: str) -> str:
 
     # the brake policy default changed from PAUSE(1) to REMAIN_ACTIVE(0) once the
     # option was chosen; rewrite the cached tuple so an older tree catches up
-    text = re.sub(r"    self\._mads_params = \(False, \d\)[^\n]*\n", "", text)
+    text = re.sub(r"    self\._mads_params = \(False, [^)]*\)[^\n]*\n", "", text)
     text = text.replace("    self._mads_tick = 0",
-                        "    self._mads_params = (False, 0)   # (Mads, MadsSteeringModeOnBrake); 0 = 刹车保持\n"
+                        "    self._mads_params = (False, 0, False)   # (Mads, 刹车策略, MadsLatOnly)\n"
                         "    self._mads_tick = 0")
 
     for marker in OLD_LAT_MARKERS:
@@ -199,7 +199,7 @@ def copy_mads(tree: str, check_only: bool = False) -> list[str]:
 def patch_controlsd(path: str, check_only: bool = False) -> str:
     src = read(path)
     if ("else mads_lat_active) and" in src and MARK_MADS_TICK in src
-            and MARK_MADS_IMPORT in src):
+            and MARK_MADS_IMPORT in src and "MadsLatOnly" in src):
         return "already wired"
 
     out = _normalize_mads(src)
@@ -218,7 +218,7 @@ def patch_controlsd(path: str, check_only: bool = False) -> str:
             raise SystemExit("controlsd.py: __init__ anchor not found")
         out = out.replace(anchor, anchor + "\n"
                           "    self.mads = MadsBridge()\n"
-                          "    self._mads_params = (False, 0)   # (Mads, MadsSteeringModeOnBrake); 0 = 刹车保持\n"
+                          "    self._mads_params = (False, 0, False)   # (Mads, 刹车策略, MadsLatOnly)\n"
                           "    self._mads_tick = 0", 1)
 
     # 3) make MADS the authority on latActive, but only while the param is on
@@ -253,11 +253,15 @@ def patch_controlsd(path: str, check_only: bool = False) -> str:
             "    self._mads_tick += 1\n"
             "    if self._mads_tick % 100 == 0:\n"
             '      self._mads_params = (self.params.get_bool("Mads"),\n'
-            '                           self.params.get_int("MadsSteeringModeOnBrake"))\n'
-            "    param_on, brake_mode = self._mads_params\n"
+            '                           self.params.get_int("MadsSteeringModeOnBrake"),\n'
+            '                           self.params.get_bool("MadsLatOnly"))\n'
+            "    param_on, brake_mode, lat_only = self._mads_params\n"
             "    if not param_on:\n"
             "      return None\n"
             "    self.mads.brake_mode = brake_mode\n"
+            "    # MadsLatOnly 让安全层放开'ACC 关也能横向'（byd.h 的 param bit 0x20）。\n"
+            "    # 该位只在 card 启动时下发，所以中途改这个参数要等下一次上电/新行程。\n"
+            "    self.mads.require_long = not lat_only\n"
             "\n"
             "    # Stock longitudinal: on this car openpilot does not control the pedals, so\n"
             "    # `selfdriveState.active` *is* \"ACC is engaged\".  Using\n"
@@ -287,13 +291,44 @@ def patch_controlsd(path: str, check_only: bool = False) -> str:
 
 def patch_params_keys_mads(path: str, check_only: bool = False) -> str:
     src = read(path)
-    if MARK_PARAM_C in src and MARK_PARAM_D in src:
+    if "MadsLatOnly" in src:
         return "already wired"
     anchor = '    {"NetworkMetered", {PERSISTENT, BOOL}},'
     if anchor not in src:
         raise SystemExit("params_keys.h: NetworkMetered anchor not found")
     block = ('    {"Mads", {PERSISTENT, BOOL}},\n'
-             '    {"MadsSteeringModeOnBrake", {PERSISTENT, INT}},\n')
+             '    {"MadsSteeringModeOnBrake", {PERSISTENT, INT}},\n'
+             '    {"MadsLatOnly", {PERSISTENT, BOOL}},\n')
+    out = src.replace(anchor, block + anchor, 1)
+    # 早期版本已经插入过前两个键，这里补第三个
+    if out.count('{"Mads", {PERSISTENT, BOOL}}') > 1:
+        out = out.replace('    {"Mads", {PERSISTENT, BOOL}},\n    {"MadsSteeringModeOnBrake"'
+                          ', {PERSISTENT, INT}},\n' + block, block, 1)
+    if not check_only:
+        write(path, out)
+    return "patched"
+
+
+def patch_card(path: str, check_only: bool = False) -> str:
+    """Let MADS ask the panda for lateral-without-ACC, via the safety param.
+
+    panda only gets its safety config once, from CP.safetyConfigs, so this is the
+    one honest channel between openpilot and the firmware.  Bit 0x20 is
+    BydSafetyFlags.MADS_LAT_ONLY / BYD_PARAM_MADS_LAT_ONLY in byd.h.
+    """
+    src = read(path)
+    if "MADS_LAT_ONLY" in src:
+        return "already wired"
+    anchor = "    if self.CP.secOcRequired and not is_release:"
+    if anchor not in src:
+        raise SystemExit("card.py: secOcRequired anchor not found")
+    block = (
+        "    # EasyPilot: MADS 的\"ACC 关也能横向\"必须由安全层放行（byd.h 的 param 位 0x20）。\n"
+        "    # panda 的安全配置只在启动时下发一次，所以改 MadsLatOnly 后要等下一次上电/新行程。\n"
+        "    if (not self.CP.passive) and self.CP.brand == \"byd\" and self.params.get_bool(\"MadsLatOnly\"):\n"
+        "      self.CP.safetyConfigs[0].safetyParam |= 0x20  # BydSafetyFlags.MADS_LAT_ONLY\n"
+        "\n"
+    )
     out = src.replace(anchor, block + anchor, 1)
     if not check_only:
         write(path, out)
@@ -311,6 +346,7 @@ def main() -> int:
         "desire_helper.py": os.path.join(tree, "selfdrive", "controls", "lib", "desire_helper.py"),
         "controlsd.py": os.path.join(tree, "selfdrive", "controls", "controlsd.py"),
         "params_keys.h": os.path.join(tree, "common", "params_keys.h"),
+        "card.py": os.path.join(tree, "selfdrive", "car", "card.py"),
     }
     for name, p in targets.items():
         if not os.path.exists(p):
@@ -323,6 +359,7 @@ def main() -> int:
         ("common/params_keys.h", patch_params_keys(targets["params_keys.h"], args.check)),
         ("common/params_keys.h (mads)", patch_params_keys_mads(targets["params_keys.h"], args.check)),
         ("selfdrive/controls/controlsd.py", patch_controlsd(targets["controlsd.py"], args.check)),
+        ("selfdrive/car/card.py", patch_card(targets["card.py"], args.check)),
     ]
     for line in copy_mads(tree, args.check):
         status, _, name = line.partition("   ")

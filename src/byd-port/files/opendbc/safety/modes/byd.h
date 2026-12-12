@@ -31,6 +31,22 @@
 // 因此转向请求判定里必须把它也算作 steer_req（否则会被判成"无请求却给扭矩"）。
 static bool byd_eps_cruiseactivated = false;
 
+// -----------------------------------------------------------------------------
+// MADS：横向脱离 AccState
+//
+// 默认（bit 未置）= 与既有行为完全一致：AccState 不是 3/5 时横向被拒。
+// 置位后（openpilot 侧参数 MadsLatOnly，启动时随 safetyConfigs 下发）：
+//   lat_allowed = controls_allowed || steer_req
+// 也就是说"方向盘请求位"接管了使能判定——但限幅、速率、实测一致性检查一条不减，
+// 而且必须是 openpilot 自己在 LKAS_Active 上显式请求（或 EPS 已回 CruiseActivated）。
+//
+// 为什么不做"从 0x32E 里借一位当请求标志"：那等于自己给自己发许可，且要在原车
+// ACC 正在使用同一帧时改它的内容；safety param 是 panda 侧本来就有的、只有
+// openpilot 能写的配置通道，语义干净得多。
+// -----------------------------------------------------------------------------
+#define BYD_PARAM_MADS_LAT_ONLY 0x20U   // 与 values.py 的 BydSafetyFlags.MADS_LAT_ONLY 对应
+static bool byd_mads_lat_only = false;
+
 static void byd_rx_hook(const CANPacket_t *to_push) {
   const int bus = GET_BUS(to_push);
   const int addr = GET_ADDR(to_push);
@@ -61,23 +77,34 @@ static void byd_rx_hook(const CANPacket_t *to_push) {
   }
 }
 
-static bool byd_tx_hook(const CANPacket_t *to_send) {
-  // TODO(TANG_DMI_21): 下列限幅沿用汉 DM 的标定值，必须用唐 DM-i 实车数据复核：
-  //   max_torque         —— EPS 允许的最大请求扭矩（LKAS_Output 单位，11bit 有符号）
-  //   driver_torque_*    —— 驾驶员接管时的叠加余量
-  //   max_torque_error   —— 请求与实测扭矩的最大偏差（EPS 拒绝差异过大时会被判故障）
-  const TorqueSteeringLimits BYD_STEERING_LIMITS = {
-    .max_torque = 300,
-    .dynamic_max_torque = false,
-    .max_rate_up = 16,
-    .max_rate_down = 16,
-    .max_rt_delta = 113,
-    .type = TorqueMotorLimited,
-    .driver_torque_allowance = 68,
-    .driver_torque_multiplier = 3,
-    .max_torque_error = 80,
-  };
+// TODO(TANG_DMI_21): 下列限幅沿用汉 DM 的标定值，必须用唐 DM-i 实车数据复核：
+//   max_torque         —— EPS 允许的最大请求扭矩（LKAS_Output 单位，11bit 有符号）
+//   driver_torque_*    —— 驾驶员接管时的叠加余量
+//   max_torque_error   —— 请求与实测扭矩的最大偏差（EPS 拒绝差异过大时会被判故障）
+static const TorqueSteeringLimits BYD_STEERING_LIMITS = {
+  .max_torque = 300,
+  .dynamic_max_torque = false,
+  .max_rate_up = 16,
+  .max_rate_down = 16,
+  .max_rt_delta = 113,
+  .type = TorqueMotorLimited,
+  .driver_torque_allowance = 68,
+  .driver_torque_multiplier = 3,
+  .max_torque_error = 80,
+};
 
+static bool byd_steer_checks(int desired_torque, bool steer_req, bool lat_allowed) {
+  // steer_torque_cmd_checks() 从全局读 controls_allowed，而 MADS 需要"ACC 关也横向"。
+  // 不改上游函数的签名，只在这一次调用期间把该全局换成算好的 lat_allowed，调用结束
+  // 立即还原：限幅、速率、实测一致性等检查仍然全部由上游函数执行，一个都没绕开。
+  const bool saved_controls_allowed = controls_allowed;
+  controls_allowed = lat_allowed;
+  const bool violation = steer_torque_cmd_checks(desired_torque, steer_req, BYD_STEERING_LIMITS);
+  controls_allowed = saved_controls_allowed;
+  return violation;
+}
+
+static bool byd_tx_hook(const CANPacket_t *to_send) {
   bool tx = true;
 
   if (GET_BUS(to_send) == BYD_CANBUS_ESC) {
@@ -87,7 +114,10 @@ static bool byd_tx_hook(const CANPacket_t *to_send) {
       desired_torque = to_signed(desired_torque, 11);
       const bool steer_req = GET_BIT(to_send, 28U) || byd_eps_cruiseactivated;  // LKAS_Active
 
-      tx = !steer_torque_cmd_checks(desired_torque, steer_req, BYD_STEERING_LIMITS);
+      // MADS: 打开后 steer_req 本身就是使能信号，不再要求 AccState。
+      // 其余检查全部保留（见 byd_steer_checks 的说明）。
+      const bool lat_allowed = controls_allowed || (byd_mads_lat_only && steer_req);
+      tx = !byd_steer_checks(desired_torque, steer_req, lat_allowed);
     }
   }
 
@@ -107,10 +137,9 @@ static bool byd_fwd_hook(int bus_num, int addr) {
 }
 
 static safety_config byd_init(uint16_t param) {
-  UNUSED(param);
-
   // 平台选择位（与 opendbc/car/byd/values.py 的 BydSafetyFlags 一一对应）
   // 目前所有平台共用同一组报文，保留标志位是为了后续按平台收紧限幅。
+  byd_mads_lat_only = (param & BYD_PARAM_MADS_LAT_ONLY) != 0U;
   static const CanMsg BYD_TX_MSGS[] = {
     {BYD_CANADDR_ACC_CMD,       BYD_CANBUS_ESC, 8, .check_relay = false},
     {BYD_CANADDR_ACC_MPC_STATE, BYD_CANBUS_ESC, 8, .check_relay = true},

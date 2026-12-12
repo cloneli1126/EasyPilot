@@ -50,6 +50,9 @@ class BydSafetyFlags(IntFlag):
   SONG_PLUS_DMI = 0x4  # note song pro is similar but not song dmi
   QIN_PLUS_DMI = 0x8
   YUAN_PLUS_DMI_ATTO3 = 0x10  # yuan plus is atto3
+  # 非平台位：MADS 允许横向脱离 AccState（对应 byd.h 的 BYD_PARAM_MADS_LAT_ONLY）。
+  # 由 card 在启动时按 MadsLatOnly 参数叠加，属于能力开关而不是车型。
+  MADS_LAT_ONLY = 0x20
 
 
 @dataclass
