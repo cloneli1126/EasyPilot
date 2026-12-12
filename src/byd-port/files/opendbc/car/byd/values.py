@@ -1,3 +1,5 @@
+import json
+import os
 from dataclasses import dataclass, field
 from enum import IntFlag
 from opendbc.car import Bus, DbcDict, PlatformConfig, Platforms, CarSpecs
@@ -160,3 +162,26 @@ TORQUE_LAT_CAR = {CAR.BYD_HAN_DM_20, CAR.BYD_HAN_EV_20, CAR.BYD_TANG_DM, CAR.BYD
 EXP_LONG_CAR = {CAR.BYD_HAN_DM_20, CAR.BYD_HAN_EV_20, CAR.BYD_TANG_DM}
 
 DBC = CAR.create_dbc_map()
+
+
+# =============================================================================
+# NNLC（神经网络横向）接线
+#
+# sunnypilot 的 nnlc/helpers.py 与 nnlc/model.py 都这样做：
+#   try: from opendbc.car.byd.values import lateral_weights
+#   except: lateral_weights = lambda fp: None
+# 然后 model.py 先找 <CAR>.json，找不到再向 lateral_weights(car_model) 要权重。
+#
+# 设备那版把权重字典直接硬编码在加密的 values.py 里（所以设备上没有 BYD 的 json）；
+# 我们改成读磁盘 json：权重一到就点亮，不用改代码。
+# 返回 None = 这台车没有网络 → NNLC 开关保持灰，属于 fail-safe。
+# =============================================================================
+NNLC_WEIGHTS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "nnlc_weights")
+
+
+def lateral_weights(car_model: str) -> dict | None:
+  path = os.path.join(NNLC_WEIGHTS_DIR, f"{car_model}.json")
+  if not os.path.isfile(path):
+    return None
+  with open(path, encoding="utf-8") as f:
+    return json.load(f)
