@@ -117,11 +117,14 @@ static safety_config byd_init(uint16_t param) {
     {BYD_CANADDR_ACC_EPS_STATE, BYD_CANBUS_MPC, 8, .check_relay = false},
   };
 
+  // NOTE: 0.10.x 的 RxCheck 校验里 `ignore_quality_flag` 默认是 false，而 BYD 没有
+  // 质量位 hook（get_quality_flag_valid == NULL），不显式置 true 会让每一帧都被判
+  // 无效、controls_allowed 永远为 false —— 车能识别却永远无法接管。
   static RxCheck byd_rx_checks[] = {
-    {.msg = {{BYD_CANADDR_PEDAL,        BYD_CANBUS_ESC, 8, 50U, .ignore_checksum = true, .ignore_counter = true}, { 0 }, { 0 }}},
-    {.msg = {{BYD_CANADDR_CARSPEED,     BYD_CANBUS_ESC, 8, 50U, .ignore_checksum = true, .ignore_counter = true}, { 0 }, { 0 }}},
-    {.msg = {{BYD_CANADDR_ACC_EPS_STATE, BYD_CANBUS_ESC, 8, 50U, .ignore_checksum = true, .ignore_counter = true}, { 0 }, { 0 }}},
-    {.msg = {{BYD_CANADDR_ACC_HUD_ADAS, BYD_CANBUS_MPC, 8, 50U, .ignore_checksum = true, .ignore_counter = true}, { 0 }, { 0 }}},
+    {.msg = {{BYD_CANADDR_PEDAL,        BYD_CANBUS_ESC, 8, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+    {.msg = {{BYD_CANADDR_CARSPEED,     BYD_CANBUS_ESC, 8, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+    {.msg = {{BYD_CANADDR_ACC_EPS_STATE, BYD_CANBUS_ESC, 8, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+    {.msg = {{BYD_CANADDR_ACC_HUD_ADAS, BYD_CANBUS_MPC, 8, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
   };
 
   return BUILD_SAFETY_CFG(byd_rx_checks, BYD_TX_MSGS);

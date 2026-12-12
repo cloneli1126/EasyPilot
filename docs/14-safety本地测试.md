@@ -1,0 +1,166 @@
+# 14 · BYD safety 本地测试（以及它抓到的真实缺陷）
+
+`safety/modes/byd.h` 是唯一决定"车能不能动方向盘"的代码。在跑通它之前，
+"能编译"和"能接管"是两件毫无关系的事。这一篇记录怎么在没有 scons、没有 cffi、
+没有 pytest、没有 capnp 的机器上把 BYD 固件逻辑真正跑起来，以及第一次跑就抓到的缺陷。
+
+## 1. 为什么不用官方那套
+
+上游 `opendbc/safety/tests/` 的用法是：scons 编出 `libsafety.so`，再由
+`libsafety_py.py`（cffi）+ `common.py` + pytest 驱动，测试文件还要 import
+`opendbc.car` 的 capnp 结构体。我们的环境是 WSL + Python 3.10，没有 scons 和 cffi，
+为跑 13 个用例装一整条 Python 3.11 工具链不划算。
+
+实际只需要两件事：
+
+1. 把整个 safety 树编成共享库；
+2. 用 `ctypes`（标准库）直接调 `safety_rx_hook` / `safety_tx_hook` / `set_safety_hooks`。
+
+```bash
+# 在 opendbc 仓库根目录执行
+gcc -shared -fPIC -std=gnu11 -nostdlib -fno-builtin -Wall -Wextra \
+    -Wno-pointer-to-int-cast -Wno-unused-parameter -O0 -g -DALLOW_DEBUG \
+    -I. -Iopendbc/safety \
+    -o opendbc/safety/tests/libsafety/libsafety.so \
+    opendbc/safety/tests/libsafety/safety.c
+```
+
+`-nostdlib` 是上游的设定（固件里没有 libc），`safety.c` 自己补了 `microsecond_timer_get`
+等桩函数，所以链接不会缺符号。
+
+跑测试：
+
+```bash
+python3 src/byd-port/tests/test_byd_safety.py --so <libsafety.so 路径> -v
+```
+
+只用标准库，Windows 侧的 CPython 也能跑（只要 `--so` 指到 WSL 编出来的 .so 就不行，
+.elf/.so 需要 Linux 加载器，所以在 WSL 里跑）。
+
+## 2. 三个坑，踩完才通
+
+### 2.1 `CANPacket_t` 的位域布局不是"看起来那样"
+
+```c
+typedef struct {
+  unsigned char fd : 1;
+  unsigned char bus : 3;
+  unsigned char data_len_code : 4;
+  unsigned char rejected : 1;
+  unsigned char returned : 1;
+  unsigned char extended : 1;
+  unsigned int addr : 29;
+  unsigned char checksum;
+  unsigned char data[64];
+} __attribute__((packed, aligned(4))) CANPacket_t;
+```
+
+按直观理解会排成"byte0 = fd/bus/dlc，byte1 = rejected/returned/extended，byte2..5 = addr"，
+但 GCC 在 `packed` 下把这 11 个 1/3/4/1/1/1 位连成一段连续位流，`addr` 直接从 **bit 11**
+开始：
+
+```
+bits 0..10  : fd:1 bus:3 data_len_code:4 rejected:1 returned:1 extended:1
+bits 11..39 : addr:29
+byte 5      : checksum
+bytes 6..69 : data[64]        (sizeof == 72，含 aligned(4) 的尾部填充)
+```
+
+用 ctypes 的位域拼这个结构不可靠，所以测试里按上面的位流手工打包（`make_pkt()`）。
+当初用"直观"布局时，C 侧读到的 `addr` 是 0x6840 而不是 0x342 —— 现象是所有帧都
+"不认识"，但 `safety_rx_hook` 依然返回 true，非常有迷惑性。（验证方法：写个十行 C 程序
+`memcpy` 同样字节进去打印 `addr`，比猜快得多。）
+
+### 2.2 时间必须自己走
+
+`steer_torque_cmd_checks` 里除了逐帧速率限制，还有一条实时速率限制：
+
+```c
+violation |= rt_torque_rate_limit_check(desired_torque, rt_torque_last, limits.max_rt_delta);
+uint32_t ts_elapsed = safety_get_ts_elapsed(ts, ts_torque_check_last);
+if (ts_elapsed > MAX_RT_INTERVAL) { rt_torque_last = desired_torque; ... }
+```
+
+桩 `microsecond_timer_get()` 返回的是 `libsafety` 里的静态变量 `timer_cnt`，只有调
+`set_timer(t)` 才会变。不推进时间 → `rt_torque_last` 永远是 0 → 任何 |torque| > 113
+（BYD 的 `max_rt_delta`）都被判违规。测试里 `tick()` 每帧推进 1 s。
+
+### 2.3 实测扭矩必须跟着设
+
+BYD 走 `TorqueMotorLimited` 分支，即 `dist_to_meas_check(..., max_torque_error = 80)`：
+请求值与 EPS 实测值差超过 80 就违规。只 `set_desired_torque_last()` 而不
+`set_torque_meas()`，会得到"明明是合法扭矩却被拒"的假失败。`arm(t)` 把
+`desired_torque_last`、`rt_torque_last`、`torque_driver`、`torque_meas` 一起对齐。
+
+## 3. 第一次跑就抓到的缺陷：缺 `ignore_quality_flag`
+
+`declarations.h` 里 `CanMsg.ignore_quality_flag` **默认是 false**，而 0.10.x 的
+`rx_msg_safety_check()` 是这样写的：
+
+```c
+if ((safety_hooks->get_quality_flag_valid != NULL) && !...ignore_quality_flag) {
+  ...status.valid_quality_flag = safety_hooks->get_quality_flag_valid(msg);
+} else {
+  ...status.valid_quality_flag = ...ignore_quality_flag;   // ← 没有 hook 时
+}
+return is_msg_valid(cfg->rx_checks, index);                // invalid 会顺手把 controls_allowed 清零
+```
+
+BYD 没有质量位 hook（也没有任何 BYD 报文带质量位），而移植过来的 `byd_rx_checks`
+只写了 `.ignore_checksum` / `.ignore_counter` —— 于是**每一帧 BYD 报文都被判无效**，
+`controls_allowed` 被钉死在 false。
+
+后果不是"报错"，而是最难查的那种：车能识别、UI 能显示、`openpilot` 一切正常，但
+**油门/方向盘永远不接管**。而且 `safety_rx_hook()` 对未知地址返回 true、对无效帧
+返回 false，两者在日志里都不显眼。
+
+修复：四条 rx 条目全部补 `.ignore_quality_flag = true`（全树其他品牌都是这么写的，
+`body/honda/hyundai/toyota/...` 无一例外）。修复后 `get_gas_pressed_prev()`、
+`pcm_cruise_check` → `controls_allowed` 立刻正常。
+
+顺带确认了 `byd_fwd_hook` 的坑：`safety_fwd_hook()` 的返回值是"目标总线号"，
+**丢帧返回 -1**，不是 bool。测试助手 `fwd_blocked()` 用 `== -1` 判定。
+
+## 4. 当前覆盖（13 个用例，全绿）
+
+| 用例 | 守住什么 |
+| --- | --- |
+| `test_mode_registers` | `SAFETY_BYD = 35` 注册成功、param 回读 |
+| `test_pedal_decoding` | 0x342 油门/刹车位解码 |
+| `test_speed_decoding` | 0x121 车速解码（决定 `vehicle_moving`） |
+| `test_controls_allowed_follows_acc_state` | `AccState` 3/5 → `controls_allowed`，0 → 清零 |
+| `test_zero_torque_always_allowed` | 0 扭矩永不受罚（松手不抖） |
+| `test_torque_without_steer_req_rejected` | 有扭矩无 `LKAS_Active` → 拒 |
+| `test_torque_with_steer_req_allowed` | 有 `LKAS_Active` → 放 |
+| `test_eps_cruise_activated_counts_as_steer_req` | BYD 特性：EPS 回 `CruiseActivated` 也算 steer_req |
+| `test_torque_over_max_rejected` | `max_torque = 300` 上限 |
+| `test_rate_limit_rejected` | `max_rate_up = 16`/帧，跳变被拒、斜坡放行 |
+| `test_torque_rejected_when_controls_not_allowed` | ACC 未激活时扭矩为 0，否则拒 —— **就是 MADS 的卡点** |
+| `test_non_whitelisted_message_rejected` | 白名单外报文不发 |
+| `test_fwd_blocks_stock_lkas_and_acc` | 原车 0x316/0x32E 不再从 MPC 转到 ESC，其他照转 |
+
+`test_torque_rejected_when_controls_not_allowed` 现在是**红的期望值**：它把"MADS 想做的
+事"写成了可执行的反例。等改 `controls_allowed` 语义时，这条用例的期望要跟着改成
+"参数位打开后允许"，改一行就能验证，不必上实车。
+
+## 5. 必须用实车/台架才能确认的部分（测试测不出来）
+
+- `max_torque = 300`、`driver_torque_allowance = 68`、`max_torque_error = 80` 全部沿用汉 DM 的
+  标定值（`byd.h` 里的 TODO）。唐 DM-i 的 EPS 真实限幅需要台架打扭矩看 `MainTorque` 回读。
+- `byd_eps_cruiseactivated` 在真车上是否会因为"ACC 关、LKAS 开"而置位，决定 steer_req 的
+  第二判据是否成立。
+- 0x418 盲区报文在两总线上的分布（`BSD_RADAR` 订阅已做 OR，但信号值 2/3 是否等同"有车"
+  需要 CAN log 核对，`carstate` 用的是 `bool()`）。
+
+## 6. 相关脚本
+
+| 脚本 | 作用 |
+| --- | --- |
+| `src/byd-port/tests/test_byd_safety.py` | 本篇的测试本体（ctypes，标准库） |
+| `tools/port_to_official.py` | `src/byd-port` → `src/byd-official`（0.10 方言，含 `declarations.h` 头名） |
+| `tools/wire_opendbc.py` | 把 `src/byd-official/files` 装进 opendbc 树（幂等） |
+| `src/byd-port/verify_port.py` | 包级自检 17 项（含"包内无二进制"） |
+
+改了 `byd.h` 之后的正确顺序：`port_to_official.py` → `wire_opendbc.py <树>` → 重编
+`libsafety.so` → 跑测试 → `verify_port.py`。直接用 `copy` 覆盖官方树会漏掉 0.10 方言的
+头文件改名（`safety_declarations.h` → `declarations.h`），编译直接失败。
