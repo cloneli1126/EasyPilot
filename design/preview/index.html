@@ -281,6 +281,10 @@ input[type=range]:focus-visible{outline:2px solid var(--c-state-focus-ring);outl
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="8.2"/><circle cx="12" cy="12" r="2.6"/><path d="M12 3.8v5.6M4.4 16.2l4.8-2.8M19.6 16.2l-4.8-2.8"/></svg>
           驾驶
         </button>
+        <button data-sec="sec-mads">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="8.2"/><path d="M3.9 12h6.3M13.8 12h6.3M12 12v8.1"/></svg>
+          辅助
+        </button>
         <button data-sec="sec-car">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><path d="M4 15.5h16M5.5 15.5 7 9.8A2 2 0 0 1 8.9 8.3h6.2a2 2 0 0 1 1.9 1.5l1.5 5.7"/><circle cx="7.5" cy="17.6" r="1.6"/><circle cx="16.5" cy="17.6" r="1.6"/></svg>
           车辆
@@ -335,6 +339,46 @@ input[type=range]:focus-visible{outline:2px solid var(--c-state-focus-ring);outl
                 <button>低</button><button aria-pressed="true">中</button><button>高</button>
               </div>
             </div>
+          </div>
+        </div>
+
+        <div class="sec-title" id="sec-mads">辅助驾驶 · MADS</div>
+        <div class="card glass">
+          <div class="row">
+            <div class="txt"><b>模块化辅助驾驶（MADS）</b><span>打开后横向由 MADS 掌管；关闭时完全按原版逻辑运行</span></div>
+            <div class="ctrl"><button class="switch" role="switch" aria-checked="false" aria-label="MADS"></button></div>
+          </div>
+          <div class="row">
+            <div class="txt"><b>踩刹车时的横向</b><span>保持＝继续控车（当前默认）；暂停＝让出后可自动拿回；退出＝需再按 ACC</span></div>
+            <div class="ctrl">
+              <div class="seg" data-seg>
+                <button aria-pressed="true">保持</button><button>暂停</button><button>退出</button>
+              </div>
+            </div>
+          </div>
+          <div class="row">
+            <div class="txt"><b>退出 ACC 之后</b><span>安全层仍绑定 AccState，此时横向会随 ACC 一起停</span></div>
+            <div class="ctrl"><span class="chip">待解耦</span></div>
+          </div>
+        </div>
+
+        <div class="sec-title" id="sec-lc">辅助驾驶 · 打灯变道</div>
+        <div class="card glass">
+          <div class="row">
+            <div class="txt"><b>打灯自动变道</b><span>拨杆确认后变一条道，一次打灯只变一条</span></div>
+            <div class="ctrl"><button class="switch" role="switch" aria-checked="false" aria-label="打灯自动变道"></button></div>
+          </div>
+          <div class="row">
+            <div class="txt"><b>变道等待</b><span>打灯后等多久开始动作，0s 与关闭时行为等同原版</span></div>
+            <div class="ctrl">
+              <div class="seg" data-seg>
+                <button>0s</button><button>0.5s</button><button aria-pressed="true">1s</button><button>2s</button><button>3s</button>
+              </div>
+            </div>
+          </div>
+          <div class="row">
+            <div class="txt"><b>盲区雷达</b><span>ESC + MPC 双总线订阅，目标侧有车只拦不重置</span></div>
+            <div class="ctrl"><span class="chip ok">已接入</span></div>
           </div>
         </div>
 
