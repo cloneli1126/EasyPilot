@@ -96,8 +96,52 @@ def dump_lateral_weights() -> dict:
     return result
 
 
+def dump_live_car_params() -> dict:
+    """What the car itself reported last time it was up: the exact platform string and
+    safetyParam the working build produced. This is the ground truth we have to match
+    when we swap the plaintext package in (BydSafetyFlags bit layout is consumed by the
+    signed panda firmware, so a different bit means a different platform profile)."""
+    try:
+        from openpilot.common.params import Params
+        from cereal import car
+    except Exception as exc:  # pragma: no cover - device only
+        return {"error": f"import failed: {exc!r}"}
+
+    params = Params()
+    out: dict = {}
+    for key in ("CarParams", "CarParamsPersistent"):
+        raw = params.get(key)
+        if not raw:
+            continue
+        try:
+            cp = car.CarParams.from_bytes(raw)
+        except Exception as exc:  # pragma: no cover - device only
+            out[key] = {"error": repr(exc)}
+            continue
+        tuning = cp.lateralTuning.which()
+        entry = {
+            "carFingerprint": str(cp.carFingerprint),
+            "brand": str(cp.brand),
+            "safetyConfigs": [{"model": str(sc.safetyModel), "safetyParam": int(sc.safetyParam)} for sc in cp.safetyConfigs],
+            "openpilotLongitudinalControl": bool(cp.openpilotLongitudinalControl),
+            "alphaLongitudinalAvailable": bool(cp.alphaLongitudinalAvailable),
+            "alternativeExperience": int(cp.alternativeExperience),
+            "steerControlType": str(cp.steerControlType),
+            "enableBsm": bool(cp.enableBsm),
+            "minSteerSpeed": float(cp.minSteerSpeed),
+            "lateralTuning": tuning,
+        }
+        if tuning == "torque":
+            entry["torque"] = {"latAccelFactor": float(cp.lateralTuning.torque.latAccelFactor),
+                               "friction": float(cp.lateralTuning.torque.friction),
+                               "latAccelOffset": float(cp.lateralTuning.torque.latAccelOffset)}
+        out[key] = entry
+    return out or {"error": "no CarParams / CarParamsPersistent param on this device"}
+
+
 def main() -> None:
     payload = {
+        "live_car_params": dump_live_car_params(),
         "modules": {},
         "lateral_weights": dump_lateral_weights(),
     }
