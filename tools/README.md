@@ -8,6 +8,7 @@
 | --- | --- | --- |
 | `port_to_official.py [0.10\|0.11]` | 从 `src/byd-port`（单一事实源）生成官方方言的 `src/byd-official` | 写 `src/byd-official/` |
 | `wire_opendbc.py <opendbc>` | 把 BYD 品牌接进官方 opendbc 检出：车型包 + DBC + safety mode + `SAFETY_BYD` + 注册表 + `values.py` 并集 + `car.capnp` 枚举 + 扭矩表（幂等） | ⚠ 改目标检出 |
+| `wire_features.py <openpilot> [--check]` | 把 `src/features/*` 接进官方 openpilot 检出：拷模块 + 给 `desire_helper.py` 加 `auto_start` 入口 + 注册参数键（幂等，`--check` 只报状态） | ⚠ 改目标检出 |
 | `build_swap.py` | 打「设备侧明文包替换加密包」的可回滚安装包 → `dist/byd-swap/` | 写 `dist/` |
 | `dump_byd_constants.py` | 在车上导出加密包常量（`lateral_weights`、平台集合、控制器增益、当前 `CarParams`） | 只读 |
 
