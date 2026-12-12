@@ -30,6 +30,9 @@ REPO = pathlib.Path(__file__).resolve().parents[1]
 SRC = REPO / "src/byd-port/files"
 OUT = REPO / "src/byd-official/files"
 
+# which upstream the safety header is generated for: "0.10" (default, our baseline) or "0.11"
+FLAVOUR = "0.10"
+
 PY_RULES = [
     # signatures: drop the CP_SP / CC_SP parameters
     (r"def __init__\(self, dbc_names, CP, CP_SP\):", "def __init__(self, dbc_names, CP):"),
@@ -47,6 +50,14 @@ H_RULES = [
     (r'#include "opendbc/safety/safety_declarations\.h"', '#include "opendbc/safety/declarations.h"'),
     # upstream spells the macro SAFETY_UNUSED (opendbc/safety/helpers.h)
     (r"\bUNUSED\(param\)", "SAFETY_UNUSED(param)"),
+]
+
+# opendbc 0.10.x only has GET_BIT; message fields are accessed directly.
+# (GET_BUS/GET_ADDR/GET_BYTE arrived with 0.11's CANPacket helpers)
+H_RULES_010 = [
+    (r"GET_BUS\(([^)]+)\)", r"(\1)->bus"),
+    (r"GET_ADDR\(([^)]+)\)", r"(\1)->addr"),
+    (r"GET_BYTE\(([^,]+),\s*([^)]+)\)", r"(\1)->data[\2]"),
 ]
 
 LEFTOVERS = re.compile(r"CP_SP|CC_SP|ret_sp|CarStateSP|CarParamsSP")
@@ -86,6 +97,9 @@ def main() -> None:
     h_text = h_src.read_text(encoding="utf-8")
     for pattern, repl in H_RULES:
         h_text = re.sub(pattern, repl, h_text)
+    if FLAVOUR == "0.10":
+        for pattern, repl in H_RULES_010:
+            h_text = re.sub(pattern, repl, h_text)
     (OUT / "opendbc/safety/modes/byd.h").write_text(h_text, encoding="utf-8", newline="\n")
 
     print(f"wrote {len(py_files)} py + {len(list(dbc_src.glob('*.dbc')))} dbc + safety header -> {OUT.relative_to(REPO)}")
@@ -98,4 +112,10 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    import sys
+
+    if len(sys.argv) > 1:
+        if sys.argv[1] not in ("0.10", "0.11"):
+            raise SystemExit("usage: port_to_official.py [0.10|0.11]")
+        FLAVOUR = sys.argv[1]
     main()

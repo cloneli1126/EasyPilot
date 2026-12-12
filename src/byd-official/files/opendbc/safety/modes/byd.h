@@ -32,30 +32,30 @@
 static bool byd_eps_cruiseactivated = false;
 
 static void byd_rx_hook(const CANPacket_t *to_push) {
-  const int bus = GET_BUS(to_push);
-  const int addr = GET_ADDR(to_push);
+  const int bus = (to_push)->bus;
+  const int addr = (to_push)->addr;
 
   if (bus == BYD_CANBUS_ESC) {
     if (addr == BYD_CANADDR_PEDAL) {
       // 8bit 原始值，0 表示未踩
-      gas_pressed = (GET_BYTE(to_push, 0) != 0U);
-      brake_pressed = (GET_BYTE(to_push, 1) != 0U);
+      gas_pressed = ((to_push)->data[0] != 0U);
+      brake_pressed = ((to_push)->data[1] != 0U);
     } else if (addr == BYD_CANADDR_CARSPEED) {
       // CarDisplaySpeed: 12bit @ bit0
-      const unsigned int speed_lsb = GET_BYTE(to_push, 0);
-      const unsigned int speed_msb = GET_BYTE(to_push, 1) & 0xFU;
+      const unsigned int speed_lsb = (to_push)->data[0];
+      const unsigned int speed_msb = (to_push)->data[1] & 0xFU;
       vehicle_moving = (speed_lsb > 0U) || (speed_msb > 0U);
     } else if (addr == BYD_CANADDR_ACC_EPS_STATE) {
       byd_eps_cruiseactivated = GET_BIT(to_push, 1U);  // CruiseActivated
       // MainTorque: 12bit signed @ bit8
-      int torque_motor = (((int)(GET_BYTE(to_push, 2) & 0xFU) << 8) | GET_BYTE(to_push, 1));
+      int torque_motor = (((int)((to_push)->data[2] & 0xFU) << 8) | (to_push)->data[1]);
       torque_motor = to_signed(torque_motor, 12);
       update_sample(&torque_meas, torque_motor);
     }
   } else if (bus == BYD_CANBUS_MPC) {
     if (addr == BYD_CANADDR_ACC_HUD_ADAS) {
       // AccState: bit19..21, 3=active, 5=user force accel
-      const unsigned int accstate = ((GET_BYTE(to_push, 2) >> 3) & 0x07U);
+      const unsigned int accstate = (((to_push)->data[2] >> 3) & 0x07U);
       pcm_cruise_check((accstate == 3U) || (accstate == 5U));
     }
   }
@@ -80,10 +80,10 @@ static bool byd_tx_hook(const CANPacket_t *to_send) {
 
   bool tx = true;
 
-  if (GET_BUS(to_send) == BYD_CANBUS_ESC) {
-    if (GET_ADDR(to_send) == BYD_CANADDR_ACC_MPC_STATE) {
+  if ((to_send)->bus == BYD_CANBUS_ESC) {
+    if ((to_send)->addr == BYD_CANADDR_ACC_MPC_STATE) {
       // LKAS_Output: 11bit signed @ bit16
-      int desired_torque = (((int)(GET_BYTE(to_send, 3) & 0x07U) << 8U) | GET_BYTE(to_send, 2));
+      int desired_torque = (((int)((to_send)->data[3] & 0x07U) << 8U) | (to_send)->data[2]);
       desired_torque = to_signed(desired_torque, 11);
       const bool steer_req = GET_BIT(to_send, 28U) || byd_eps_cruiseactivated;  // LKAS_Active
 
