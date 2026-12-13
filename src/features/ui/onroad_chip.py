@@ -57,10 +57,10 @@ def chip_text(chip: dict) -> str:
 class EplChipRenderer(Widget):
   """左上角一列小胶囊。没有内容时不画，不占位。"""
 
-  CHIP_H = 64
+  CHIP_H = 74
   CHIP_GAP = 12
-  PAD_X = 26
-  FONT_SIZE = 34
+  PAD_X = 28
+  FONT_SIZE = 42
   TOP = 320  # 让开 300px 的顶部渐变和 MAX 框
 
   def __init__(self):

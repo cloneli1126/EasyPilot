@@ -105,6 +105,18 @@ kbd{font-family:var(--font-mono),monospace;font-size:11px;padding:1px 5px;border
 .alert .ico{width:22px;height:22px;border-radius:50%;display:grid;place-items:center;
   background:rgba(255,176,32,.18);color:var(--c-accent-warning)}
 
+/* 功能角标：对应 selfdrive/ui/onroad/epl_chip.py（实机 2160 宽，预览半尺寸） */
+.chips{position:absolute;left:30px;top:160px;display:flex;flex-direction:column;gap:6px;z-index:3}
+.chip{display:flex;align-items:center;height:37px;padding:0 14px;border-radius:var(--radius-pill);
+  font-size:19px;font-weight:600;letter-spacing:.02em;color:var(--c-text-primary);
+  background:rgba(11,13,16,.59);border:1px solid rgba(255,255,255,.14);
+  -webkit-backdrop-filter:blur(calc(var(--blur-lg) * var(--glass-blur-k))) saturate(140%);
+  backdrop-filter:blur(calc(var(--blur-lg) * var(--glass-blur-k))) saturate(140%)}
+.chip.ok{color:var(--c-accent-ok,#3DDC97)}
+.chip.info{color:var(--c-accent-nav,#4DA3FF)}
+.chip.warn{color:var(--c-accent-warning,#FFB020)}
+.chip[hidden]{display:none}
+
 /* ---------- 设置页 ---------- */
 #sc-settings{background:var(--c-bg-base)}
 .bg-art{position:absolute;inset:-15%;pointer-events:none;filter:blur(58px);opacity:.95}
@@ -231,6 +243,13 @@ input[type=range]:focus-visible{outline:2px solid var(--c-state-focus-ring);outl
         <div class="pill nav glass"><i class="dot"></i>导航</div>
         <div class="spacer"></div>
         <div class="pill dim glass ghost clock" id="clock">--:--</div>
+      </div>
+
+      <div class="chips" id="chips">
+        <div class="chip ok" data-k="lat">横向独立</div>
+        <div class="chip ok" data-k="chg">变道中 ←</div>
+        <div class="chip info" data-k="wait" hidden>等待变道 →</div>
+        <div class="chip warn" data-k="bsm" hidden>盲区有车 →</div>
       </div>
 
       <div class="alert glass" id="alert">
@@ -798,6 +817,31 @@ input[type=range]:focus-visible{outline:2px solid var(--c-state-focus-ring);outl
     pre.style.cssText = 'position:fixed;left:8px;bottom:8px;z-index:99;font-size:10px;color:#3DDC97;background:#000;padding:4px';
     pre.textContent = document.title;
     document.body.appendChild(pre);
+  }
+
+  /* ---------- 角标演示：把四种状态轮流演一遍 ---------- */
+  const CHIP_SEQ = [
+    ['lat'],
+    ['lat', 'chg'],
+    ['wait'],
+    ['bsm'],
+    [],
+  ];
+  let chipStep = 0;
+  const chipEls = {};
+  document.querySelectorAll('#chips .chip').forEach(el => { chipEls[el.dataset.k] = el; });
+  const showChips = (keys) => {
+    const want = new Set(keys);
+    Object.entries(chipEls).forEach(([k, el]) => { el.hidden = !want.has(k); });
+  };
+  const forceChips = new URLSearchParams(location.search).get('chips');
+  if (forceChips !== null) {
+    showChips(forceChips ? forceChips.split(',') : []);
+  } else {
+    setInterval(() => {
+      showChips(CHIP_SEQ[chipStep % CHIP_SEQ.length]);
+      chipStep++;
+    }, 3200);
   }
 
   /* ---------- 启动 ---------- */
