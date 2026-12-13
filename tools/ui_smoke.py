@@ -281,6 +281,49 @@ def load_assist(tree):
   return mod
 
 
+def load_chip(tree):
+  path = f"{tree}/selfdrive/ui/onroad/epl_chip.py"
+  spec = importlib.util.spec_from_file_location("chip_under_test", path)
+  mod = importlib.util.module_from_spec(spec)
+  spec.loader.exec_module(mod)
+  return mod
+
+
+def check_chips(tree):
+  """角标渲染器：给两种真状态各渲染一帧，确认读字段的路径没写错。"""
+  from types import SimpleNamespace as NS
+  st = sys.modules["openpilot.selfdrive.ui.ui_state"].ui_state
+  chip_mod = load_chip(tree)
+
+  st.sm = {
+    "selfdriveState": NS(active=False),
+    "carControl": NS(latActive=True),
+    "modelV2": NS(meta=NS(laneChangeState="laneChangeStarting", laneChangeDirection="left")),
+    "carState": NS(leftBlinker=True, rightBlinker=False, leftBlindspot=False, rightBlindspot=False),
+  }
+  chip = chip_mod.EplChipRenderer()
+  chip.render(Rect(0, 0, 2160, 1080))
+  busy = [c["key"] for c in chip._chips]
+  assert busy == ["lat_only", "changing"], busy
+
+  # 什么都没发生：不能画，也不能抛
+  st.sm = {
+    "selfdriveState": NS(active=False),
+    "carControl": NS(latActive=False),
+    "modelV2": NS(meta=NS(laneChangeState="off", laneChangeDirection="none")),
+    "carState": NS(leftBlinker=False, rightBlinker=False, leftBlindspot=False, rightBlindspot=False),
+  }
+  chip.render(Rect(0, 0, 2160, 1080))
+  assert chip._chips == [], chip._chips
+
+  # 消息缺失（未启动）：KeyError 要被吃掉
+  st.sm = {}
+  chip.render(Rect(0, 0, 2160, 1080))
+  assert chip._chips == []
+
+  print("chips:", busy, "| empty + missing-message paths ok")
+
+
 def main():
   ap = argparse.ArgumentParser(description="桩环境下构造并渲染 EasyPilot 辅助设置页")
   ap.add_argument("--tree", default=TREE)
@@ -310,6 +353,8 @@ def main():
   from openpilot.common.params import Params
   print("params:", {k: v for k, v in sorted(Params._store.items())})
   print("status:", layout._status_text)
+
+  check_chips(args.tree)
   print("SMOKE-OK")
 
 

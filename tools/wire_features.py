@@ -460,14 +460,56 @@ UI_SRC = os.path.join(REPO, "src", "features", "ui")
 
 
 def copy_ui(tree: str, check_only: bool = False) -> list[str]:
-    """拷设置页的「辅助」面板。"""
-    src = os.path.join(UI_SRC, "assist.py")
-    dst = os.path.join(tree, "selfdrive", "ui", "layouts", "settings", "assist.py")
-    if os.path.exists(dst) and read(dst) == read(src):
-        return ["up to date   selfdrive/ui/layouts/settings/assist.py"]
+    """拷设置页的「辅助」面板和行车界面的角标。"""
+    pairs = [
+        ("assist.py", os.path.join("selfdrive", "ui", "layouts", "settings", "assist.py")),
+        ("onroad_chip.py", os.path.join("selfdrive", "ui", "onroad", "epl_chip.py")),
+        ("chip_logic.py", os.path.join("selfdrive", "ui", "onroad", "chip_logic.py")),
+    ]
+    lines = []
+    for name, rel in pairs:
+        src = os.path.join(UI_SRC, name)
+        dst = os.path.join(tree, rel)
+        rel_posix = rel.replace(os.sep, "/")
+        if os.path.exists(dst) and read(dst) == read(src):
+            lines.append(f"up to date   {rel_posix}")
+            continue
+        if not check_only:
+            shutil.copyfile(src, dst)
+        lines.append(f"copied       {rel_posix}")
+    return lines
+
+
+def patch_hud(path: str, check_only: bool = False) -> str:
+    """在 HUD 里挂上角标渲染器。
+
+    角标挂在 HUD 而不是 onroad 布局上：HUD 的 rect 就是整屏，坐标换算最少，
+    而且它已经在每帧更新车速/限速，多挂一个 Widget 没有额外代价。
+    """
+    src = read(path)
+    if "EplChipRenderer" in src:
+        return "already wired"
+
+    out = src
+    anchor = "from openpilot.selfdrive.ui.onroad.exp_button import ExpButton"
+    if anchor not in out:
+        raise SystemExit("hud_renderer.py: ExpButton import anchor not found")
+    out = out.replace(anchor, anchor + "\nfrom openpilot.selfdrive.ui.onroad.epl_chip import EplChipRenderer", 1)
+
+    anchor = "    self._exp_button: ExpButton = ExpButton(UI_CONFIG.button_size, UI_CONFIG.wheel_icon_size)"
+    if anchor not in out:
+        raise SystemExit("hud_renderer.py: exp button anchor not found")
+    out = out.replace(anchor, anchor + "\n    self._epl_chip: EplChipRenderer = EplChipRenderer()", 1)
+
+    anchor = ("    self._exp_button.render(rl.Rectangle(button_x, button_y, "
+              "UI_CONFIG.button_size, UI_CONFIG.button_size))")
+    if anchor not in out:
+        raise SystemExit("hud_renderer.py: exp button render anchor not found")
+    out = out.replace(anchor, anchor + "\n\n    self._epl_chip.render(rect)", 1)
+
     if not check_only:
-        shutil.copyfile(src, dst)
-    return ["copied       selfdrive/ui/layouts/settings/assist.py"]
+        write(path, out)
+    return "patched"
 
 
 def patch_settings_panel(path: str, check_only: bool = False) -> str:
@@ -539,6 +581,7 @@ def main() -> int:
         "params_keys.h": os.path.join(tree, "common", "params_keys.h"),
         "card.py": os.path.join(tree, "selfdrive", "car", "card.py"),
         "settings.py": os.path.join(tree, "selfdrive", "ui", "layouts", "settings", "settings.py"),
+        "hud_renderer.py": os.path.join(tree, "selfdrive", "ui", "onroad", "hud_renderer.py"),
     }
     for name, p in targets.items():
         if not os.path.exists(p):
@@ -555,6 +598,7 @@ def main() -> int:
         ("selfdrive/controls/controlsd.py (telemetry)", patch_controlsd_telemetry(targets["controlsd.py"], args.check)),
         ("selfdrive/car/card.py", patch_card(targets["card.py"], args.check)),
         ("selfdrive/ui/layouts/settings/settings.py", patch_settings_panel(targets["settings.py"], args.check)),
+        ("selfdrive/ui/onroad/hud_renderer.py", patch_hud(targets["hud_renderer.py"], args.check)),
     ]
     for line in copy_mads(tree, args.check) + copy_telemetry(tree, args.check) + copy_ui(tree, args.check):
         status, _, name = line.partition("   ")
