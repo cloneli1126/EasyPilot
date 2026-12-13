@@ -105,10 +105,19 @@ curl -s -H "Authorization: Bearer $TOKEN" http://119.29.232.132:8787/epl/_list
 ### 5B 走 443 + TLS（推荐）
 
 探测结果：443 上是 **nginx/1.24.0 (Ubuntu)**，当前在提供 Element（Matrix 客户端）。
-证书由 Caddy 的本地 CA 签发（`Caddy Local Authority - ECC Intermediate`，SAN = 该 IP），
-所以前端配置要改的是 nginx。
+站点文件 `/etc/nginx/sites-available/agentteams`，证书在 `/etc/caddy/agentteams-tls/`。
 
-在提供 443 的那个 server 块里加一段 location（`sites-enabled` 里的站点文件）：
+用 `apply_nginx.py` 插入，别手抄（幂等、自动备份、结构不符就拒插）：
+
+```bash
+scp server/deploy/nginx-epl.conf server/deploy/apply_nginx.py root@<host>:/tmp/
+ssh root@<host> "python3 /tmp/apply_nginx.py \
+    --site /etc/nginx/sites-available/agentteams \
+    --snippet /tmp/nginx-epl.conf --dry-run"     # 先看插哪儿
+ssh root@<host> "python3 /tmp/apply_nginx.py \
+    --site /etc/nginx/sites-available/agentteams \
+    --snippet /tmp/nginx-epl.conf && nginx -t && systemctl reload nginx"
+```
 
 ```nginx
 location /epl/ {
@@ -162,6 +171,24 @@ param set EplLogUploadCa '/data/easypilot/ca/root.crt'
 `EplLogUploadCa` 只换信任锚，校验照做。
 
 ## 七、验证闭环
+
+2026-12-13 在 119.29.232.132 上实机验证过的记录：
+
+| 检查 | 结果 |
+|---|---|
+| `systemctl is-active epl-log` | active，argv 含 `--prefix /epl` |
+| `ss -ltnp` 8787 | 仅 `127.0.0.1`，公网直连 `000`（安全组未放行，符合预期） |
+| `curl -k https://127.0.0.1/epl/_list` + token | `{"files": [], "device": ""}` |
+| 无 token | `401 text/plain`（不是 SPA 的 `200 text/html`，说明确实反代到了接收端） |
+| `PUT /epl/testdev/x.jsonl.gz` | `201 ok`，`_list` 能看到，`_file` 解压回原文 |
+| `/`、`/hermes` | `200 text/html`、`302`，Element 未受影响 |
+
+**已知问题（2026-12-13）**：443 那张证书已过期。Caddy 当时只用来生成证书、现在没在跑
+（`systemctl is-active caddy` = inactive，无 2019 端口），所以 nginx 用的是静态拷贝：
+leaf `notAfter = Oct 23 2026`、intermediate `notAfter = Oct 29 2026`，而根证书
+（`CN = Caddy Local Authority - 2026 ECC Root`，`/root/.local/share/caddy/pki/authorities/local/root.crt`）
+有效期到 2036。设备端开着证书校验（`EplLogUploadCa` 只换信任锚），**过期链会被直接拒绝**，
+所以换证书是上车前的硬前置。
 
 ```bash
 # 车机
