@@ -1,7 +1,27 @@
 # EasyPilot 日志接收端 · 生产部署
 
-目标形态：**Caddy 在 443 上反代 → 接收端只监听 127.0.0.1:8787**。
+目标形态：**Caddy/nginx 在 443 上反代 → 接收端只监听 127.0.0.1:8787**。
 不对公网新开端口，token 只走 TLS。
+
+## 零、一条命令（推荐）
+
+```bash
+# 本机
+scp -r server root@119.29.232.132:/tmp/epl
+# 服务器
+ssh root@119.29.232.132 'bash /tmp/epl/server/deploy/install.sh'
+```
+
+脚本做：建 `eplog` 用户、装到 `/opt/epl-log`、建 `/var/lib/epl-logs`、
+生成（或复用）`/etc/epl-log.env` 里的 token、装 `epl-log.service`、
+`enable --now`、再用 `curl` 对 `127.0.0.1:8787` 自检，最后打印 token、
+设备端 `param set` 命令、以及该粘进 nginx 的 location 片段。
+
+它**不动** nginx/Caddy 配置，也不动防火墙 —— 这两件交给人。
+
+重复执行幂等：已有 token 会被复用（否则车上配置全失效）。
+
+下面是手工步骤，脚本不可用时照做。
 
 设备端：
 
@@ -61,13 +81,26 @@ curl -s -H "Authorization: Bearer $(grep -oP '(?<=EPL_TOKEN=).*' /etc/epl-log.en
 
 期望：`{"files": [], "device": ""}`。
 
-## 五、nginx 反代
+## 五、公网入口：二选一
+
+### 5A 直连 8787（明文 HTTP，最快）
+
+安全组已放行 8787，但**服务器上还没有进程监听**（探测是 RST 而不是超时）。
+装了 systemd 单元之后就能直连：
+
+```bash
+curl -s -H "Authorization: Bearer $TOKEN" http://119.29.232.132:8787/epl/_list
+```
+
+代价：token 和日志内容都以明文过公网。只适合"先把链路跑通"，验证完建议收回这条规则。
+
+### 5B 走 443 + TLS（推荐）
 
 探测结果：443 上是 **nginx/1.24.0 (Ubuntu)**，当前在提供 Element（Matrix 客户端）。
 证书由 Caddy 的本地 CA 签发（`Caddy Local Authority - ECC Intermediate`，SAN = 该 IP），
-所以前端配置要改的是 nginx，不是 Caddy。
+所以前端配置要改的是 nginx。
 
-在提供 443 的那个 server 块里加一段 location（用 `sites-enabled` 里的站点文件）：
+在提供 443 的那个 server 块里加一段 location（`sites-enabled` 里的站点文件）：
 
 ```nginx
 location /epl/ {
@@ -81,12 +114,17 @@ location /epl/ {
 
 ```bash
 sudo nginx -t && sudo systemctl reload nginx
-curl -s -H "Authorization: Bearer $TOKEN" https://119.29.232.132/epl/_list --insecure
+curl -s -H "Authorization: Bearer $TOKEN" https://119.29.232.132/epl/_list
 ```
 
-和 Caddy 那条一样：**结尾的 `/` 必须有**，它负责剥前缀；因此接收端 `--prefix` 留空。
-如果这里写成 `proxy_pass http://127.0.0.1:8787;`（不带结尾斜杠），服务端会收到
-`/epl/<device>/...`，那就得给接收端加 `--prefix /epl` —— 两种只能选一种，别都做。
+注意两件事：
+
+1. **结尾的 `/` 必须有**，它负责剥前缀；因此接收端 `--prefix` 留空。
+   写成 `proxy_pass http://127.0.0.1:8787;`（不带斜杠）就必须反过来给接收端加
+   `--prefix /epl` —— 两种只能选一种。
+2. **路径别落进 SPA 的 catch-all**。当前 `/epl/*` 会被 Element 回 `index.html + 200`，
+   所以在这一段 location 生效前，任何"看起来成功"的 200 都是假的。设备端已经加了防护
+   （2xx + `text/html` 判为失败），但服务端该配好还是得配好。
 
 ## 六、设备端信任自签证书
 
