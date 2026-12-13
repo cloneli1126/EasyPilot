@@ -1,0 +1,90 @@
+"""一条命令跑完所有本地可验证的东西。
+
+这个仓库的测试是"脚本式"的（各自带 `__main__`、从 argv 或默认值取树路径），
+不是 pytest 收集式的——直接 `pytest src` 会有一堆 NameError。所以统一入口放在这里。
+
+检查项：
+  1. gen_theme.py --check        主题常量是否与 tokens 同步
+  2. wire_features.py --check    官方树里的补丁是否都还在（幂等）
+  3. ui_smoke.py                 桩环境下构造+渲染设置页与角标
+  4. 各功能模块自带测试           纯逻辑 / 集成 / 遥测
+
+不包含：
+  * src/byd-port/tests/test_byd_safety.py —— 需要先 gcc 编出 libsafety.so 再传 --so
+  * 真机上的任何验证
+
+用法：
+  python tools/check_all.py
+  python tools/check_all.py --tree "D:\\Openpilot\\openpilot-0.10.3"
+  python tools/check_all.py --quick      # 跳过 ui_smoke（它需要能 import 整棵树）
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import subprocess
+import sys
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DEFAULT_TREE = os.environ.get("EP_TREE", r"H:\Openpilot\official\openpilot-0.10.3")
+
+
+def run(cmd: list[str], label: str) -> tuple[str, bool, str]:
+    # 子进程默认按系统代码页（Windows 上是 GBK）输出，这里强制 UTF-8，
+    # 否则中文标签和测试名会在父子进程之间变成乱码。
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
+    p = subprocess.run(cmd, cwd=REPO, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", env=env)
+    ok = p.returncode == 0
+    tail = "\n".join((p.stdout or "").strip().splitlines()[-3:])
+    if not ok:
+      tail += "\n" + "\n".join((p.stderr or "").strip().splitlines()[-6:])
+    return label, ok, tail
+
+
+def main() -> int:
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, OSError):
+        pass
+
+    ap = argparse.ArgumentParser(description="跑完 EasyPilot 所有本地可验证项")
+    ap.add_argument("--tree", default=DEFAULT_TREE, help="官方 0.10.3 树路径，默认 %(default)s")
+    ap.add_argument("--quick", action="store_true", help="跳过 ui_smoke（不依赖官方树）")
+    args = ap.parse_args()
+
+    py = sys.executable
+    checks: list[tuple[list[str], str]] = [
+        ([py, os.path.join("tools", "gen_theme.py"), "--check"], "theme tokens 同步"),
+        ([py, os.path.join("tools", "wire_features.py"), args.tree, "--check"], "官方树补丁在位"),
+        ([py, os.path.join("src", "features", "ui", "test_chip_logic.py")], "角标逻辑"),
+        ([py, os.path.join("src", "features", "mads", "test_mads.py")], "MADS 状态机"),
+        ([py, os.path.join("src", "features", "mads", "test_bridge.py")], "MADS 映射层"),
+        ([py, os.path.join("src", "features", "auto_lane_change", "test_auto_lane_change.py")], "打灯变道"),
+        ([py, os.path.join("src", "features", "auto_lane_change", "test_desire_helper_integration.py"), args.tree], "变道接线"),
+        ([py, os.path.join("src", "features", "telemetry", "test_telemetry.py")], "遥测/日志"),
+    ]
+    if not args.quick:
+        checks.append(([py, os.path.join("tools", "ui_smoke.py"), "--tree", args.tree], "UI 桩渲染"))
+
+    failed = []
+    for cmd, label in checks:
+        name, ok, tail = run(cmd, label)
+        print(f"[{'PASS' if ok else 'FAIL'}] {name}")
+        if tail:
+            for line in tail.splitlines():
+                print(f"       {line}")
+        if not ok:
+            failed.append(name)
+
+    print()
+    if failed:
+        print(f"{len(failed)} 项失败: " + ", ".join(failed))
+        return 1
+    print(f"全部 {len(checks)} 项通过")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
