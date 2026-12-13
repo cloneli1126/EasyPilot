@@ -1,5 +1,6 @@
 # 这些文件传到 Linux 上要能直接执行/读取，行尾必须是 LF。
 # Windows 工作区默认 autocrlf=true，没有这段话的话 checkout 出来是 CRLF。
+*.conf          text eol=lf
 *.sh            text eol=lf
 *.service       text eol=lf
 *.env.example   text eol=lf
