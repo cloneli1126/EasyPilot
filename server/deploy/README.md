@@ -61,41 +61,44 @@ curl -s -H "Authorization: Bearer $(grep -oP '(?<=EPL_TOKEN=).*' /etc/epl-log.en
 
 期望：`{"files": [], "device": ""}`。
 
-## 五、Caddy 反代
+## 五、nginx 反代
 
-你机器上 443 已经是 Caddy，用的是它自己的内部 CA（证书 SAN 就是 `119.29.232.132`）。
-在 Caddyfile 里加一段：
+探测结果：443 上是 **nginx/1.24.0 (Ubuntu)**，当前在提供 Element（Matrix 客户端）。
+证书由 Caddy 的本地 CA 签发（`Caddy Local Authority - ECC Intermediate`，SAN = 该 IP），
+所以前端配置要改的是 nginx，不是 Caddy。
 
-```
-119.29.232.132 {
-    # …… 你原有的配置保留 ……
+在提供 443 的那个 server 块里加一段 location（用 `sites-enabled` 里的站点文件）：
 
-    handle_path /epl/* {
-        reverse_proxy 127.0.0.1:8787
-    }
+```nginx
+location /epl/ {
+    proxy_pass http://127.0.0.1:8787/;      # 结尾的 / 会剥掉 /epl 前缀
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    client_max_body_size 64m;               # 与接收端 MAX_BODY 对齐
+    proxy_read_timeout 60s;
 }
 ```
 
-注意：接收端的 `--prefix` 要留空。`handle_path` 会把 `/epl` 前缀剥掉，服务端自己
-再按前缀找路径就会 404。前缀只在"直连 8787、不经过 Caddy"时才配。
-
 ```bash
-sudo caddy validate --config /etc/caddy/Caddyfile
-sudo systemctl reload caddy
+sudo nginx -t && sudo systemctl reload nginx
 curl -s -H "Authorization: Bearer $TOKEN" https://119.29.232.132/epl/_list --insecure
 ```
+
+和 Caddy 那条一样：**结尾的 `/` 必须有**，它负责剥前缀；因此接收端 `--prefix` 留空。
+如果这里写成 `proxy_pass http://127.0.0.1:8787;`（不带结尾斜杠），服务端会收到
+`/epl/<device>/...`，那就得给接收端加 `--prefix /epl` —— 两种只能选一种，别都做。
 
 ## 六、设备端信任自签证书
 
 用 IP 访问时没有公共证书，设备默认会拒绝。两条路：
 
-**A（推荐，本仓库已支持）** 把 Caddy 的根证书拷到车上：
+**A（推荐，本仓库已支持）** 把签发这张证书的根证书拷到车上：
 
 ```bash
-# 服务器上找 root.crt
+# 证书是谁签的：从链上看是 Caddy 的本地 CA
 sudo ls /var/lib/caddy/.local/share/caddy/pki/authorities/local/
-# 一般是 root.crt / intermediate.crt
-sudo cat /var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt
+# 或者顺着 nginx 里的 ssl_certificate 找到 CA 文件
+grep -r ssl_certificate /etc/nginx/sites-enabled/
 ```
 
 ```bash
@@ -105,9 +108,10 @@ scp root.crt comma@<车机IP>:/data/easypilot/ca/
 param set EplLogUploadCa '/data/easypilot/ca/root.crt'
 ```
 
-**B** 有域名时：Caddy 换成 Let's Encrypt，`EplLogUploadCa` 留空即可。
+**B** 有域名时：换成 Let's Encrypt 证书，`EplLogUploadCa` 留空即可。
 
 **不要**为了让上传通过而关掉证书校验 —— 那等于把 token 明文丢给链路上任何中间人。
+`EplLogUploadCa` 只换信任锚，校验照做。
 
 ## 七、验证闭环
 

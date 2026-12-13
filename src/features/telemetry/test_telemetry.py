@@ -34,20 +34,22 @@ class FakeClock:
 
 
 class FakeResp:
-    def __init__(self, status_code):
+    def __init__(self, status_code, content_type=None):
         self.status_code = status_code
+        self.headers = {"Content-Type": content_type} if content_type else {}
 
 
 class FakeSession:
     """记下每次 PUT，按预设状态码回应。"""
 
-    def __init__(self, status=201):
+    def __init__(self, status=201, content_type=None):
         self.calls = []
         self.status = status
+        self.content_type = content_type
 
     def put(self, url, data=None, headers=None, timeout=None, **kw):
         self.calls.append({"url": url, "data": data, "headers": dict(headers or {}), **kw})
-        return FakeResp(self.status)
+        return FakeResp(self.status, self.content_type)
 
 
 class FakeParams:
@@ -197,6 +199,27 @@ class UploaderTest(unittest.TestCase):
         up = epl_upload.EplUploader("https://x/epl", "", "d", session=session)
         self.assertEqual(up.pump(self.root, limit=5), 0)
         self.assertEqual(len(session.calls), 1)
+
+    def test_html_200_is_not_success(self):
+        """站点 catch-all 回 index.html + 200：必须当失败，文件保留。
+
+        这是实际踩到的坑：443 上有 SPA，任何未知路径都 200。只看状态码会把日志删掉。
+        """
+        path = self._write_ready()
+        session = FakeSession(200, content_type="text/html; charset=utf-8")
+        up = epl_upload.EplUploader("https://x/epl", "t", "d", session=session)
+        self.assertFalse(up.upload(path))
+        self.assertTrue(os.path.exists(path))
+        self.assertEqual(up.pump(self.root, limit=5), 0)
+        self.assertTrue(os.path.exists(path))
+
+    def test_plain_2xx_still_counts(self):
+        """正常服务端回 text/plain 的 201，不能被上面那条误伤。"""
+        path = self._write_ready()
+        up = epl_upload.EplUploader("https://x/epl", "t", "d",
+                                    session=FakeSession(201, content_type="text/plain; charset=utf-8"))
+        self.assertTrue(up.upload(path))
+        self.assertFalse(os.path.exists(path))
 
     def test_prune_keeps_newest(self):
         paths = [self._write_ready(f"f{i}--t--00") for i in range(5)]

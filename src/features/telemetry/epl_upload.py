@@ -69,6 +69,19 @@ def gzip_file(path: str) -> bytes:
     return gzip.compress(f.read(), compresslevel=6, mtime=0)
 
 
+def _is_html(resp) -> bool:
+  """2xx 但回的是网页 —— 说明请求被站点的 catch-all 接走了，不是我们存下了。
+
+  真实踩到的场景：nginx 上还有一个 SPA 在提供 443，任何未知路径都回 index.html + 200。
+  如果只看状态码，设备会把日志删掉却什么也没传上去。宁可当失败重试。
+  """
+  try:
+    ctype = (resp.headers.get("Content-Type") or "").lower()
+  except Exception:      # noqa: BLE001 - headers 缺失也要能继续判断
+    return False
+  return "text/html" in ctype
+
+
 class EplUploader:
   """把封口文件 PUT 到自建服务器。`session` 需要 `.put(url, data=, headers=, timeout=)`。
 
@@ -115,7 +128,7 @@ class EplUploader:
     try:
       resp = self.session.put(self.target_url(name), data=body, headers=self.headers(),
                               timeout=self.timeout, **extra)
-      ok = 200 <= resp.status_code < 300
+      ok = 200 <= resp.status_code < 300 and not _is_html(resp)
     except Exception:      # 网络异常一律当成"下次再说"，绝不冒泡到控制回路
       return False
     if ok:
