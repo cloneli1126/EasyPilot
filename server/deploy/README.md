@@ -112,7 +112,7 @@ curl -s -H "Authorization: Bearer $TOKEN" http://119.29.232.132:8787/epl/_list
 
 ```nginx
 location /epl/ {
-    proxy_pass http://127.0.0.1:8787/;      # 结尾的 / 会剥掉 /epl 前缀
+    proxy_pass http://127.0.0.1:8787;       # ← 不带尾斜杠：原样透传 /epl 前缀
     proxy_set_header Host $host;
     proxy_set_header X-Real-IP $remote_addr;
     client_max_body_size 64m;               # 与接收端 MAX_BODY 对齐
@@ -127,9 +127,11 @@ curl -s -H "Authorization: Bearer $TOKEN" https://119.29.232.132/epl/_list
 
 注意两件事：
 
-1. **结尾的 `/` 必须有**，它负责剥前缀；因此接收端 `--prefix` 留空。
-   写成 `proxy_pass http://127.0.0.1:8787;`（不带斜杠）就必须反过来给接收端加
-   `--prefix /epl` —— 两种只能选一种。
+1. **前缀只在一处剥**。systemd 单元里服务端带 `--prefix /epl`，自己剥；
+   所以 `proxy_pass` 必须**不带**尾斜杠原样透传。如果写成
+   `proxy_pass http://127.0.0.1:8787/;`，nginx 会先剥掉 `/epl/`、服务端再按空路径处理，
+   结果是 404 —— 这就是首装自检报 `not found` 的原因。Caddy 同理：
+   用 `reverse_proxy 127.0.0.1:8787`，不要用会剥前缀的 `handle_path`。
 2. **路径别落进 SPA 的 catch-all**。当前 `/epl/*` 会被 Element 回 `index.html + 200`，
    所以在这一段 location 生效前，任何"看起来成功"的 200 都是假的。设备端已经加了防护
    （2xx + `text/html` 判为失败），但服务端该配好还是得配好。

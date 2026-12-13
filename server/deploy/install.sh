@@ -104,11 +104,13 @@ cat <<EOF
 
   走 443 + TLS（推荐）。在 443 那个 server 块里加：
       location /epl/ {
-          proxy_pass http://127.0.0.1:$PORT/;
+          proxy_pass http://127.0.0.1:$PORT;   # ← 千万别加尾斜杠
           proxy_set_header Host \$host;
           client_max_body_size 64m;
           proxy_read_timeout 60s;
       }
+      服务端带 --prefix /epl，自己会剥前缀；proxy_pass 加了尾斜杠会再剥一层，
+      变成 /_list 就 404。Caddy 同理，用 reverse_proxy 不要用 handle_path。
       然后：nginx -t && systemctl reload nginx
       设备端：param set EplLogUploadUrl 'https://119.29.232.132/epl'
               param set EplLogUploadCa '/data/easypilot/ca/root.crt'

@@ -10,9 +10,12 @@ User=eplog
 Group=eplog
 WorkingDirectory=/opt/epl-log
 EnvironmentFile=/etc/epl-log.env
-# 只监听回环：对外由 Caddy 在 443 上反代；prefix 留空（Caddy 的 handle_path 已剥前缀）
+# 只监听回环：对外由 nginx/Caddy 在 443 上反代。
+# --prefix /epl 让直连和反代用同一个 URL 形状（都是 /epl/...），
+# 反代那边就必须 proxy_pass 不带尾斜杠，原样透传前缀。
 ExecStart=/usr/bin/python3 /opt/epl-log/epl_log_server.py \
-    --host 127.0.0.1 --port 8787 --dir /var/lib/epl-logs --token ${EPL_TOKEN}
+    --host 127.0.0.1 --port 8787 --dir /var/lib/epl-logs --token ${EPL_TOKEN} \
+    --prefix /epl
 Restart=always
 RestartSec=3
 
