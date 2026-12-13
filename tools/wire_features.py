@@ -465,6 +465,7 @@ def copy_ui(tree: str, check_only: bool = False) -> list[str]:
         ("assist.py", os.path.join("selfdrive", "ui", "layouts", "settings", "assist.py")),
         ("onroad_chip.py", os.path.join("selfdrive", "ui", "onroad", "epl_chip.py")),
         ("chip_logic.py", os.path.join("selfdrive", "ui", "onroad", "chip_logic.py")),
+        ("epl_theme.py", os.path.join("selfdrive", "ui", "epl_theme.py")),
     ]
     lines = []
     for name, rel in pairs:
@@ -542,6 +543,84 @@ def patch_settings_panel(path: str, check_only: bool = False) -> str:
     return "patched"
 
 
+def patch_settings_theme(path: str, check_only: bool = False) -> str:
+    """把设置页的底色/文字色换成设计 tokens。
+
+    只动 5 个模块级颜色常量，不碰布局和交互：官方的侧栏是一整块纯黑，和我们的
+    玻璃体系放在一起会像两个程序。颜色值在接线时从 design_tokens.json 读出并写成
+    字面量，避免运行时再去依赖 tokens 文件。
+    """
+    src = read(path)
+    if "# EPL theme" in src:
+        return "already wired"
+
+    import json
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from gen_theme import parse_color  # noqa: E402
+
+    with open(os.path.join(REPO, "design", "tokens", "design_tokens.json"), encoding="utf-8") as f:
+        tokens = json.load(f)
+
+    def color(path_keys: list[str]) -> str:
+        node = tokens
+        for k in path_keys:
+            node = node[k]
+        r, g, b, a = parse_color(node)
+        return f"rl.Color({r}, {g}, {b}, {a})  # EPL theme"
+
+    replacements = [
+        ("SIDEBAR_COLOR = rl.BLACK", f"SIDEBAR_COLOR = {color(['color', 'bg', 'base'])}"),
+        ("PANEL_COLOR = rl.Color(41, 41, 41, 255)", f"PANEL_COLOR = {color(['color', 'glass', 'fill'])}"),
+        ("CLOSE_BTN_COLOR = rl.Color(41, 41, 41, 255)", f"CLOSE_BTN_COLOR = {color(['color', 'glass', 'fillStrong'])}"),
+        ("TEXT_NORMAL = rl.Color(128, 128, 128, 255)", f"TEXT_NORMAL = {color(['color', 'text', 'tertiary'])}"),
+        ("TEXT_SELECTED = rl.WHITE", f"TEXT_SELECTED = {color(['color', 'text', 'primary'])}"),
+    ]
+
+    out = src
+    for old, new in replacements:
+        if old not in out:
+            raise SystemExit(f"settings.py: color anchor not found: {old}")
+        out = out.replace(old, new, 1)
+
+    if not check_only:
+        write(path, out)
+    return "themed"
+
+
+def patch_sidebar_glass(path: str, check_only: bool = False) -> str:
+    """侧栏从"贴边纯黑"改成"留边的圆角玻璃"，选中项加底色。
+
+    对应预览页的 `.rail`：left/top/bottom 各 16（CSS，实机 32）、radius-lg 24（实机 48）。
+    raylib 的 roundness 是相对半径，radius = roundness * min(w, h) / 2，所以这里写 0.22。
+    只改绘制，不动任何命中矩形 —— 按钮位置和之前完全一致。
+    """
+    src = read(path)
+    if "EPL glass rail" in src:
+        return "already glass"
+
+    out = src
+
+    anchor = "    rl.draw_rectangle_rec(rect, SIDEBAR_COLOR)"
+    if anchor not in out:
+        raise SystemExit("settings.py: sidebar background anchor not found")
+    out = out.replace(anchor,
+                      "    # EPL glass rail\n"
+                      "    rail = rl.Rectangle(rect.x + 32, rect.y + 32, rect.width - 64, rect.height - 64)\n"
+                      "    rl.draw_rectangle_rounded(rail, 0.22, 24, SIDEBAR_COLOR)", 1)
+
+    anchor = "      is_selected = panel_type == self._current_panel"
+    if anchor not in out:
+        raise SystemExit("settings.py: nav selected anchor not found")
+    out = out.replace(anchor, anchor + "\n"
+                      "      if is_selected:\n"
+                      "        hl = rl.Rectangle(button_rect.x - 14, button_rect.y + 8, button_rect.width + 28, button_rect.height - 16)\n"
+                      "        rl.draw_rectangle_rounded(hl, 0.45, 18, rl.Color(255, 255, 255, 15))  # EPL glass rail", 1)
+
+    if not check_only:
+        write(path, out)
+    return "glassed"
+
+
 def patch_card(path: str, check_only: bool = False) -> str:
     """Let MADS ask the panda for lateral-without-ACC, via the safety param.
 
@@ -598,6 +677,8 @@ def main() -> int:
         ("selfdrive/controls/controlsd.py (telemetry)", patch_controlsd_telemetry(targets["controlsd.py"], args.check)),
         ("selfdrive/car/card.py", patch_card(targets["card.py"], args.check)),
         ("selfdrive/ui/layouts/settings/settings.py", patch_settings_panel(targets["settings.py"], args.check)),
+        ("selfdrive/ui/layouts/settings/settings.py", patch_settings_theme(targets["settings.py"], args.check)),
+        ("selfdrive/ui/layouts/settings/settings.py", patch_sidebar_glass(targets["settings.py"], args.check)),
         ("selfdrive/ui/onroad/hud_renderer.py", patch_hud(targets["hud_renderer.py"], args.check)),
     ]
     for line in copy_mads(tree, args.check) + copy_telemetry(tree, args.check) + copy_ui(tree, args.check):
@@ -606,7 +687,7 @@ def main() -> int:
     bad = 0
     for name, status in results:
         print(f"  {status:<12} {name}")
-        if args.check and status not in ("already wired", "up to date"):
+        if args.check and status not in ("already wired", "already glass", "up to date"):
             bad += 1
     if args.check:
         print("wired" if bad == 0 else "NOT wired")

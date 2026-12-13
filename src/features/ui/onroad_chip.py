@@ -25,15 +25,18 @@ from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.widgets import Widget
 from openpilot.selfdrive.ui.ui_state import ui_state
 
+from openpilot.selfdrive.ui.epl_theme import (
+  ACCENT_INFO, ACCENT_SUCCESS, ACCENT_WARNING, FONT_TITLE, GLASS_FILL_STRONG, GLASS_STROKE, TEXT_PRIMARY,
+)
 from openpilot.selfdrive.ui.onroad.chip_logic import compute_chips
 
 ACCENT = {
-  "lat_only": rl.Color(128, 216, 166, 255),   # 绿：方向盘在 openpilot 手里
-  "changing": rl.Color(128, 216, 166, 255),
-  "waiting": rl.Color(120, 200, 255, 255),    # 蓝：已受理、还没动
-  "blindspot": rl.Color(255, 199, 92, 255),   # 黄：被拦，不是故障
+  "lat_only": ACCENT_SUCCESS,   # 绿：方向盘在 openpilot 手里
+  "changing": ACCENT_SUCCESS,
+  "waiting": ACCENT_INFO,       # 蓝：已受理、还没动
+  "blindspot": ACCENT_WARNING,  # 黄：被拦，不是故障
 }
-DEFAULT_ACCENT = rl.Color(255, 255, 255, 255)
+DEFAULT_ACCENT = TEXT_PRIMARY
 
 LABELS = {
   "changing": "变道中",
@@ -44,8 +47,8 @@ LABELS = {
 
 ARROWS = {"left": "←", "right": "→"}
 
-BG = rl.Color(0, 0, 0, 150)
-BORDER = rl.Color(255, 255, 255, 70)
+BG = GLASS_FILL_STRONG
+BORDER = GLASS_STROKE
 
 
 def chip_text(chip: dict) -> str:
@@ -57,10 +60,10 @@ def chip_text(chip: dict) -> str:
 class EplChipRenderer(Widget):
   """左上角一列小胶囊。没有内容时不画，不占位。"""
 
-  CHIP_H = 74
-  CHIP_GAP = 12
+  CHIP_H = 74            # = FONT_TITLE 40 + 上下各 17
+  CHIP_GAP = 12          # tokens.spacing.md
   PAD_X = 28
-  FONT_SIZE = 42
+  FONT_SIZE = FONT_TITLE
   TOP = 320  # 让开 300px 的顶部渐变和 MAX 框
 
   def __init__(self):
