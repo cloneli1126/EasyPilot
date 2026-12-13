@@ -70,7 +70,10 @@ fi
 say "4/6 systemd"
 install -m 644 "$DEST/deploy/epl-log.service" "$UNIT"
 systemctl daemon-reload
-systemctl enable --now epl-log >/dev/null
+# 注意：对已在运行的服务，`enable --now` 不会重启，改过的 ExecStart 不生效。
+# 必须 enable（开机自启）+ restart（应用新单元），两步都要。
+systemctl enable epl-log >/dev/null 2>&1 || true
+systemctl restart epl-log
 sleep 1
 systemctl is-active --quiet epl-log || { journalctl -u epl-log -n 20 --no-pager; die "服务没起来"; }
 echo "  epl-log 运行中"
@@ -86,6 +89,10 @@ if [[ "$RESP" == *'"files"'* ]]; then
     echo "  自检通过：$RESP"
 else
     echo "  自检未通过，返回：${RESP:-<空>}"
+    echo "  --- 服务实际执行的命令 ---"
+    systemctl show -p ExecStart --value epl-log || true
+    echo "  --- 8787 端口占用 ---"
+    ss -ltnp 2>/dev/null | grep ":$PORT" || echo "  （没人监听）"
     journalctl -u epl-log -n 20 --no-pager
     die "接收端没响应"
 fi
