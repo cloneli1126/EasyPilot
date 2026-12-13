@@ -149,26 +149,49 @@ curl -s -H "Authorization: Bearer $TOKEN" https://119.29.232.132/epl/_list
 
 用 IP 访问时没有公共证书，设备默认会拒绝。两条路：
 
-**A（推荐，本仓库已支持）** 把签发这张证书的根证书拷到车上：
+**A（推荐，本仓库已支持）** 把签发这张证书的根证书拷到车上。
 
-```bash
-# 证书是谁签的：从链上看是 Caddy 的本地 CA
-sudo ls /var/lib/caddy/.local/share/caddy/pki/authorities/local/
-# 或者顺着 nginx 里的 ssl_certificate 找到 CA 文件
-grep -r ssl_certificate /etc/nginx/sites-enabled/
-```
+根证书已随仓库带过来：`server/deploy/ca/root.crt`
+（`CN = Caddy Local Authority - 2026 ECC Root`，有效期到 **2036-08-30**，
+与服务器上 `/root/.local/share/caddy/pki/authorities/local/root.crt` 是同一张）。
 
 ```bash
 # 车机上
 mkdir -p /data/easypilot/ca
-scp root.crt comma@<车机IP>:/data/easypilot/ca/
+# 从你的电脑拷过去（不要在车里手抄 PEM）
+scp ca/root.crt comma@<车机IP>:/data/easypilot/ca/root.crt
 param set EplLogUploadCa '/data/easypilot/ca/root.crt'
+```
+
+验证设备端等价行为（本机跑，`verify=` 走的就是这条链）：
+
+```python
+import requests
+requests.get("https://119.29.232.132/epl/_list", verify="ca/root.crt", timeout=15)
+# → 401 bad token（TLS 已通过，只差 token）；不带 verify 必须抛 SSLError
 ```
 
 **B** 有域名时：换成 Let's Encrypt 证书，`EplLogUploadCa` 留空即可。
 
 **不要**为了让上传通过而关掉证书校验 —— 那等于把 token 明文丢给链路上任何中间人。
 `EplLogUploadCa` 只换信任锚，校验照做。
+
+### 证书轮换
+
+这套部署的 443 证书是 Caddy 一次性签完拷给 nginx 的静态文件，Caddy 没在跑，
+不会自己续期（Caddy 内部 CA 的 leaf 只有 1 天有效期 —— 2026-10-23 那次过期就是这么来的）。
+用 `rotate_cert.sh` 拿同一个根重签一张长期 leaf，链条不变，Element 侧信任关系不变：
+
+```bash
+scp server/deploy/rotate_cert.sh root@<host>:/tmp/
+ssh root@<host> "bash /tmp/rotate_cert.sh --dry-run"   # 先看签发结果
+ssh root@<host> "bash /tmp/rotate_cert.sh"             # 安装 + nginx -t + reload
+# 可选：--days 730、--ip 1.2.3.4、--outdir ...
+```
+
+脚本会就地备份 `*.crt.bak-<时间>` / `*.key.bak-<时间>`，最后用 `--cacert` 自检一遍
+（`401` = 链路正常，`60`/`FAIL` = 证书校验失败）。
+当前证书：`notAfter = 2029-12-12`，签发自 Caddy 2026 ECC Root。
 
 ## 七、验证闭环
 
@@ -183,12 +206,14 @@ param set EplLogUploadCa '/data/easypilot/ca/root.crt'
 | `PUT /epl/testdev/x.jsonl.gz` | `201 ok`，`_list` 能看到，`_file` 解压回原文 |
 | `/`、`/hermes` | `200 text/html`、`302`，Element 未受影响 |
 
-**已知问题（2026-12-13）**：443 那张证书已过期。Caddy 当时只用来生成证书、现在没在跑
-（`systemctl is-active caddy` = inactive，无 2019 端口），所以 nginx 用的是静态拷贝：
-leaf `notAfter = Oct 23 2026`、intermediate `notAfter = Oct 29 2026`，而根证书
-（`CN = Caddy Local Authority - 2026 ECC Root`，`/root/.local/share/caddy/pki/authorities/local/root.crt`）
-有效期到 2036。设备端开着证书校验（`EplLogUploadCa` 只换信任锚），**过期链会被直接拒绝**，
-所以换证书是上车前的硬前置。
+**已处理（2026-12-13）**：443 那张证书曾经过期（leaf `2026-10-23`、intermediate `2026-10-29`）。
+Caddy 当时只用来生成证书、现在没在跑，nginx 用的是静态拷贝，所以永远不会自动续。
+已用 `rotate_cert.sh` 从同一张根（`CN = Caddy Local Authority - 2026 ECC Root`，
+有效期到 2036）重签：新 leaf `notAfter = 2029-12-12`，SAN = `IP:119.29.232.132`，
+旧文件就地备份为 `*.bak-20261213-125602`。
+
+外部实测（从我这台机器、非 `-k`）：`requests.get(url, verify=ca/root.crt)` → `401 bad token`
+（TLS 通过）；去掉 `verify` → `SSLError`（说明校验真的在做，没被绕过）。
 
 ```bash
 # 车机
