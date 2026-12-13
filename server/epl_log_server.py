@@ -21,6 +21,9 @@
 安全：给了 `--token` 就要求 `Authorization: Bearer <token>`（PUT 与两个 GET 都要求）。
 反向代理上 HTTPS 请自己配 nginx/caddy；设备端只发明文 HTTP 时，token 会在链路上可见，
 建议只在内网或 VPN 里这么用。
+
+生产部署见 `server/deploy/README.md`：默认只监听 127.0.0.1，由 Caddy 在 443 上反代，
+设备端用 `https://<host>/epl` + 自签 CA（`EplLogUploadCa` 指向那张 root.crt）。
 """
 
 import argparse

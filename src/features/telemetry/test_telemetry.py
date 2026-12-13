@@ -45,8 +45,8 @@ class FakeSession:
         self.calls = []
         self.status = status
 
-    def put(self, url, data=None, headers=None, timeout=None):
-        self.calls.append({"url": url, "data": data, "headers": dict(headers or {})})
+    def put(self, url, data=None, headers=None, timeout=None, **kw):
+        self.calls.append({"url": url, "data": data, "headers": dict(headers or {}), **kw})
         return FakeResp(self.status)
 
 
@@ -290,6 +290,33 @@ class TelemetryTest(unittest.TestCase):
         self.assertIn("EplLogUploadNow", t.params.removed)
         self.assertNotIn("EplLogUploadNow", t.params.kv)
         self.assertEqual(len(t.uploader.session.calls), 1)
+
+    def _ready(self, name="x--t--00"):
+        path = os.path.join(self.root, name + epl_log.READY_SUFFIX)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write('{"t":0,"k":"hb","v":1}\n')
+        return path
+
+    def test_ca_param_reaches_uploader_and_put(self):
+        """自签证书：EplLogUploadCa 从参数走到 requests 的 verify。"""
+        params = FakeParams(EplLogEnabled=True, DongleId="dev1",
+                            EplLogUploadUrl="https://119.29.232.132/epl",
+                            EplLogUploadCa="/data/easypilot/ca/root.crt")
+        t = epl_telemetry.EplTelemetry(params, cp=FakeCP(), root=self.root, start_thread=False)
+        self.assertEqual(t.uploader.ca, "/data/easypilot/ca/root.crt")
+
+        t.uploader.session = FakeSession(201)   # 不真发请求
+        self._ready()
+        self.assertEqual(t.uploader.pump(self.root), 1)
+        self.assertEqual(t.uploader.session.calls[0].get("verify"), "/data/easypilot/ca/root.crt")
+
+    def test_no_ca_means_no_verify_kwarg(self):
+        """有域名+公共证书的部署不该多传一个参数（也让注入的 fake session 干净）。"""
+        t = self._tel()
+        self.assertEqual(t.uploader.ca, "")
+        self._ready()
+        t.uploader.pump(self.root)
+        self.assertNotIn("verify", t.uploader.session.calls[0])
 
 
 if __name__ == "__main__":

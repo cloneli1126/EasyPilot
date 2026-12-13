@@ -46,13 +46,14 @@ class EplTelemetry:
     self.root = root or default_root()
     url = (_str_param(params, "EplLogUploadUrl") or "").strip()
     token = (_str_param(params, "EplLogUploadToken") or "").strip()
+    ca = (_str_param(params, "EplLogUploadCa") or "").strip()
     self.device = (_str_param(params, "DongleId") or "unpaired").strip()
     route = (_str_param(params, "CurrentRoute") or "").strip()
 
     self.recorder = EplRecorder(self.root, route=route)
     self.uploader = None
     if url:
-      self.uploader = EplUploader(url, token, self.device)
+      self.uploader = EplUploader(url, token, self.device, ca=ca)
 
     self._q: queue.Queue = queue.Queue(maxsize=QUEUE_MAX)
     self._stop = threading.Event()

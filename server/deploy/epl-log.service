@@ -1,0 +1,31 @@
+[Unit]
+Description=EasyPilot telemetry receiver
+Documentation=file:///opt/epl-log/deploy/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=eplog
+Group=eplog
+WorkingDirectory=/opt/epl-log
+EnvironmentFile=/etc/epl-log.env
+# 只监听回环：对外由 Caddy 在 443 上反代；prefix 留空（Caddy 的 handle_path 已剥前缀）
+ExecStart=/usr/bin/python3 /opt/epl-log/epl_log_server.py \
+    --host 127.0.0.1 --port 8787 --dir /var/lib/epl-logs --token ${EPL_TOKEN}
+Restart=always
+RestartSec=3
+
+# 收文件只需要写自己的目录，别的一概不给
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/epl-logs
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target

@@ -70,14 +70,20 @@ def gzip_file(path: str) -> bytes:
 
 
 class EplUploader:
-  """把封口文件 PUT 到自建服务器。`session` 需要 `.put(url, data=, headers=, timeout=)`。"""
+  """把封口文件 PUT 到自建服务器。`session` 需要 `.put(url, data=, headers=, timeout=)`。
+
+  `ca` 是给自签证书用的：服务器用 Caddy 的 internal CA（公网 IP 拿不到公共证书）时，
+  把那张 root.crt 放到设备上，这里指定路径，requests 就会用它校验。
+  留空则走系统默认信任链——正常有域名+Let's Encrypt 的部署不需要它。
+  """
 
   def __init__(self, url: str, token: str = "", device: str = "unknown", session=None,
-               timeout: float = DEFAULT_TIMEOUT) -> None:
+               timeout: float = DEFAULT_TIMEOUT, ca: str = "") -> None:
     self.url = url.rstrip("/")
     self.token = token
     self.device = device
     self.timeout = timeout
+    self.ca = ca
     if session is None:
       import requests
       session = requests.Session()
@@ -105,9 +111,10 @@ class EplUploader:
     except OSError:
       return False
     name = os.path.basename(path).replace(READY_SUFFIX, ".jsonl")
+    extra = {"verify": self.ca} if self.ca else {}
     try:
       resp = self.session.put(self.target_url(name), data=body, headers=self.headers(),
-                              timeout=self.timeout)
+                              timeout=self.timeout, **extra)
       ok = 200 <= resp.status_code < 300
     except Exception:      # 网络异常一律当成"下次再说"，绝不冒泡到控制回路
       return False

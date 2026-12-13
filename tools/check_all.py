@@ -64,6 +64,7 @@ def main() -> int:
         ([py, os.path.join("src", "features", "auto_lane_change", "test_auto_lane_change.py")], "打灯变道"),
         ([py, os.path.join("src", "features", "auto_lane_change", "test_desire_helper_integration.py"), args.tree], "变道接线"),
         ([py, os.path.join("src", "features", "telemetry", "test_telemetry.py")], "遥测/日志"),
+        ([py, os.path.join("server", "test_e2e.py")], "日志上传端到端"),
     ]
     if not args.quick:
         checks.append(([py, os.path.join("tools", "ui_smoke.py"), "--tree", args.tree], "UI 桩渲染"))

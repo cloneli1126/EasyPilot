@@ -354,16 +354,27 @@ def copy_telemetry(tree: str, check_only: bool = False) -> list[str]:
 
 def patch_params_keys_telemetry(path: str, check_only: bool = False) -> str:
     src = read(path)
-    if "EplLogUploadUrl" in src:
+    if "EplLogUploadCa" in src:
         return "already wired"
-    anchor = '    {"NetworkMetered", {PERSISTENT, BOOL}},'
-    if anchor not in src:
-        raise SystemExit("params_keys.h: NetworkMetered anchor not found")
-    block = ('    {"EplLogEnabled", {PERSISTENT, BOOL}},\n'
-             '    {"EplLogUploadUrl", {PERSISTENT, STRING}},\n'
-             '    {"EplLogUploadToken", {PERSISTENT, STRING}},\n'
-             '    {"EplLogUploadNow", {CLEAR_ON_MANAGER_START, BOOL}},\n')
-    out = src.replace(anchor, block + anchor, 1)
+
+    out = src
+    if "EplLogUploadUrl" in src:
+        # 老版本已经写过整块，只补新键
+        anchor = '    {"EplLogUploadToken", {PERSISTENT, STRING}},'
+        if anchor not in out:
+            raise SystemExit("params_keys.h: EplLogUploadToken anchor not found")
+        out = out.replace(anchor, anchor + '\n    {"EplLogUploadCa", {PERSISTENT, STRING}},', 1)
+    else:
+        anchor = '    {"NetworkMetered", {PERSISTENT, BOOL}},'
+        if anchor not in out:
+            raise SystemExit("params_keys.h: NetworkMetered anchor not found")
+        block = ('    {"EplLogEnabled", {PERSISTENT, BOOL}},\n'
+                 '    {"EplLogUploadUrl", {PERSISTENT, STRING}},\n'
+                 '    {"EplLogUploadToken", {PERSISTENT, STRING}},\n'
+                 '    {"EplLogUploadCa", {PERSISTENT, STRING}},\n'
+                 '    {"EplLogUploadNow", {CLEAR_ON_MANAGER_START, BOOL}},\n')
+        out = out.replace(anchor, block + anchor, 1)
+
     if not check_only:
         write(path, out)
     return "patched"
