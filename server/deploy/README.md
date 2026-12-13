@@ -5,11 +5,19 @@
 
 ## 零、一条命令（推荐）
 
-```bash
-# 本机
-scp -r server root@119.29.232.132:/tmp/epl
-# 服务器
-ssh root@119.29.232.132 'bash /tmp/epl/server/deploy/install.sh'
+在**仓库根目录**执行（Windows 的 cmd 也行，`tar` 是系统自带的 bsdtar）：
+
+```cmd
+tar -czf - server | ssh root@119.29.232.132 "mkdir -p /tmp/epl && tar -xzf - -C /tmp/epl"
+ssh root@119.29.232.132 "bash /tmp/epl/server/deploy/install.sh"
+```
+
+不想用管道就分两步 —— 但注意 `scp -r server host:/tmp/epl` 在 `/tmp/epl` 不存在时，
+是把 `server` **重命名**成 `/tmp/epl`，不是放进 `/tmp/epl/server` 里面：
+
+```cmd
+scp -r server root@119.29.232.132:/tmp/server-new
+ssh root@119.29.232.132 "rm -rf /tmp/server && mv /tmp/server-new /tmp/server && bash /tmp/server/deploy/install.sh"
 ```
 
 脚本做：建 `eplog` 用户、装到 `/opt/epl-log`、建 `/var/lib/epl-logs`、

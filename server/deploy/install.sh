@@ -1,14 +1,26 @@
 #!/usr/bin/env bash
 # EasyPilot 日志接收端 —— 一条命令装好（Ubuntu/Debian，需 root）
 #
-#   scp -r server root@<host>:/tmp/epl
-#   ssh root@<host> 'bash /tmp/epl/server/deploy/install.sh'
+#   在仓库根目录执行（Windows cmd 也一样，用的是系统自带的 bsdtar）：
+#     tar -czf - server | ssh root@<host> "mkdir -p /tmp/epl && tar -xzf - -C /tmp/epl"
+#     ssh root@<host> "bash /tmp/epl/server/deploy/install.sh"
+#
+#   或者分两步（注意 scp 的语义：目标目录不存在时会被当成重命名）：
+#     scp -r server root@<host>:/tmp/server-new
+#     ssh root@<host> "rm -rf /tmp/server && mv /tmp/server-new /tmp/server && bash /tmp/server/deploy/install.sh"
 #
 # 做的事：建系统用户、装文件、生成/复用 token、装 systemd 单元、启动并自检。
 # 不做的事：不动 nginx/Caddy 配置（只打印该粘的片段），不动防火墙。
 #
 # 幂等：重复执行会复用已有 token（避免设备端配置失效），其余步骤覆盖安装。
 set -euo pipefail
+
+# 从 Windows 传上来的副本可能带 CRLF，bash 会报 "$'\r': command not found"。
+# 先把自己洗一遍再重入，避免让用户去 dos2unix。
+if grep -q $'\r' "$0" 2>/dev/null; then
+    sed -i 's/\r$//' "$0"
+    exec bash "$0" "$@"
+fi
 
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"     # → server/
 DEST=/opt/epl-log
