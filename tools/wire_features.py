@@ -621,6 +621,63 @@ def patch_sidebar_glass(path: str, check_only: bool = False) -> str:
     return "glassed"
 
 
+def patch_hud_theme(path: str, check_only: bool = False) -> str:
+    """把 HUD 的 Colors 类换成设计 tokens 的取值。
+
+    只换颜色，不改任何尺寸和绘制逻辑；类名和属性名保持不变，所以其余代码不用动。
+    `_BG` 系列是把同一个强调色压成半透明底（alpha 204），保持官方的"色块 + 白字"结构。
+    """
+    src = read(path)
+    if "# EPL theme" in src:
+        return "already themed"
+
+    import json
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from gen_theme import parse_color  # noqa: E402
+
+    with open(os.path.join(REPO, "design", "tokens", "design_tokens.json"), encoding="utf-8") as f:
+        tokens = json.load(f)
+
+    def tok(path_keys: list[str], alpha: int | None = None) -> str:
+        node = tokens
+        for k in path_keys:
+            node = node[k]
+        r, g, b, a = parse_color(node)
+        if alpha is not None:
+            a = alpha
+        return f"rl.Color({r}, {g}, {b}, {a})"
+
+    body = [
+        ("WHITE", tok(["color", "text", "primary"])),
+        ("DISENGAGED", tok(["color", "text", "tertiary"])),
+        ("OVERRIDE", tok(["color", "text", "secondary"])),
+        ("ENGAGED", tok(["color", "accent", "success"])),
+        ("DISENGAGED_BG", tok(["color", "bg", "scrim"])),
+        ("OVERRIDE_BG", tok(["color", "glass", "fillStrong"])),
+        ("ENGAGED_BG", tok(["color", "accent", "success"], 204)),
+        ("GREY", tok(["color", "text", "tertiary"])),
+        ("DARK_GREY", tok(["color", "state", "disabled"])),
+        ("BLACK_TRANSLUCENT", tok(["color", "glass", "fillStrong"])),
+        ("WHITE_TRANSLUCENT", tok(["color", "text", "primary"], 200)),
+        ("BORDER_TRANSLUCENT", tok(["color", "glass", "stroke"])),
+        ("HEADER_GRADIENT_START", tok(["color", "bg", "scrim"])),
+        ("HEADER_GRADIENT_END", "rl.BLANK"),
+    ]
+
+    start = src.index("class Colors:")
+    end = src.index("UI_CONFIG = UIConfig()")
+    new_class = "class Colors:  # EPL theme: 取值见 design/tokens/design_tokens.json\n"
+    for name, value in body:
+        new_class += f"  {name} = {value}\n"
+    new_class += "\n\n"
+
+    out = src[:start] + new_class + src[end:]
+
+    if not check_only:
+        write(path, out)
+    return "themed"
+
+
 def patch_card(path: str, check_only: bool = False) -> str:
     """Let MADS ask the panda for lateral-without-ACC, via the safety param.
 
@@ -680,6 +737,7 @@ def main() -> int:
         ("selfdrive/ui/layouts/settings/settings.py", patch_settings_theme(targets["settings.py"], args.check)),
         ("selfdrive/ui/layouts/settings/settings.py", patch_sidebar_glass(targets["settings.py"], args.check)),
         ("selfdrive/ui/onroad/hud_renderer.py", patch_hud(targets["hud_renderer.py"], args.check)),
+        ("selfdrive/ui/onroad/hud_renderer.py", patch_hud_theme(targets["hud_renderer.py"], args.check)),
     ]
     for line in copy_mads(tree, args.check) + copy_telemetry(tree, args.check) + copy_ui(tree, args.check):
         status, _, name = line.partition("   ")
@@ -687,7 +745,7 @@ def main() -> int:
     bad = 0
     for name, status in results:
         print(f"  {status:<12} {name}")
-        if args.check and status not in ("already wired", "already glass", "up to date"):
+        if args.check and status not in ("already wired", "already glass", "already themed", "up to date"):
             bad += 1
     if args.check:
         print("wired" if bad == 0 else "NOT wired")
