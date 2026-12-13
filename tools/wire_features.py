@@ -456,6 +456,50 @@ def patch_controlsd_telemetry(path: str, check_only: bool = False) -> str:
     return "patched"
 
 
+UI_SRC = os.path.join(REPO, "src", "features", "ui")
+
+
+def copy_ui(tree: str, check_only: bool = False) -> list[str]:
+    """拷设置页的「辅助」面板。"""
+    src = os.path.join(UI_SRC, "assist.py")
+    dst = os.path.join(tree, "selfdrive", "ui", "layouts", "settings", "assist.py")
+    if os.path.exists(dst) and read(dst) == read(src):
+        return ["up to date   selfdrive/ui/layouts/settings/assist.py"]
+    if not check_only:
+        shutil.copyfile(src, dst)
+    return ["copied       selfdrive/ui/layouts/settings/assist.py"]
+
+
+def patch_settings_panel(path: str, check_only: bool = False) -> str:
+    """在设置页侧栏加一个 Assist 面板。
+
+    侧栏是按 `self._panels` 的顺序自动画的，所以只要往 dict 里插一项，按钮自己就出现了。
+    """
+    src = read(path)
+    if "AssistLayout" in src:
+        return "already wired"
+
+    out = src
+    anchor = "from openpilot.selfdrive.ui.layouts.settings.developer import DeveloperLayout"
+    if anchor not in out:
+        raise SystemExit("settings.py: DeveloperLayout import anchor not found")
+    out = out.replace(anchor, anchor + "\nfrom openpilot.selfdrive.ui.layouts.settings.assist import AssistLayout", 1)
+
+    anchor = "  DEVELOPER = 5"
+    if anchor not in out:
+        raise SystemExit("settings.py: PanelType anchor not found")
+    out = out.replace(anchor, anchor + "\n  ASSIST = 6", 1)
+
+    anchor = '      PanelType.TOGGLES: PanelInfo(tr_noop("Toggles"), TogglesLayout()),'
+    if anchor not in out:
+        raise SystemExit("settings.py: Toggles panel anchor not found")
+    out = out.replace(anchor, anchor + '\n      PanelType.ASSIST: PanelInfo(tr_noop("Assist"), AssistLayout()),', 1)
+
+    if not check_only:
+        write(path, out)
+    return "patched"
+
+
 def patch_card(path: str, check_only: bool = False) -> str:
     """Let MADS ask the panda for lateral-without-ACC, via the safety param.
 
@@ -494,6 +538,7 @@ def main() -> int:
         "controlsd.py": os.path.join(tree, "selfdrive", "controls", "controlsd.py"),
         "params_keys.h": os.path.join(tree, "common", "params_keys.h"),
         "card.py": os.path.join(tree, "selfdrive", "car", "card.py"),
+        "settings.py": os.path.join(tree, "selfdrive", "ui", "layouts", "settings", "settings.py"),
     }
     for name, p in targets.items():
         if not os.path.exists(p):
@@ -509,8 +554,9 @@ def main() -> int:
         ("common/params_keys.h (telemetry)", patch_params_keys_telemetry(targets["params_keys.h"], args.check)),
         ("selfdrive/controls/controlsd.py (telemetry)", patch_controlsd_telemetry(targets["controlsd.py"], args.check)),
         ("selfdrive/car/card.py", patch_card(targets["card.py"], args.check)),
+        ("selfdrive/ui/layouts/settings/settings.py", patch_settings_panel(targets["settings.py"], args.check)),
     ]
-    for line in copy_mads(tree, args.check) + copy_telemetry(tree, args.check):
+    for line in copy_mads(tree, args.check) + copy_telemetry(tree, args.check) + copy_ui(tree, args.check):
         status, _, name = line.partition("   ")
         results.append((name.strip(), status.strip()))
     bad = 0
