@@ -95,9 +95,12 @@ def main() -> int:
   port = free_port()
   base = f"http://127.0.0.1:{port}{PREFIX}"
 
+  # v2 后端（epl_backend.py）：管理员 token 可以写任意设备目录，
+  # 正好对上这里"单 token 上传到 test-dev"的用法。旧的 epl_log_server.py
+  # 是 v1 参考实现，路径规则没有 /logs/<dev>/ 这一层，用它跑这条 e2e 必红。
   proc = subprocess.Popen(
-    [sys.executable, os.path.join(HERE, "epl_log_server.py"),
-     "--dir", store, "--token", TOKEN, "--port", str(port), "--host", "127.0.0.1",
+    [sys.executable, os.path.join(HERE, "epl_backend.py"),
+     "--dir", store, "--admin-token", TOKEN, "--port", str(port), "--host", "127.0.0.1",
      "--prefix", PREFIX],
     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
   )

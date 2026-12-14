@@ -67,7 +67,10 @@ def check_syntax() -> None:
 # 2. 无二进制残留
 # --------------------------------------------------------------------------- #
 def check_no_binaries() -> None:
-  forbidden = [p for p in HERE.rglob("*") if p.suffix in {".so", ".pyc", ".bin", ".signed"}]
+  # __pycache__ 是跑测试留下的缓存，不是"别人编译好的黑盒产物"；
+  # 真正要拦的是随包发布的 .so / .bin / .signed（那是反编译/逆向的来源不明物）。
+  forbidden = [p for p in HERE.rglob("*")
+               if p.suffix in {".so", ".pyc", ".bin", ".signed"} and "__pycache__" not in p.parts]
   check(not forbidden, "包内无黑盒二进制", ", ".join(str(p.relative_to(HERE)) for p in forbidden[:5]))
 
 
