@@ -34,22 +34,34 @@ class FakeClock:
 
 
 class FakeResp:
-    def __init__(self, status_code, content_type=None):
+    def __init__(self, status_code, content_type=None, payload=None):
         self.status_code = status_code
         self.headers = {"Content-Type": content_type} if content_type else {}
+        self._payload = payload if payload is not None else {}
+
+    def json(self):
+        return self._payload
 
 
 class FakeSession:
-    """记下每次 PUT，按预设状态码回应。"""
+    """记下每次 PUT/POST，按预设状态码回应。"""
 
     def __init__(self, status=201, content_type=None):
         self.calls = []
         self.status = status
         self.content_type = content_type
+        self.register_token = "SELFREGTOKEN"
+        self.register_status = 200
 
     def put(self, url, data=None, headers=None, timeout=None, **kw):
         self.calls.append({"url": url, "data": data, "headers": dict(headers or {}), **kw})
         return FakeResp(self.status, self.content_type)
+
+    def post(self, url, json=None, timeout=None, **kw):
+        """注册：服务端按 DongleId 幂等发 token。"""
+        self.calls.append({"url": url, "json": json, "headers": {}, **kw})
+        payload = {"token": self.register_token} if self.register_status == 200 else {}
+        return FakeResp(self.register_status, "application/json", payload)
 
 
 class FakeParams:
@@ -64,6 +76,10 @@ class FakeParams:
         return self.kv.get(k)
 
     def put_bool(self, k, v):
+        self.kv[k] = v
+
+    def put(self, k, v):
+        """真实 Params 也有这个方法（自注册拿到 token 后要写回去）。"""
         self.kv[k] = v
 
     def remove(self, k):
@@ -169,7 +185,7 @@ class UploaderTest(unittest.TestCase):
         self.assertTrue(up.upload(path))
         self.assertFalse(os.path.exists(path))
         call = session.calls[0]
-        self.assertEqual(call["url"], "https://log.example.com/epl/dev1/a--t--00.jsonl.gz")
+        self.assertEqual(call["url"], "https://log.example.com/epl/logs/dev1/a--t--00.jsonl.gz")
         self.assertEqual(call["headers"]["Authorization"], "Bearer tok")
         self.assertEqual(call["headers"]["Content-Encoding"], "gzip")
         import gzip
@@ -244,7 +260,9 @@ class TelemetryTest(unittest.TestCase):
     def _tel(self, **kw):
         t = epl_telemetry.EplTelemetry(self.params, cp=FakeCP(), root=self.root,
                                        start_thread=False, **kw)
-        t.uploader.session = FakeSession(201) if t.uploader else None
+        # 关闭状态不上传，uploader 是 None —— 这是期望行为，别在这里断言它存在
+        if t.uploader is not None:
+            t.uploader.session = FakeSession(201)
         return t
 
     def test_disabled_writes_nothing(self):
@@ -296,13 +314,24 @@ class TelemetryTest(unittest.TestCase):
         self.assertGreater(t._drops, 0)
 
     def test_thread_mode_writes_and_seals(self):
-        params = FakeParams(EplLogEnabled=True, DongleId="dev1", CurrentRoute="r|1--0")
-        t = epl_telemetry.EplTelemetry(params, cp=FakeCP(), root=self.root)
+        params = FakeParams(EplLogEnabled=True, DongleId="dev1", CurrentRoute="r|1--0",
+                            EplLogUploadToken="tok")
+        # 注入 fake session：线程里绝不能真发请求。上传失败也没关系，本用例只看落盘。
+        t = epl_telemetry.EplTelemetry(params, cp=FakeCP(), root=self.root,
+                                       session=FakeSession(500))
         for i in range(3):
             t.tick({"v": float(i)}, now=float(i))
         t.stop()
-        with open(only_file(self.root), encoding="utf-8") as f:
-            self.assertGreaterEqual(len(f.readlines()), 3)
+        # 每轮上传前会 close() 封口，所以可能被切成多个文件；按总量断言
+        lines = 0
+        sealed = 0
+        for name in os.listdir(self.root):
+            if name.endswith(".ready.jsonl") or name.endswith(".jsonl"):
+                sealed += 1
+                with open(os.path.join(self.root, name), encoding="utf-8") as f:
+                    lines += len(f.readlines())
+        self.assertGreaterEqual(lines, 3, f"应落盘至少 3 行，实际 {lines}（sealed={sealed}）")
+        self.assertGreaterEqual(sealed, 1, "至少应有一个已封口文件")
 
     def test_manual_upload_flag_uploads_and_clears(self):
         t = self._tel()
@@ -333,13 +362,63 @@ class TelemetryTest(unittest.TestCase):
         self.assertEqual(t.uploader.pump(self.root), 1)
         self.assertEqual(t.uploader.session.calls[0].get("verify"), "/data/easypilot/ca/root.crt")
 
-    def test_no_ca_means_no_verify_kwarg(self):
-        """有域名+公共证书的部署不该多传一个参数（也让注入的 fake session 干净）。"""
+    def test_builtin_ca_used_when_param_empty(self):
+        """零配置：不填 EplLogUploadCa，也要用内置根证书去校验（否则自签链被拒）。"""
+        self.params.kv["EplLogUploadUrl"] = ""
+        self.params.kv.pop("EplLogUploadCa", None)
         t = self._tel()
-        self.assertEqual(t.uploader.ca, "")
+        self.assertTrue(t.uploader.ca.endswith(os.path.join("ca", "root.crt")),
+                        f"应回落到内置根证书，实际 {t.uploader.ca!r}")
+        self.assertTrue(os.path.exists(t.uploader.ca), "内置根证书文件必须随代码存在")
+        self._ready()
+        t.uploader.pump(self.root)
+        self.assertEqual(t.uploader.session.calls[0].get("verify"), t.uploader.ca)
+        # 地址也必须是内置默认值，用户不填也能上传
+        self.assertTrue(t.uploader.url.startswith("https://"))
+        self.assertTrue(t.uploader.url.endswith("/epl"))
+
+    def test_public_ca_deployment_can_opt_out(self):
+        """显式指定 system 信任链的部署，不该多传 verify 参数。"""
+        t = epl_telemetry.EplTelemetry(self.params, cp=FakeCP(), root=self.root,
+                                       start_thread=False)
+        t.uploader.ca = ""        # 模拟"有域名+公共证书"的场景
+        t.uploader.session = FakeSession(201)
         self._ready()
         t.uploader.pump(self.root)
         self.assertNotIn("verify", t.uploader.session.calls[0])
+
+    def test_auto_register_fills_token_and_param(self):
+        """没有 token 时先注册，拿到后写回 param，并且这次请求带上 Authorization。"""
+        self.params.kv["EplLogUploadToken"] = ""
+        t = epl_telemetry.EplTelemetry(self.params, cp=FakeCP(), root=self.root,
+                                       start_thread=False)
+        sess = FakeSession(201)
+        sess.register_token = "NEWTOKEN"
+        t.uploader.session = sess
+        self._ready()
+        t._maybe_pump()
+
+        self.assertTrue(sess.calls and sess.calls[0]["url"].endswith("/_register"),
+                        "第一次应该先注册")
+        self.assertEqual(self.params.kv.get("EplLogUploadToken"), "NEWTOKEN",
+                         "拿到的 token 必须写回 param，避免每次启动都重新注册")
+        put_calls = [c for c in sess.calls if "/logs/" in c["url"]]
+        self.assertTrue(put_calls, "注册完应当继续上传")
+        self.assertEqual(put_calls[0]["headers"]["Authorization"], "Bearer NEWTOKEN")
+
+    def test_register_failure_does_not_upload(self):
+        """白名单外：注册 403，不该带着空 token 硬传。"""
+        self.params.kv["EplLogUploadToken"] = ""
+        t = epl_telemetry.EplTelemetry(self.params, cp=FakeCP(), root=self.root,
+                                       start_thread=False)
+        sess = FakeSession(201)
+        sess.register_status = 403
+        t.uploader.session = sess
+        self._ready()
+        t._maybe_pump()
+        self.assertFalse([c for c in sess.calls if "/logs/" in c["url"]],
+                         "注册失败还上传等于往墙上撞")
+        self.assertEqual(self.params.kv.get("EplLogUploadToken"), "")
 
 
 if __name__ == "__main__":

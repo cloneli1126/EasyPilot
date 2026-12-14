@@ -1,9 +1,44 @@
 # EasyPilot 日志接收端 · 生产部署
 
-目标形态：**Caddy/nginx 在 443 上反代 → 接收端只监听 127.0.0.1:8787**。
-不对公网新开端口，token 只走 TLS。
+> **v2（当前线上）**：设备自注册，用户零配置 —— 只开一个开关。
+> 本文档前半段是 v2；文末「附：手工方式」保留 v1 的写法，仅作自建服务器参考。
 
-## 零、一条命令（推荐）
+## 零、v2 是怎么工作的
+
+```
+设备(EasyPilot)                          服务器
+  EplLogEnabled=1
+     │ POST /epl/_register {dongle_id}    ← 地址与根证书都内置在代码里
+     ├──────────────────────────────────► 查 /etc/epl-log/allowlist
+     │ ◄── {token}（同一台车永远同一个）     在名单里才发，否则 403
+     │ PUT /epl/logs/<dev>/<name>         ← Bearer，8 MB 分块，断点续传
+     └──────────────────────────────────► nginx:8787(TLS) → 127.0.0.1:8788
+                                           /var/lib/epl-logs/<dev>/
+                                           超配额/超期自动清理
+```
+
+用户不用做的三件事：地址（`DEFAULT_SERVER_URL` 内置）、证书（`src/features/telemetry/ca/root.crt`
+随代码发布）、token（设备自注册后写回 `EplLogUploadToken`）。
+用户唯一要做的：设置页打开「日志上传」。
+
+**白名单默认拒绝**：`/etc/epl-log/allowlist` 为空时谁都注册不了。这是故意的。
+
+管理员命令：
+
+```bash
+python3 /opt/epl-log/epl_admin.py list
+python3 /opt/epl-log/epl_admin.py add <dongle_id> --note "谁的车"
+python3 /opt/epl-log/epl_admin.py revoke <dongle_id>     # 吊销已签发 token
+python3 /opt/epl-log/epl_admin.py stats                  # 各设备用量
+python3 /opt/epl-log/epl_admin.py prune --days 7 --quota-mb 6144
+```
+
+加人后设备不用重装：下次上传（或点「立即上传」）会自动注册成功。
+
+拓扑：**nginx 在 8787 上终结 TLS → 后端只监听 127.0.0.1:8788**。
+复用 443 那张证书；设备端靠内置根证书完成校验。
+
+## 零之一、一条命令（推荐）
 
 在**仓库根目录**执行（Windows 的 cmd 也行，`tar` 是系统自带的 bsdtar）：
 

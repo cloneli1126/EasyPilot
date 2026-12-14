@@ -28,6 +28,16 @@ UPLOAD_PERIOD_S = 60.0
 BLOCKED_REPORT_S = 1.0           # "想横向但 panda 不放行"持续多久才值得记一条
 FLUSH_ON_EXIT = True
 
+# 用户不需要知道这两个值：地址内置，根证书随代码一起发布。
+# 只有自建服务器的人才需要覆盖 EplLogUploadUrl / EplLogUploadCa。
+DEFAULT_SERVER_URL = "https://119.29.232.132:8787/epl"
+
+
+def default_ca() -> str:
+  """内置根证书（签 119.29.232.132 那张 leaf 的 Caddy 2026 ECC Root）。"""
+  path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ca", "root.crt")
+  return path if os.path.exists(path) else ""
+
 
 def default_root() -> str:
   """设备上是 /data/media/0/easypilot；PC 上是 ~/.comma/media/0/easypilot。"""
@@ -40,20 +50,24 @@ def default_root() -> str:
 
 
 class EplTelemetry:
-  def __init__(self, params, cp=None, root: str = "", start_thread: bool = True) -> None:
+  def __init__(self, params, cp=None, root: str = "", start_thread: bool = True,
+               session=None) -> None:
     self.params = params
     self.enabled = _bool_param(params, "EplLogEnabled")
     self.root = root or default_root()
-    url = (_str_param(params, "EplLogUploadUrl") or "").strip()
+    # 地址/证书都有内置默认值：用户只开开关。参数留作覆盖项。
+    url = (_str_param(params, "EplLogUploadUrl") or "").strip() or DEFAULT_SERVER_URL
     token = (_str_param(params, "EplLogUploadToken") or "").strip()
-    ca = (_str_param(params, "EplLogUploadCa") or "").strip()
+    ca = (_str_param(params, "EplLogUploadCa") or "").strip() or default_ca()
     self.device = (_str_param(params, "DongleId") or "unpaired").strip()
     route = (_str_param(params, "CurrentRoute") or "").strip()
 
     self.recorder = EplRecorder(self.root, route=route)
     self.uploader = None
-    if url:
-      self.uploader = EplUploader(url, token, self.device, ca=ca)
+    if self.enabled:
+      model = getattr(cp, "carFingerprint", "") if cp is not None else ""
+      self.uploader = EplUploader(url, token, self.device, ca=ca, model=model or "",
+                                  session=session)
 
     self._q: queue.Queue = queue.Queue(maxsize=QUEUE_MAX)
     self._stop = threading.Event()
@@ -62,7 +76,9 @@ class EplTelemetry:
     self._inline = not start_thread
     self._last_snap = None
     self._last_hb = 0.0
-    self._last_pump = 0.0
+    # 用 -inf 而不是 0.0：monotonic 在虚拟机/容器里可能只跑了几十秒，
+    # 与 0.0 相减会小于节流周期，导致第一次上传被无谓推迟一个周期。
+    self._last_pump = float("-inf")
     self._blocked_since = None
     self._drops = 0
     self.last_error = ""
@@ -165,6 +181,23 @@ class EplTelemetry:
       except Exception:
         pass
 
+  def _ensure_token(self) -> None:
+    """没有 token 就自注册换一个，并写回 param。
+
+    放在后台上传线程里调用：注册是一次网络请求，绝不能出现在启动路径上。
+    服务端按 DongleId 幂等，重复注册不会换 token；被移出白名单时这里会一直失败，
+    上传也就一直 401 —— 这正是"踢掉一台车"该有的效果。
+    """
+    if self.uploader is None or self.uploader.token:
+      return
+    token = self.uploader.register()
+    if not token:
+      return
+    try:
+      self.params.put("EplLogUploadToken", token)
+    except Exception as exc:  # noqa: BLE001 - 写 param 失败不影响本次会话
+      self.last_error = f"save token: {exc!r}"
+
   def _maybe_pump(self) -> None:
     if self.uploader is None:
       return
@@ -180,6 +213,12 @@ class EplTelemetry:
       return
     self._last_pump = now
     try:
+      self._ensure_token()
+      if not self.uploader.token:
+        # 没 token 就别撞墙：服务端会回 401，文件留下等下轮，但每轮都白跑一趟请求。
+        # 注册失败通常是"不在白名单"，重试注册没坏处（admin 加人后就自动通了）。
+        self.last_error = "no token (register failed)"
+        return
       self.recorder.close()        # 先把当前文件封口，否则它永远排不进去
       limit = 50 if manual else 5
       self.uploader.pump(self.root, limit=limit)
@@ -203,7 +242,9 @@ def _str_param(params, key: str):
 
 def describe(params) -> str:
   """给工具/日志用的一行摘要（不启动任何线程）。"""
-  url = (_str_param(params, "EplLogUploadUrl") or "").strip()
+  url = (_str_param(params, "EplLogUploadUrl") or "").strip() or DEFAULT_SERVER_URL
+  token = "self-register" if not (_str_param(params, "EplLogUploadToken") or "").strip() else "set"
+  ca = (_str_param(params, "EplLogUploadCa") or "").strip() or default_ca()
   return (f"enabled={_bool_param(params, 'EplLogEnabled')} "
-          f"url={'set' if url else 'unset'} "
+          f"url={url} token={token} ca={'builtin' if ca and ca == default_ca() else ('set' if ca else 'system')} "
           f"pending={pending_summary(default_root())}")
