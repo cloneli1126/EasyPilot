@@ -16,6 +16,7 @@ import threading
 import time
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 
 import epl_backend
@@ -241,6 +242,153 @@ class EmptyStoreTest(unittest.TestCase):
     code, body = self.req("/_list")
     self.assertEqual(code, 401)
     self.assertIn(b"bad token", body)
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+  def redirect_request(self, *_a, **_k):
+    return None      # 让我们自己看 303 和 Location
+
+
+class AdminTest(unittest.TestCase):
+  """管理后台：登录、加/移白名单、吊销、以及各种不该放过的输入。"""
+
+  PW = "ADMINPW"
+
+  @classmethod
+  def setUpClass(cls):
+    cls.tmp = tempfile.mkdtemp()
+    cls.allow = os.path.join(cls.tmp, "allow.txt")
+    with open(cls.allow, "w", encoding="utf-8") as f:
+      f.write("# 初始\nDEV_A   # 老爸的车\n")
+    cls.port = free_port()
+    epl_backend.CONFIG.update({
+      "dir": os.path.join(cls.tmp, "data"),
+      "prefix": "/epl",
+      "admin_token": cls.PW,
+      "allowlist": cls.allow,
+      "quota_bytes": 1024 ** 3,
+      "retention_days": 30,
+      "max_body": 1024 * 1024,
+    })
+    os.makedirs(os.path.join(cls.tmp, "data", "_state"), exist_ok=True)
+    cls.srv = epl_backend.ThreadingHTTPServer(("127.0.0.1", cls.port), epl_backend.Handler)
+    threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+    time.sleep(0.2)
+
+  @classmethod
+  def tearDownClass(cls):
+    cls.srv.shutdown()
+    cls.srv.server_close()
+
+  def call(self, method, path, data=None, headers=None):
+    url = f"http://127.0.0.1:{self.port}/epl{path}"
+    body = urllib.parse.urlencode(data).encode() if data else None
+    req = urllib.request.Request(url, data=body, method=method, headers=headers or {})
+    opener = urllib.request.build_opener(_NoRedirect)
+    try:
+      with opener.open(req, timeout=10) as r:
+        return r.status, r.headers, r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+      return e.code, e.headers, e.read().decode("utf-8", "replace")
+
+  def login(self):
+    code, headers, _ = self.call("POST", "/_admin", {"token": self.PW})
+    self.assertEqual(code, 303)
+    cookie = headers.get("Set-Cookie", "").split(";")[0]
+    self.assertIn("epl_admin=", cookie)
+    return {"Cookie": cookie}
+
+  def allow_lines(self):
+    with open(self.allow, encoding="utf-8") as f:
+      return f.read()
+
+  # ---------------------------------------------------------------- 登录
+
+  def test_page_shows_login_without_cookie(self):
+    code, _, body = self.call("GET", "/_admin")
+    self.assertEqual(code, 200)
+    self.assertIn("登录", body)
+    self.assertNotIn("加入白名单</button>", body, "未登录不该看到操作面板")
+
+  def test_bad_token_rejected(self):
+    code, _, body = self.call("POST", "/_admin", {"token": "WRONG"})
+    self.assertEqual(code, 200)
+    self.assertIn("token 不对", body)
+
+  def test_login_then_panel_lists_devices(self):
+    h = self.login()
+    code, _, body = self.call("GET", "/_admin", headers=h)
+    self.assertEqual(code, 200)
+    self.assertIn("DEV_A", body)
+    self.assertIn("老爸的车", body)
+    self.assertIn("加入白名单", body)
+
+  # ---------------------------------------------------------------- 白名单
+
+  def test_add_device_via_form(self):
+    h = self.login()
+    code, headers, _ = self.call("POST", "/_admin",
+                                 {"action": "add", "dongle_id": "DEV_B", "note": "同事"}, headers=h)
+    self.assertEqual(code, 303)
+    self.assertIn("msg=", headers.get("Location", ""))
+    text = self.allow_lines()
+    self.assertIn("DEV_B", text)
+    self.assertIn("同事", text)
+    self.assertIn("老爸的车", text, "注释行和已有设备不能被冲掉")
+
+  def test_add_is_idempotent_error(self):
+    h = self.login()
+    code, headers, _ = self.call("POST", "/_admin",
+                                 {"action": "add", "dongle_id": "DEV_A"}, headers=h)
+    self.assertEqual(code, 303)
+    self.assertIn("err=", headers.get("Location", ""))
+    self.assertEqual(self.allow_lines().count("DEV_A"), 1)
+
+  def test_remove_device(self):
+    h = self.login()
+    self.call("POST", "/_admin", {"action": "add", "dongle_id": "DEV_C"}, headers=h)
+    code, _, _ = self.call("POST", "/_admin", {"action": "remove", "dongle_id": "DEV_C"}, headers=h)
+    self.assertEqual(code, 303)
+    self.assertNotIn("DEV_C", self.allow_lines())
+
+  def test_rejects_weird_dongle_id(self):
+    h = self.login()
+    code, headers, _ = self.call("POST", "/_admin",
+                                 {"action": "add", "dongle_id": "../../etc/passwd"}, headers=h)
+    self.assertEqual(code, 303)
+    self.assertIn("err=", headers.get("Location", ""))
+    self.assertNotIn("passwd", self.allow_lines())
+
+  def test_requires_login_for_mutation(self):
+    before = self.allow_lines()
+    code, _, body = self.call("POST", "/_admin", {"action": "add", "dongle_id": "DEV_X"})
+    self.assertEqual(code, 200)
+    self.assertIn("请先登录", body)
+    self.assertEqual(self.allow_lines(), before, "未登录绝不能改白名单")
+
+  def test_revoke_token(self):
+    h = self.login()
+    tokens_path = os.path.join(epl_backend.CONFIG["dir"], "_state", "tokens.json")
+    with open(tokens_path, "w", encoding="utf-8") as f:
+      json.dump({"DEV_A": "deadbeef"}, f)
+    code, _, body = self.call("POST", "/_admin",
+                              {"action": "revoke", "dongle_id": "DEV_A"}, headers=h)
+    self.assertEqual(code, 303)
+    self.assertNotIn("还没注册过", body)
+    with open(tokens_path, encoding="utf-8") as f:
+      self.assertNotIn("DEV_A", json.load(f))
+
+  def test_prune_button(self):
+    h = self.login()
+    code, headers, _ = self.call("POST", "/_admin", {"action": "prune"}, headers=h)
+    self.assertEqual(code, 303)
+    self.assertIn("msg=", headers.get("Location", ""))
+
+  def test_logout_clears_cookie(self):
+    h = self.login()
+    code, headers, _ = self.call("POST", "/_admin", {"action": "logout"}, headers=h)
+    self.assertEqual(code, 303)
+    self.assertIn("Max-Age=0", headers.get("Set-Cookie", ""))
 
 
 class PruneTest(unittest.TestCase):

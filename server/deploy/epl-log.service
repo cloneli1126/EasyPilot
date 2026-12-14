@@ -21,12 +21,12 @@ ExecStart=/usr/bin/python3 /opt/epl-log/epl_backend.py \
 Restart=always
 RestartSec=3
 
-# 收文件只需要写自己的目录，别的一概不给
+# 收文件只需要写自己的目录；/etc/epl-log 是为了让管理后台能在线改白名单
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=yes
-ReadWritePaths=/var/lib/epl-logs
+ReadWritePaths=/var/lib/epl-logs /etc/epl-log
 ProtectKernelTunables=yes
 ProtectControlGroups=yes
 RestrictAddressFamilies=AF_INET AF_INET6

@@ -42,6 +42,7 @@ import argparse
 import errno
 import gzip
 import hmac
+import html
 import json
 import os
 import re
@@ -50,7 +51,12 @@ import shutil
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
+
+try:                                  # 复用白名单读写，别写第二份
+  import epl_admin
+except ImportError:                   # 单文件运行时的退化路径
+  epl_admin = None
 
 SAFE = re.compile(r"[^A-Za-z0-9._-]")
 STATE_DIR = "_state"
@@ -202,6 +208,28 @@ class Handler(BaseHTTPRequestHandler):
     admin = CONFIG["admin_token"]
     return bool(admin) and bool(tok) and hmac.compare_digest(tok, admin)
 
+  def _admin_cookie_token(self) -> str:
+    raw = self.headers.get("Cookie", "")
+    for item in raw.split(";"):
+      key, _, val = item.strip().partition("=")
+      if key == "epl_admin":
+        return val.strip()
+    return ""
+
+  def _admin_ok(self) -> bool:
+    """管理后台的登录态：Authorization（脚本/curl）或 epl_admin cookie（浏览器）。
+
+    cookie 里放的就是管理员 token 本身 —— 不引入会话表，重启不掉登录。
+    只监听回环、对外必须过 TLS，所以不加 Secure（本机 http 调试也能用）。
+    """
+    admin = CONFIG["admin_token"]
+    if not admin:
+      return False
+    if self._is_admin():
+      return True
+    got = self._admin_cookie_token()
+    return bool(got) and hmac.compare_digest(got, admin)
+
   def _device_of_token(self, token: str) -> str:
     """token -> dongle_id；找不到返回空串。常量时间比较，避免时序泄露。"""
     if not token:
@@ -224,6 +252,8 @@ class Handler(BaseHTTPRequestHandler):
     rel = self._strip_prefix()
     if rel == "_register":
       return self._register()
+    if rel == "_admin":
+      return self._admin_post()
     return self._not_found()
 
   def do_PUT(self):  # noqa: N802
@@ -238,6 +268,12 @@ class Handler(BaseHTTPRequestHandler):
     rel = self._strip_prefix()
     if rel in ("", "_index"):
       return self._index_page()
+    if rel == "_admin":
+      if not CONFIG["admin_token"]:
+        return self._text(503, "未配置 --admin-token，管理后台不可用\n")
+      if not self._admin_ok():
+        return self._login_page()
+      return self._admin_page()
     if rel == "_list":
       return self._list()
     for kind in ("_file", "_raw"):
@@ -413,6 +449,293 @@ class Handler(BaseHTTPRequestHandler):
     self.end_headers()
     self.wfile.write(data)
 
+  # -------------------------------------------------------------- 管理后台
+
+  def _redirect(self, where: str) -> None:
+    self.send_response(303)
+    self.send_header("Location", where)
+    self.send_header("Content-Length", "0")
+    self.end_headers()
+
+  def _admin_url(self, msg: str = "", err: str = "") -> str:
+    base = (CONFIG["prefix"] or "") + "/_admin"
+    qs = []
+    if msg:
+      qs.append("msg=" + quote(msg))
+    if err:
+      qs.append("err=" + quote(err))
+    return base + ("?" + "&".join(qs) if qs else "")
+
+  def _admin_post(self) -> None:
+    length = int(self.headers.get("Content-Length", "0") or 0)
+    if length <= 0 or length > 65536:
+      return self._text(400, "bad form\n")
+    try:
+      form = parse_qs(self.rfile.read(length).decode("utf-8", "replace"))
+    except Exception:
+      return self._text(400, "bad form\n")
+
+    def field(key: str) -> str:
+      return (form.get(key) or [""])[0].strip()
+
+    # 登录：表单里带 token 字段
+    if field("token"):
+      if CONFIG["admin_token"] and hmac.compare_digest(field("token"), CONFIG["admin_token"]):
+        self.send_response(303)
+        self.send_header("Location", self._admin_url(msg="已登录"))
+        self.send_header("Set-Cookie",
+                         f"epl_admin={CONFIG['admin_token']}; "
+                         f"Path={CONFIG['prefix'] or '/'}; HttpOnly; SameSite=Strict")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+        return
+      return self._login_page(err="token 不对")
+
+    if not self._admin_ok():
+      return self._login_page(err="请先登录")
+
+    action = field("action")
+    dongle = field("dongle_id")
+
+    if action == "logout":
+      self.send_response(303)
+      self.send_header("Location", self._admin_url(msg="已退出"))
+      self.send_header("Set-Cookie", f"epl_admin=; Path={CONFIG['prefix'] or '/'}; "
+                                     "Max-Age=0; HttpOnly; SameSite=Strict")
+      self.send_header("Content-Length", "0")
+      self.end_headers()
+      return
+
+    if action in ("add", "remove"):
+      if not CONFIG["allowlist"]:
+        return self._redirect(self._admin_url(err="未配置 --allowlist，白名单不可用"))
+      if not epl_admin:
+        return self._redirect(self._admin_url(err="epl_admin.py 不在同目录，无法读写白名单"))
+      if not dongle:
+        return self._redirect(self._admin_url(err="请填 DongleId"))
+      clean = epl_admin.safe_part(dongle)
+      if clean != dongle:
+        # 静默替换字符会把 ID 写坏，宁可直接拒绝
+        return self._redirect(self._admin_url(err=f"DongleId 只能含字母数字和 ._-：{dongle}"))
+      try:
+        lines = epl_admin.read_allow(CONFIG["allowlist"])
+        ids = epl_admin.ids_of(lines)
+        if action == "add":
+          if clean in ids:
+            return self._redirect(self._admin_url(err=f"{clean} 已在白名单里"))
+          note = field("note")
+          lines.append(clean + (f"   # {note}" if note else ""))
+          epl_admin.write_allow(CONFIG["allowlist"], lines)
+          print(f"admin: allow {clean}")
+          return self._redirect(self._admin_url(
+            msg=f"已加入白名单：{clean}（设备下次上传自动注册）"))
+        kept = [ln for ln in lines if ln.split("#", 1)[0].strip() != clean]
+        if len(kept) == len(lines):
+          return self._redirect(self._admin_url(err=f"{clean} 不在白名单里"))
+        epl_admin.write_allow(CONFIG["allowlist"], kept)
+        print(f"admin: disallow {clean}")
+        return self._redirect(self._admin_url(
+          msg=f"已移出白名单：{clean}（已签发的 token 仍有效，要立刻断就用「吊销」）"))
+      except OSError as exc:
+        # 最常见的是 systemd 沙箱只读 / unit 少了 ReadWritePaths
+        print(f"admin: write allowlist failed: {exc}")
+        return self._redirect(self._admin_url(
+          err=f"写白名单失败：{exc}（检查 /etc/epl-log 属主与 unit 的 ReadWritePaths）"))
+
+    if action == "revoke":
+      if not dongle:
+        return self._redirect(self._admin_url(err="请填 DongleId"))
+      with LOCK:
+        tokens = load_tokens()
+        if dongle not in tokens:
+          return self._redirect(self._admin_url(err=f"{dongle} 还没注册过"))
+        tokens.pop(dongle)
+        save_tokens(tokens)
+      print(f"admin: revoke {dongle}")
+      return self._redirect(self._admin_url(msg=f"已吊销 {dongle} 的 token"))
+
+    if action == "prune":
+      removed = 0
+      for device in self._all_devices():
+        removed += prune_device(device)
+      print(f"admin: prune {removed} bytes")
+      return self._redirect(self._admin_url(msg=f"清理完成，释放 {removed / 1024 / 1024:.1f} MB"))
+
+    return self._redirect(self._admin_url(err=f"未知操作：{action or '(空)'}"))
+
+  def _all_devices(self) -> list:
+    if not os.path.isdir(CONFIG["dir"]):
+      return []
+    return [d for d in sorted(os.listdir(CONFIG["dir"]))
+            if not d.startswith("_") and os.path.isdir(os.path.join(CONFIG["dir"], d))]
+
+  def _device_usage(self) -> dict:
+    """device -> (文件数, 字节, 最后上传时间)"""
+    out = {}
+    for device in self._all_devices():
+      root = device_dir(device)
+      count = 0
+      size = 0
+      newest = 0.0
+      for name in os.listdir(root):
+        path = os.path.join(root, name)
+        if not os.path.isfile(path) or name.endswith(".part"):
+          continue
+        st = os.stat(path)
+        count += 1
+        size += st.st_size
+        newest = max(newest, st.st_mtime)
+      out[device] = (count, size, newest)
+    return out
+
+  def _page(self, title: str, body: str, msg: str = "", err: str = "") -> None:
+    flash = ""
+    if msg:
+      flash += f'<div class="msg ok">{html.escape(msg)}</div>'
+    if err:
+      flash += f'<div class="msg err">{html.escape(err)}</div>'
+    doc = f"""<!doctype html><html lang="zh"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{html.escape(title)}</title>
+<style>
+:root{{color-scheme:light dark}}
+body{{font:14px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif;margin:0;padding:2rem;max-width:1080px}}
+h1{{font-size:1.25rem;margin:0}}
+.sub{{opacity:.6;margin:.3rem 0 1.2rem}}
+table{{width:100%;border-collapse:collapse;margin:.8rem 0 1.5rem}}
+th,td{{text-align:left;padding:.5rem .6rem;border-bottom:1px solid #8884;vertical-align:middle}}
+th{{font-weight:600;opacity:.7;font-size:.82rem;text-transform:uppercase;letter-spacing:.03em}}
+tr:hover td{{background:#8881}}
+input,button{{font:inherit;padding:.42rem .6rem;border-radius:7px;border:1px solid #8886;background:transparent;color:inherit}}
+input{{min-width:12rem}}
+button{{cursor:pointer}}
+button:hover{{border-color:#888c}}
+button.primary{{background:#2563eb;border-color:#2563eb;color:#fff}}
+button.danger{{color:#dc2626;border-color:#dc262655}}
+form.inline{{display:inline}}
+.row{{display:flex;gap:.5rem;align-items:center;flex-wrap:wrap;margin:.6rem 0}}
+.tag{{font-size:.75rem;padding:.1rem .45rem;border-radius:999px;background:#8882}}
+.tag.ok{{background:#16a34a22;color:#15803d}}
+.tag.no{{color:#71717a}}
+.msg{{padding:.6rem .85rem;border-radius:8px;margin-bottom:1rem}}
+.msg.ok{{background:#16a34a1a;border:1px solid #16a34a55}}
+.msg.err{{background:#dc26261a;border:1px solid #dc262655}}
+code{{background:#8882;padding:.1rem .35rem;border-radius:5px}}
+.muted{{opacity:.55;font-size:.85rem}}
+</style>
+<body>{flash}{body}</body></html>"""
+    self._text(200, doc, "text/html; charset=utf-8")
+
+  def _login_page(self, err: str = "") -> None:
+    body = f"""
+<h1>EasyPilot 日志后台</h1>
+<div class="sub">需要管理员 token（服务器上的 <code>/etc/epl-log.env</code>）</div>
+<form method="post" action="_admin" class="row">
+  <input type="password" name="token" placeholder="管理员 token" autofocus autocomplete="current-password">
+  <button class="primary" type="submit">登录</button>
+</form>
+<div class="muted">token 存在服务器的 <code>EPL_TOKEN</code> 里：<br>
+<code>ssh root@主机 "grep EPL_TOKEN /etc/epl-log.env"</code></div>
+"""
+    self._page("登录 · EasyPilot 日志后台", body, err=err)
+
+  def _admin_page(self) -> None:
+    qs = parse_qs(urlparse(self.path).query)
+    msg = (qs.get("msg") or [""])[0]
+    err = (qs.get("err") or [""])[0]
+
+    allow_ids = []
+    notes = {}
+    if CONFIG["allowlist"] and epl_admin:
+      lines = epl_admin.read_allow(CONFIG["allowlist"])
+      allow_ids = epl_admin.ids_of(lines)
+      for ln in lines:
+        body, _, comment = ln.partition("#")
+        if body.strip() and comment.strip():
+          notes[body.strip()] = comment.strip()
+
+    tokens = load_tokens()
+    usage = self._device_usage()
+    everyone = sorted(set(allow_ids) | set(tokens) | set(usage))
+    total_bytes = sum(v[1] for v in usage.values())
+
+    rows = []
+    for dev in everyone:
+      count, size, newest = usage.get(dev, (0, 0, 0.0))
+      registered = dev in tokens
+      allowed = dev in allow_ids
+      when = time.strftime("%Y-%m-%d %H:%M", time.localtime(newest)) if newest else "—"
+      note = html.escape(notes.get(dev, ""))
+      if allowed and not registered:
+        state = '<span class="tag no">待首次上传</span>'
+      elif registered:
+        state = '<span class="tag ok">已注册</span>'
+      else:
+        state = '<span class="tag no">不在白名单</span>'
+      buttons = []
+      if allowed:
+        buttons.append(
+          f'<form class="inline" method="post" action="_admin">'
+          f'<input type="hidden" name="action" value="remove">'
+          f'<input type="hidden" name="dongle_id" value="{html.escape(dev)}">'
+          f'<button class="danger" type="submit">移出白名单</button></form>')
+      else:
+        buttons.append(
+          f'<form class="inline" method="post" action="_admin">'
+          f'<input type="hidden" name="action" value="add">'
+          f'<input type="hidden" name="dongle_id" value="{html.escape(dev)}">'
+          f'<button type="submit">加入白名单</button></form>')
+      if registered:
+        buttons.append(
+          f'<form class="inline" method="post" action="_admin">'
+          f'<input type="hidden" name="action" value="revoke">'
+          f'<input type="hidden" name="dongle_id" value="{html.escape(dev)}">'
+          f'<button class="danger" type="submit" '
+          f'onclick="return confirm(\'吊销后该设备要重新注册，确定？\')">吊销 token</button></form>')
+      rows.append(
+        f"<tr><td><code>{html.escape(dev)}</code></td><td class=\"muted\">{note}</td>"
+        f"<td>{state}</td><td>{count}</td><td>{size / 1024 / 1024:.1f} MB</td>"
+        f"<td class=\"muted\">{when}</td><td>{''.join(buttons)}</td></tr>")
+
+    warn = ""
+    if not CONFIG["allowlist"]:
+      warn = ('<div class="msg err">未配置 <code>--allowlist</code>：任何人都能注册，'
+              '这里的添加/移除按钮不可用。要在 unit 里加上这个参数再重启。</div>')
+
+    table = ("<table><tr><th>DongleId</th><th>备注</th><th>状态</th><th>文件</th>"
+             "<th>占用</th><th>最后上传</th><th>操作</th></tr>" + "".join(rows) + "</table>"
+             if rows else '<div class="muted">还没有任何设备。</div>')
+
+    body = f"""
+{warn}
+<h1>EasyPilot 日志后台</h1>
+<div class="sub">白名单 {len(allow_ids)} 台 · 已注册 {len(tokens)} 台 ·
+已用 {total_bytes / 1024 / 1024:.1f} MB · 配额 {CONFIG["quota_bytes"] / 1024 ** 3:.1f} GB/设备 ·
+保留 {CONFIG["retention_days"]} 天</div>
+
+<form method="post" action="_admin" class="row">
+  <input type="hidden" name="action" value="add">
+  <input name="dongle_id" placeholder="DongleId（车上 param get DongleId）" required>
+  <input name="note" placeholder="备注，例如 虫师的唐（可空）">
+  <button class="primary" type="submit">加入白名单</button>
+</form>
+<div class="muted">加完不用碰车：设备下次上传会自动 <code>POST /_register</code> 换 token。</div>
+
+{table}
+
+<div class="row">
+  <form class="inline" method="post" action="_admin">
+    <input type="hidden" name="action" value="prune">
+    <button type="submit">清理过期 / 超配额</button>
+  </form>
+  <form class="inline" method="post" action="_admin">
+    <input type="hidden" name="action" value="logout">
+    <button type="submit">退出登录</button>
+  </form>
+</div>
+"""
+    self._page("EasyPilot 日志后台", body, msg=msg, err=err)
+
   def _index_page(self) -> None:
     devices = self._visible_devices() if self._is_admin() else []
     rows = []
@@ -428,6 +751,7 @@ class Handler(BaseHTTPRequestHandler):
     body = ("<!doctype html><meta charset=utf-8><title>EasyPilot logs</title>"
             "<style>body{font:14px system-ui;margin:2rem}td{padding:.2rem .8rem;"
             "border-bottom:1px solid #eee}</style><h3>EasyPilot 日志</h3>"
+            "<p><a href=\"_admin\">管理后台 →</a></p>"
             + ("<table>" + "".join(rows) + "</table>" if rows
                else "<p>没有文件，或者需要管理员 token（用 /_list）。</p>"))
     self._text(200, body, "text/html; charset=utf-8")

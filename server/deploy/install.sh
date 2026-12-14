@@ -59,11 +59,13 @@ done
 echo "  $DEST/epl_backend.py（v2：设备自注册）"
 
 # 白名单：首次安装时落一个空文件（= 默认拒绝所有人），已有的绝不覆盖
+# 属主给 eplog：管理后台要能在线增删（unit 里把 /etc/epl-log 放进了 ReadWritePaths）
+install -d -o eplog -g eplog -m 755 /etc/epl-log
 if [[ -f /etc/epl-log/allowlist ]]; then
+    chown eplog:eplog /etc/epl-log/allowlist
     echo "  保留已有白名单 /etc/epl-log/allowlist"
 else
-    install -d -m 755 /etc/epl-log
-    install -m 644 "$SRC/deploy/allowlist.example" /etc/epl-log/allowlist
+    install -o eplog -g eplog -m 644 "$SRC/deploy/allowlist.example" /etc/epl-log/allowlist
     echo "  新建空白名单 /etc/epl-log/allowlist（当前谁都注册不了）"
 fi
 
