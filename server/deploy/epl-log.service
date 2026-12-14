@@ -10,12 +10,14 @@ User=eplog
 Group=eplog
 WorkingDirectory=/opt/epl-log
 EnvironmentFile=/etc/epl-log.env
-# 只监听回环：对外由 nginx/Caddy 在 443 上反代。
-# --prefix /epl 让直连和反代用同一个 URL 形状（都是 /epl/...），
-# 反代那边就必须 proxy_pass 不带尾斜杠，原样透传前缀。
-ExecStart=/usr/bin/python3 /opt/epl-log/epl_log_server.py \
-    --host 127.0.0.1 --port 8787 --dir /var/lib/epl-logs --token ${EPL_TOKEN} \
-    --prefix /epl
+# 只监听回环：公网 8787 由 nginx 做 TLS 终结后反代到这里（见 nginx-epl-8787.conf）。
+# 接收端和 nginx 不能同时占用 8787，所以后端挪到 8788。
+# --prefix /epl 让直连和反代用同一个 URL 形状，反代那边 proxy_pass 不带尾斜杠。
+# --allowlist：给了就默认拒绝（空文件=谁都进不来），设备需先被 epl_admin.py add 进白名单。
+ExecStart=/usr/bin/python3 /opt/epl-log/epl_backend.py \
+    --host 127.0.0.1 --port 8788 --dir /var/lib/epl-logs --prefix /epl \
+    --admin-token ${EPL_TOKEN} --allowlist /etc/epl-log/allowlist \
+    --quota-mb 6144 --retention-days 7
 Restart=always
 RestartSec=3
 

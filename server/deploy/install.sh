@@ -27,7 +27,7 @@ DEST=/opt/epl-log
 DATA=/var/lib/epl-logs
 ENVF=/etc/epl-log.env
 UNIT=/etc/systemd/system/epl-log.service
-PORT=8787
+PORT=8788
 
 say() { printf '\n\033[1;36m== %s\033[0m\n' "$*"; }
 die() { printf '\033[1;31m!! %s\033[0m\n' "$*" >&2; exit 1; }
@@ -49,13 +49,25 @@ install -d -o eplog -g eplog -m 755 "$DEST" "$DEST/deploy"
 install -d -o eplog -g eplog -m 750 "$DATA"
 
 say "2/6 安装文件"
-install -o eplog -g eplog -m 644 "$SRC/epl_log_server.py" "$DEST/epl_log_server.py"
+install -o eplog -g eplog -m 644 "$SRC/epl_backend.py" "$DEST/epl_backend.py"
+install -o eplog -g eplog -m 644 "$SRC/epl_admin.py" "$DEST/epl_admin.py"
+# v1 接收端保留，方便回滚（unit 已指向 v2）
+[[ -f "$SRC/epl_log_server.py" ]] && install -o eplog -g eplog -m 644 "$SRC/epl_log_server.py" "$DEST/epl_log_server.py"
 for f in "$SRC"/deploy/*; do
     [[ -f "$f" ]] && install -o eplog -g eplog -m 644 "$f" "$DEST/deploy/$(basename "$f")"
 done
-echo "  $DEST/epl_log_server.py"
+echo "  $DEST/epl_backend.py（v2：设备自注册）"
 
-say "3/6 token"
+# 白名单：首次安装时落一个空文件（= 默认拒绝所有人），已有的绝不覆盖
+if [[ -f /etc/epl-log/allowlist ]]; then
+    echo "  保留已有白名单 /etc/epl-log/allowlist"
+else
+    install -d -m 755 /etc/epl-log
+    install -m 644 "$SRC/deploy/allowlist.example" /etc/epl-log/allowlist
+    echo "  新建空白名单 /etc/epl-log/allowlist（当前谁都注册不了）"
+fi
+
+say "3/6 管理员 token"
 if [[ -f "$ENVF" ]] && grep -q '^EPL_TOKEN=..*' "$ENVF"; then
     TOKEN=$(grep -oP '(?<=^EPL_TOKEN=).*' "$ENVF")
     echo "  复用已有 token（不覆盖，避免设备端失效）"
@@ -66,6 +78,7 @@ else
     chmod 600 "$ENVF"
     echo "  已生成并写入 $ENVF"
 fi
+echo "  注意：v2 里它是**管理员** token（看所有设备），设备用的是自注册拿到的独立 token"
 
 say "4/6 systemd"
 install -m 644 "$DEST/deploy/epl-log.service" "$UNIT"
@@ -99,38 +112,34 @@ fi
 CODE=$(curl -s -o /dev/null -m 5 -w '%{http_code}' -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:$PORT/epl/_list")
 echo "  鉴权路径 HTTP $CODE（期望 200）"
 
-say "6/6 还需要你做的两件事"
+say "6/6 收尾：TLS 入口 + 白名单"
 cat <<EOF
 
-【A】公网入口。二选一，别都做：
+【A】公网 TLS 入口（8787）。装一下 nginx 片段（conf.d 独立 server 块，不碰已有站点）：
 
-  直连 8787（明文 HTTP，最快，但 token 会裸奔在公网上）：
-      curl -s -H "Authorization: Bearer $TOKEN" http://$(hostname -I | awk '{print $1}'):$PORT/epl/_list
-      设备端：param set EplLogUploadUrl 'http://119.29.232.132:$PORT/epl'
-              （不需要 EplLogUploadCa）
+      install -m 644 $DEST/deploy/nginx-epl-8787.conf /etc/nginx/conf.d/epl-8787.conf
+      nginx -t && systemctl reload nginx
 
-  走 443 + TLS（推荐）。在 443 那个 server 块里加：
-      location /epl/ {
-          proxy_pass http://127.0.0.1:$PORT;   # ← 千万别加尾斜杠
-          proxy_set_header Host \$host;
-          client_max_body_size 64m;
-          proxy_read_timeout 60s;
-      }
-      服务端带 --prefix /epl，自己会剥前缀；proxy_pass 加了尾斜杠会再剥一层，
-      变成 /_list 就 404。Caddy 同理，用 reverse_proxy 不要用 handle_path。
-      然后：nginx -t && systemctl reload nginx
-      设备端：param set EplLogUploadUrl 'https://119.29.232.132/epl'
-              param set EplLogUploadCa '/data/easypilot/ca/root.crt'
-             （root.crt 是签发 443 那张证书的 CA，路径见 deploy/README.md 第六节）
+   位置和证书在里面写死了（/etc/caddy/agentteams-tls/），换路径自己改。
+   设备端 URL 固定为： https://<本机IP>:8787/epl
 
-【B】设备端参数（车机上执行）：
+【B】加设备（白名单）：设备不会自己进白名单，要先加它的 DongleId
+
+      python3 $DEST/epl_admin.py list
+      python3 $DEST/epl_admin.py add <dongle_id> --note "谁的车"
+      python3 $DEST/epl_admin.py revoke <dongle_id>     # 踢掉已注册的
+      python3 $DEST/epl_admin.py stats                  # 各设备用量
+
+   加完之后设备端只需要一个开关（EasyPilot 内置了地址与根证书）：
       param set EplLogEnabled 1
-      param set EplLogUploadToken '$TOKEN'
-      param set EplLogUploadUrl '<上面 A 里选的那个 URL>'
-      param set EplLogUploadNow 1
+   设备首次上传会自动 POST /epl/_register 换 token，用户不用填任何东西。
 
-【token】$TOKEN
-（已存在 $ENVF，重装不会变；要换就删掉它再跑一次）
+【C】管理员查看（token 只在服务器上）
+      curl -s -H "Authorization: Bearer $TOKEN" https://127.0.0.1:8787/epl/_list -k
+      # 或者在本机浏览器打开  https://<IP>:8787/epl/  需要 token，用 /_list 更省事
 
-【日志目录】$DATA    查看：curl -s -H "Authorization: Bearer \$TOKEN" <你的 URL>/_list
+【管理员 token】$TOKEN
+（存在 $ENVF，重装不会变；要换就删掉它再跑一次）
+
+【存储】$DATA  配额 6 GB/设备、保留 7 天（在 epl-log.service 里调）
 EOF

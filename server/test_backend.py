@@ -1,0 +1,291 @@
+#!/usr/bin/env python3
+"""epl_backend v2 的单元测试 —— 真起 HTTP 服务，真发请求。
+
+    python3 server/test_backend.py
+
+覆盖：白名单注册/拒绝/幂等、分块上传与断点、越权写别的设备、token 可见范围、
+非 gzip 容错、配额淘汰、保留期清理。
+"""
+
+import gzip
+import json
+import os
+import socket
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+
+import epl_backend
+
+
+def free_port() -> int:
+  s = socket.socket()
+  s.bind(("127.0.0.1", 0))
+  port = s.getsockname()[1]
+  s.close()
+  return port
+
+
+class BackendTest(unittest.TestCase):
+  @classmethod
+  def setUpClass(cls):
+    cls.tmp = tempfile.mkdtemp()
+    cls.allow = os.path.join(cls.tmp, "allow.txt")
+    with open(cls.allow, "w", encoding="utf-8") as f:
+      f.write("# 测试白名单\nDEV_OK\nDEV_TWO\n")
+
+    cls.port = free_port()
+    epl_backend.CONFIG.update({
+      "dir": os.path.join(cls.tmp, "data"),
+      "prefix": "/epl",
+      "admin_token": "ADMIN",
+      "allowlist": cls.allow,
+      "quota_bytes": 10 * 1024 * 1024,
+      "retention_days": 30,
+      "max_body": 8 * 1024 * 1024,
+    })
+    os.makedirs(os.path.join(cls.tmp, "data", "_state"), exist_ok=True)
+    cls.srv = epl_backend.ThreadingHTTPServer(("127.0.0.1", cls.port), epl_backend.Handler)
+    cls.th = threading.Thread(target=cls.srv.serve_forever, daemon=True)
+    cls.th.start()
+    time.sleep(0.2)
+
+  @classmethod
+  def tearDownClass(cls):
+    cls.srv.shutdown()
+    cls.srv.server_close()
+
+  # ---------------------------------------------------------------- 工具
+
+  def req(self, method, path, body=None, headers=None):
+    url = f"http://127.0.0.1:{self.port}/epl{path}"
+    data = None
+    hdrs = dict(headers or {})
+    if body is not None:
+      data = body if isinstance(body, bytes) else json.dumps(body).encode()
+      hdrs.setdefault("Content-Type", "application/json")
+    r = urllib.request.Request(url, data=data, headers=hdrs, method=method)
+    try:
+      with urllib.request.urlopen(r, timeout=10) as resp:
+        return resp.status, resp.read()
+    except urllib.error.HTTPError as e:
+      return e.code, e.read()
+
+  def register(self, dongle):
+    code, body = self.req("POST", "/_register", {"dongle_id": dongle, "device": "test"})
+    return code, json.loads(body) if body.startswith(b"{") else {}
+
+  # ---------------------------------------------------------------- 注册
+
+  def test_register_allowed_and_idempotent(self):
+    c1, b1 = self.register("DEV_OK")
+    c2, b2 = self.register("DEV_OK")
+    self.assertEqual((c1, c2), (200, 200))
+    self.assertTrue(b1["token"])
+    self.assertEqual(b1["token"], b2["token"], "重复注册必须复用同一 token")
+    self.assertEqual(b1["prefix"], "epl")
+
+  def test_register_denied_when_not_in_allowlist(self):
+    code, body = self.register("DEV_STRANGER")
+    self.assertEqual(code, 403)
+    self.assertEqual(body["error"], "not allowed")
+
+  def test_register_requires_dongle_id(self):
+    code, _ = self.req("POST", "/_register", {"device": "x"})
+    self.assertEqual(code, 400)
+
+  def test_empty_allowlist_denies_everyone(self):
+    """有了 --allowlist 但里面是空的，必须是"谁都进不来"，不是"谁都能进"。"""
+    orig = epl_backend.CONFIG["allowlist"]
+    empty = os.path.join(self.tmp, "empty.txt")
+    open(empty, "w").close()
+    try:
+      epl_backend.CONFIG["allowlist"] = empty
+      code, body = self.register("DEV_OK")
+      self.assertEqual(code, 403)
+      self.assertEqual(body["error"], "not allowed")
+    finally:
+      epl_backend.CONFIG["allowlist"] = orig
+
+  # ---------------------------------------------------------------- 上传
+
+  def test_chunked_upload_with_resume(self):
+    _, rb = self.register("DEV_OK")
+    tok = rb["token"]
+    payload = gzip.compress(b'{"a":1}\n{"a":2}\n')
+    half = len(payload) // 2
+
+    code, _ = self.req("PUT", "/logs/DEV_OK/route.jsonl.gz", payload[:half],
+                       {"Authorization": f"Bearer {tok}", "X-Epl-Offset": "0", "X-Epl-Final": "0"})
+    self.assertEqual(code, 200)
+
+    # 故意报错偏移，服务端应告诉我们真实偏移
+    code, body = self.req("PUT", "/logs/DEV_OK/route.jsonl.gz", payload[half:],
+                          {"Authorization": f"Bearer {tok}", "X-Epl-Offset": "0", "X-Epl-Final": "1"})
+    self.assertEqual(code, 409)
+    self.assertEqual(json.loads(body)["expect_offset"], half)
+
+    code, body = self.req("PUT", "/logs/DEV_OK/route.jsonl.gz", payload[half:],
+                          {"Authorization": f"Bearer {tok}", "X-Epl-Offset": str(half),
+                           "X-Epl-Final": "1"})
+    self.assertEqual(code, 201)
+    self.assertEqual(json.loads(body)["stored"], len(payload))
+
+    stored = os.path.join(epl_backend.CONFIG["dir"], "DEV_OK", "route.jsonl.gz")
+    with open(stored, "rb") as f:
+      self.assertEqual(f.read(), payload)
+
+  def test_device_cannot_write_other_device(self):
+    _, rb = self.register("DEV_TWO")
+    code, _ = self.req("PUT", "/logs/DEV_OK/stolen.jsonl.gz", b"x",
+                       {"Authorization": f"Bearer {rb['token']}"})
+    self.assertEqual(code, 403)
+
+  def test_admin_can_write_any_device(self):
+    code, _ = self.req("PUT", "/logs/ADMIN_BUCKET/a.jsonl", b"1\n",
+                       {"Authorization": "Bearer ADMIN"})
+    self.assertEqual(code, 201)
+
+  def test_bad_token_rejected(self):
+    code, _ = self.req("PUT", "/logs/DEV_OK/x.jsonl.gz", b"x",
+                       {"Authorization": "Bearer nope"})
+    self.assertEqual(code, 401)
+
+  def test_non_gzip_still_stored(self):
+    _, rb = self.register("DEV_TWO")
+    code, _ = self.req("PUT", "/logs/DEV_TWO/plain.txt", b"hello",
+                       {"Authorization": f"Bearer {rb['token']}"})
+    self.assertEqual(code, 201)
+
+  # ---------------------------------------------------------------- 读取
+
+  def test_device_only_sees_own_files(self):
+    _, rb = self.register("DEV_TWO")
+    code, body = self.req("GET", "/_list", None, {"Authorization": f"Bearer {rb['token']}"})
+    self.assertEqual(code, 200)
+    devices = {f["device"] for f in json.loads(body)["files"]}
+    self.assertLessEqual(devices, {"DEV_TWO"}, "设备 token 不能看到别人的文件")
+
+  def test_admin_sees_others(self):
+    # 自己造两个设备的文件，不依赖别的用例先跑过
+    self.req("PUT", "/logs/DEV_A/a.jsonl", b"1\n", {"Authorization": "Bearer ADMIN"})
+    self.req("PUT", "/logs/DEV_B/b.jsonl", b"2\n", {"Authorization": "Bearer ADMIN"})
+    code, body = self.req("GET", "/_list", None, {"Authorization": "Bearer ADMIN"})
+    self.assertEqual(code, 200)
+    devices = {f["device"] for f in json.loads(body)["files"]}
+    self.assertLessEqual({"DEV_A", "DEV_B"}, devices, "管理员应能看到所有设备")
+
+  def test_file_and_raw(self):
+    _, rb = self.register("DEV_OK")
+    tok = rb["token"]
+    payload = gzip.compress(b'{"m":"hi"}\n')
+    self.req("PUT", "/logs/DEV_OK/one.jsonl.gz", payload, {"Authorization": f"Bearer {tok}"})
+
+    code, raw = self.req("GET", "/_raw/DEV_OK/one.jsonl.gz", None, {"Authorization": "Bearer ADMIN"})
+    self.assertEqual((code, raw), (200, payload))
+
+    code, plain = self.req("GET", "/_file/DEV_OK/one.jsonl.gz", None, {"Authorization": "Bearer ADMIN"})
+    self.assertEqual(code, 200)
+    self.assertEqual(plain, b'{"m":"hi"}\n')
+
+  def test_me(self):
+    _, rb = self.register("DEV_OK")
+    code, body = self.req("GET", "/_me", None, {"Authorization": f"Bearer {rb['token']}"})
+    self.assertEqual((code, json.loads(body)["device"]), (200, "DEV_OK"))
+
+
+class EmptyStoreTest(unittest.TestCase):
+  """空存储：管理员必须拿到 200 空列表，而不是 401。"""
+
+  @classmethod
+  def setUpClass(cls):
+    cls.tmp = tempfile.mkdtemp()
+    cls.port = free_port()
+    epl_backend.CONFIG.update({
+      "dir": os.path.join(cls.tmp, "data"),
+      "prefix": "/epl",
+      "admin_token": "ADMIN_EMPTY",
+      "allowlist": "",
+      "quota_bytes": 1024 ** 3,
+      "retention_days": 30,
+      "max_body": 1024 * 1024,
+    })
+    cls.srv = epl_backend.ThreadingHTTPServer(("127.0.0.1", cls.port), epl_backend.Handler)
+    cls.th = threading.Thread(target=cls.srv.serve_forever, daemon=True)
+    cls.th.start()
+    time.sleep(0.2)
+
+  @classmethod
+  def tearDownClass(cls):
+    cls.srv.shutdown()
+    cls.srv.server_close()
+
+  def req(self, path, headers=None):
+    url = f"http://127.0.0.1:{self.port}/epl{path}"
+    r = urllib.request.Request(url, headers=headers or {})
+    try:
+      with urllib.request.urlopen(r, timeout=10) as resp:
+        return resp.status, resp.read()
+    except urllib.error.HTTPError as e:
+      return e.code, e.read()
+
+  def test_admin_empty_store_returns_200(self):
+    code, body = self.req("/_list", {"Authorization": "Bearer ADMIN_EMPTY"})
+    self.assertEqual(code, 200, "空存储下管理员不该被判成 bad token")
+    self.assertEqual(json.loads(body)["files"], [])
+
+  def test_no_token_still_401(self):
+    code, body = self.req("/_list")
+    self.assertEqual(code, 401)
+    self.assertIn(b"bad token", body)
+
+
+class PruneTest(unittest.TestCase):
+  """配额与保留期：直接测函数，避免再起一个服务。"""
+
+  def setUp(self):
+    self.tmp = tempfile.mkdtemp()
+    epl_backend.CONFIG.update({
+      "dir": self.tmp,
+      "quota_bytes": 1000,
+      "retention_days": 30,
+    })
+    self.dev = os.path.join(self.tmp, "DEV_P")
+    os.makedirs(self.dev, exist_ok=True)
+
+  def _make(self, name, size, age_days=0):
+    path = os.path.join(self.dev, name)
+    with open(path, "wb") as f:
+      f.write(b"x" * size)
+    t = time.time() - age_days * 86400
+    os.utime(path, (t, t))
+    return path
+
+  def test_oldest_removed_when_over_quota(self):
+    old = self._make("old.gz", 400, age_days=2)
+    mid = self._make("mid.gz", 400, age_days=1)
+    new = self._make("new.gz", 400, age_days=0)
+    epl_backend.prune_device("DEV_P")
+    self.assertFalse(os.path.exists(old), "最旧的应被删")
+    self.assertTrue(os.path.exists(mid) or os.path.exists(new))
+    total = sum(os.path.getsize(p) for p in (mid, new) if os.path.exists(p))
+    self.assertLessEqual(total, 1000)
+
+  def test_retention_removes_expired(self):
+    gone = self._make("stale.gz", 10, age_days=31)
+    keep = self._make("fresh.gz", 10, age_days=0)
+    epl_backend.prune_device("DEV_P")
+    self.assertFalse(os.path.exists(gone))
+    self.assertTrue(os.path.exists(keep))
+
+  def test_part_files_untouched(self):
+    part = self._make("inflight.gz.part", 900, age_days=40)
+    epl_backend.prune_device("DEV_P")
+    self.assertTrue(os.path.exists(part), "上传中的 .part 不能被清掉")
+
+
+if __name__ == "__main__":
+  unittest.main(verbosity=2)

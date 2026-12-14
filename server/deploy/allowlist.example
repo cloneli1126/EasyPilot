@@ -1,0 +1,4 @@
+# EasyPilot allowlist: one DongleId per line. Empty file = deny everyone.
+# add:    python3 /opt/epl-log/epl_admin.py add <dongle_id> --note "whose car"
+# remove: python3 /opt/epl-log/epl_admin.py remove <dongle_id>
+# revoke: python3 /opt/epl-log/epl_admin.py revoke <dongle_id>
