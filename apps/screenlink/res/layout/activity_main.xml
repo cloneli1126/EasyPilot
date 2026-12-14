@@ -8,44 +8,43 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:orientation="horizontal"
-        android:padding="48dp"
+        android:padding="40dp"
         android:baselineAligned="false">
 
-        <!-- 左：品牌 + 说明 -->
+        <!-- 左：品牌 + 设备信息 -->
         <LinearLayout
             android:layout_width="0dp"
             android:layout_height="match_parent"
             android:layout_weight="1"
             android:orientation="vertical"
             android:gravity="center_vertical"
-            android:paddingRight="40dp">
+            android:paddingRight="32dp">
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="@string/app_name"
                 android:textColor="@color/text_primary"
-                android:textSize="40sp"
-                android:textStyle="bold"
-                android:letterSpacing="-0.01" />
+                android:textSize="38sp"
+                android:textStyle="bold" />
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
+                android:layout_marginTop="8dp"
                 android:text="@string/lib_note"
                 android:textColor="@color/accent_info"
-                android:textSize="15sp" />
+                android:textSize="14sp" />
 
             <TextView
                 android:id="@+id/device_info"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="28dp"
+                android:layout_marginTop="24dp"
                 android:text="@string/status_idle"
                 android:textColor="@color/text_tertiary"
                 android:textSize="13sp"
-                android:lineSpacingExtra="4dp"
+                android:lineSpacingExtra="3dp"
                 android:fontFamily="monospace" />
         </LinearLayout>
 
@@ -53,31 +52,32 @@
         <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_weight="1.15"
+            android:layout_weight="1.25"
             android:layout_gravity="center_vertical"
             android:orientation="vertical"
             android:background="@drawable/card_bg"
-            android:padding="28dp">
+            android:padding="24dp">
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="@string/title_connect"
                 android:textColor="@color/text_primary"
-                android:textSize="20sp"
+                android:textSize="19sp"
                 android:textStyle="bold" />
 
+            <!-- 地址 + 端口 + 自动发现 -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="20dp"
+                android:layout_marginTop="16dp"
                 android:orientation="horizontal">
 
                 <EditText
                     android:id="@+id/ed_host"
                     style="@style/Field"
                     android:layout_width="0dp"
-                    android:layout_height="52dp"
+                    android:layout_height="50dp"
                     android:layout_weight="1"
                     android:hint="@string/hint_host"
                     android:inputType="textUri" />
@@ -85,25 +85,36 @@
                 <EditText
                     android:id="@+id/ed_port"
                     style="@style/Field"
-                    android:layout_width="96dp"
-                    android:layout_height="52dp"
-                    android:layout_marginLeft="10dp"
+                    android:layout_width="84dp"
+                    android:layout_height="50dp"
+                    android:layout_marginLeft="8dp"
                     android:hint="@string/hint_port"
                     android:inputType="number"
                     android:text="22" />
+
+                <Button
+                    android:id="@+id/btn_discover"
+                    style="@style/Button.Ghost"
+                    android:layout_width="wrap_content"
+                    android:layout_height="50dp"
+                    android:layout_marginLeft="8dp"
+                    android:minWidth="88dp"
+                    android:textSize="14sp"
+                    android:text="@string/btn_discover" />
             </LinearLayout>
 
+            <!-- 用户 + 密码 -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
+                android:layout_marginTop="8dp"
                 android:orientation="horizontal">
 
                 <EditText
                     android:id="@+id/ed_user"
                     style="@style/Field"
                     android:layout_width="0dp"
-                    android:layout_height="52dp"
+                    android:layout_height="50dp"
                     android:layout_weight="1"
                     android:hint="@string/hint_user"
                     android:inputType="text"
@@ -113,36 +124,65 @@
                     android:id="@+id/ed_pass"
                     style="@style/Field"
                     android:layout_width="0dp"
-                    android:layout_height="52dp"
-                    android:layout_marginLeft="10dp"
-                    android:layout_weight="1.2"
+                    android:layout_height="50dp"
+                    android:layout_marginLeft="8dp"
+                    android:layout_weight="1.4"
                     android:hint="@string/hint_pass"
                     android:inputType="textPassword" />
+            </LinearLayout>
+
+            <!-- 密钥：选了就优先用密钥认证 -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:orientation="horizontal"
+                android:gravity="center_vertical">
+
+                <TextView
+                    android:id="@+id/tv_key"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="@string/key_none"
+                    android:textColor="@color/text_tertiary"
+                    android:textSize="13sp"
+                    android:singleLine="true"
+                    android:ellipsize="middle" />
+
+                <Button
+                    android:id="@+id/btn_key"
+                    style="@style/Button.Ghost"
+                    android:layout_width="wrap_content"
+                    android:layout_height="44dp"
+                    android:minWidth="96dp"
+                    android:textSize="14sp"
+                    android:text="@string/btn_pick_key" />
             </LinearLayout>
 
             <TextView
                 android:id="@+id/status"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="18dp"
+                android:layout_marginTop="12dp"
                 android:text="@string/status_idle"
                 android:textColor="@color/text_secondary"
-                android:textSize="14sp" />
+                android:textSize="13sp" />
 
             <Button
                 android:id="@+id/btn_connect"
                 style="@style/Button.Primary"
                 android:layout_width="match_parent"
-                android:layout_height="54dp"
-                android:layout_marginTop="16dp"
+                android:layout_height="52dp"
+                android:layout_marginTop="12dp"
                 android:text="@string/btn_probe" />
 
             <Button
                 android:id="@+id/btn_open"
                 style="@style/Button.Ghost"
                 android:layout_width="match_parent"
-                android:layout_height="54dp"
-                android:layout_marginTop="10dp"
+                android:layout_height="52dp"
+                android:layout_marginTop="8dp"
                 android:text="@string/btn_open"
                 android:visibility="gone" />
         </LinearLayout>

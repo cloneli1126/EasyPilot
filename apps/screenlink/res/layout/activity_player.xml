@@ -9,7 +9,7 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
 
-    <!-- 顶部浮层：状态 + 返回，默认 3 秒后淡出，点屏幕再出现 -->
+    <!-- 顶部浮层：默认 3 秒淡出，手指一碰就出现 -->
     <LinearLayout
         android:id="@+id/hud"
         android:layout_width="match_parent"
@@ -17,16 +17,25 @@
         android:layout_gravity="top"
         android:orientation="horizontal"
         android:gravity="center_vertical"
-        android:padding="20dp"
+        android:padding="16dp"
         android:background="#00000000">
 
         <Button
             android:id="@+id/btn_back"
             style="@style/Button.Ghost"
             android:layout_width="wrap_content"
-            android:layout_height="44dp"
-            android:minWidth="96dp"
+            android:layout_height="42dp"
+            android:minWidth="88dp"
             android:text="返回" />
+
+        <Button
+            android:id="@+id/btn_retry"
+            style="@style/Button.Ghost"
+            android:layout_width="wrap_content"
+            android:layout_height="42dp"
+            android:layout_marginLeft="8dp"
+            android:minWidth="88dp"
+            android:text="重连" />
 
         <TextView
             android:id="@+id/live_status"
@@ -34,7 +43,7 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:layout_marginLeft="16dp"
-            android:text="等待画面…"
+            android:text="正在连接…"
             android:textColor="@color/text_secondary"
             android:textSize="13sp"
             android:fontFamily="monospace" />

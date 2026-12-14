@@ -2,13 +2,16 @@
 <resources>
     <string name="app_name">EasyPilot Link</string>
     <string name="title_connect">连接车机</string>
-    <string name="hint_host">设备地址，如 192.168.43.12</string>
+    <string name="hint_host">设备地址</string>
     <string name="hint_port">端口</string>
     <string name="hint_user">用户名</string>
     <string name="hint_pass">密码</string>
     <string name="btn_probe">连接并检测</string>
     <string name="btn_open">打开屏幕</string>
+    <string name="btn_discover">发现</string>
+    <string name="btn_pick_key">选密钥</string>
+    <string name="key_none">未选密钥（走密码认证）</string>
     <string name="status_idle">未连接</string>
     <string name="status_connecting">正在连接…</string>
-    <string name="lib_note">SSH 直连 · 低延迟硬解</string>
+    <string name="lib_note">SSH 直连 · 硬解低延迟 · 触摸回传</string>
 </resources>

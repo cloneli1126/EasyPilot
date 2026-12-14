@@ -145,6 +145,7 @@ def build() -> Path:
   sources += sorted(glob.glob(str(BUILD / "gen" / "**" / "*.java"), recursive=True))
   cp = os.pathsep.join([str(PLATFORM)] + sorted(glob.glob(str(LIBS / "*.jar"))))
   run([_jtool("javac"), "-source", "11", "-target", "11", "-encoding", "UTF-8",
+       "-J-Duser.language=en", "-J-Duser.country=US",
        "-nowarn", "-classpath", cp, "-d", str(BUILD / "classes")] + sources)
 
   print("[4/6] d8")

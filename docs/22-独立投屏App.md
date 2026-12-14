@@ -41,12 +41,100 @@ adb install -r dist\EasyPilotLink-debug.apk
 2. `<style name="Button.Primary">` 会让 aapt 去找不存在的隐式父样式 `style/Button` —— 必须显式写 `parent`。
 3. 依赖 jar **必须作为 d8 输入**编进 `classes.dex`；塞进 apk 的 `libs/` 目录 Android 根本不会加载。
 
+## v0.2.0：发现 / 密钥 / 触摸回传
+
+### 自动发现
+
+扫本机 `/24` 网段所有地址的 **22 端口**，并且读 SSH banner —— 只有真的回了
+`SSH-2.0-OpenSSH...` 才算候选。为什么不用 mDNS/UDP 广播：op 设备上没有我们要的
+应答服务，广播发出去没人回；而 22 端口一定开着。
+
+48 线程并发、单地址 350ms 超时，整轮 2~4 秒。结果按"像 Linux 的"排在前面。
+
+### 密钥登录
+
+密钥文件用系统文件选择器（SAF）挑，复制到 App 私有目录，**私钥内容不进
+SharedPreferences**。支持三种输入：
+
+| 格式 | 处理 |
+| --- | --- |
+| PEM / OpenSSH（`-----BEGIN ...`） | 原样交给 JSch |
+| PPK v2 + ssh-rsa | 自己解析 → 转 PKCS#1 PEM |
+| PPK v3 / ed25519 PPK | 不支持，提示用 PuTTYgen 导出 OpenSSH 格式 |
+
+PPK 转换做了什么：解析 `Public-Lines` / `Private-Lines`，blob 是 SSH wire 格式
+（mpint 序列），取出 `d p q iqmp` 和 `e n`，算出 `dmp1/dmq1`，再手写 DER 编码拼成
+PKCS#1 `RSAPrivateKey`，base64 包成 PEM。带口令的 PPK 走 `SHA1(4 个零字节 + 口令)`
+派生 AES-256-CBC key、全零 IV、PKCS#7 去填充。
+
+密钥优先级高于密码：选了密钥就先把 `publickey` 放认证列表第一位。
+
+### 触摸回传（分体版刚需）
+
+屏幕不接设备时，车机屏是唯一交互面，触摸必须打回去。链路：
+
+```
+车机触摸 → 32 字节包 → TCP 27184 → ep_touch.py → uinput 虚拟触摸屏 → Qt/openpilot UI
+```
+
+报文 32 字节大端：`type(2) | action(0/1/2) | ts(u64) | x(u32) | y(u32) | w(u16) | h(u16) | 12B 保留`。
+
+两个关键设计：
+
+1. **坐标换算全在设备端做**。客户端只发自己的本地 x/y 和 view 尺寸，设备侧按
+   1080×1920 竖装、`rotate=270` 换成面板坐标（`panel_x = 1079 - client_y`，
+   `panel_y = client_x`）。换车机分辨率不用改协议。
+2. **走 uinput 而不是 scrcpy 的 control 通道**。scrcpy 的注入要求 `control=true`，
+   会同时接管键盘和指针；uinput 只加一块触摸屏，物理屏照样能用，且 openpilot 的
+   Qt 直接就认。
+
+### 视频链路
+
+```
+scrcpy-server(Android 层抓屏) → \0scrcpy 抽象 socket → ep_proxy.py → TCP 27183 → MediaCodec
+```
+
+12 字节帧头（`u64 pts_and_flags` + `u32 size`，bit63=config、bit62=关键帧），
+proxy 只做鉴权、转发、按帧龄丢包（>300ms 丢，等关键帧最多 200ms）。
+
+客户端**不用 pts 做渲染时间**：那是播放器思路，为了平滑必然排队等待、画面永远慢
+半拍。投屏要"现在这一帧"，所以喂给解码器的时间戳直接取当前时刻，解完立即上屏。
+
+### 设备端部署
+
+```sh
+# 1. 拷过去（Windows 侧）
+scp device/* root@<设备IP>:/data/local/tmp/easypilot-link/
+
+# 2. 放 server 二进制（scrcpy v3.x release 里的 scrcpy-server，改名即可）
+scp scrcpy-server root@<设备IP>:/data/local/tmp/easypilot-link/
+
+# 3. 设备上跑
+ssh root@<设备IP> "sh /data/local/tmp/easypilot-link/ep_install.sh --patch-boot"
+```
+
+`--patch-boot` 会往 openpilot 启动脚本里注入
+`QT_QPA_EVDEV_TOUCHSCREEN_PARAMETERS=<event>:rotate=270`，并留 `.easypilot-backup`。
+改完必须重启 openpilot 才生效。
+
+### 还需要现场确认的一件事
+
+**comma 3 上 scrcpy 能不能抓到 openpilot 的画面**。openpilot 在 comma 3 是 Qt +
+EGLFS 直接走 DRM，不经过 Android 的 SurfaceFlinger；而 scrcpy 抓的是后者。
+两条路：
+
+- 能抓到 → 现在的链路直接可用（`scrcpy-server` 的 `max_size=960` 足够）。
+- 抓不到（大概率黑屏）→ 改用 EasyPilot 自己的路径：在 openpilot 的 UI 进程里
+  `grabWindow` 出帧，再走 V4L2 M2M 硬编（`v4l_encoder`），传输协议照旧。
+
+判断方法：设备上跑完 `ep_install.sh` 后，车机 App 连上看到的是黑屏还是画面。
+如果黑屏但 `ep_proxy.py` 日志里有正常 fps，就是"抓到了但抓的是空的"，属于第二种。
+
 ## 下一步
 
-1. **设备端推流**：op 设备上抓屏 + 硬编 H.264（`v4l_encoder` / MediaCodec 都没有，AGNOS 上要走 `libyuv` + 软件编或 `/dev/dri`），先定 1080p30 目标。
-2. **客户端解码**：`MediaCodec` + `SurfaceView`，异步模式，丢帧优先于排队。
-3. 输入回传（触摸 → 设备端注入），可选。
-4. 设计体系补齐：Inter 字体、模糊背景、状态卡。
+1. 设备端实测：确认抓屏路径（见上一节）。
+2. 客户端接入自动部署：连上 SSH 后自动上传脚本 + 起服务，用户零操作。
+3. 码率自适应：把客户端的帧龄/丢失反馈回设备端，动态调 fps 与码率。
 
 ## 设计约束
 

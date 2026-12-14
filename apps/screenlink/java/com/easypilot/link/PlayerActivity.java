@@ -4,30 +4,38 @@ import android.app.Activity;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.MotionEvent;
+import android.view.Surface;
+import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
 import android.view.WindowManager;
-import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
 /**
- * 画面页。
+ * 画面页：硬解显示 + 触摸回传。
  *
- * 当前是骨架：SSH 通道已建立，等待 op 设备侧的推流进程把 H.264 送上来，
- * 再由 MediaCodec 异步硬解直出到 SurfaceView。解码管线在下一步接。
- *
- * 为什么不用 VideoView/MediaPlayer：那条路强制带 1~3 秒缓冲，画面永远"慢半拍"，
- * 在车上根本没法用。低延迟只能靠 MediaCodec + 自己控制帧丢弃。
+ * 分体版的场景下这块屏是唯一交互界面，所以触摸不是"锦上添花"而是必须的：
+ * 手指在 SurfaceView 上的一切动作都按 32 字节包转给设备侧的虚拟触摸屏。
  */
-public class PlayerActivity extends Activity {
+public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
 
-  private SurfaceView surface;
+  private SurfaceView surfaceView;
   private TextView liveStatus;
   private LinearLayout hud;
 
   private final Handler ui = new Handler(Looper.getMainLooper());
-  private Config config;
+
+  private String host;
+  private ScrcpyPlayer player;
+  private TouchClient touch;
+  private Surface surface;
+
+  private int lastFps = 0;
+  private int lastKbps = 0;
+  private int lastLag = 0;
+  private String stateText = "正在连接…";
 
   @Override
   protected void onCreate(Bundle savedInstanceState) {
@@ -36,15 +44,12 @@ public class PlayerActivity extends Activity {
     hideSystemBars();
     setContentView(R.layout.activity_player);
 
-    surface = findViewById(R.id.surface);
+    host = getIntent().getStringExtra("host");
+    surfaceView = findViewById(R.id.surface);
     liveStatus = findViewById(R.id.live_status);
     hud = findViewById(R.id.hud);
 
-    config = new Config(
-        getIntent().getStringExtra("host"),
-        getIntent().getIntExtra("port", 22),
-        getIntent().getStringExtra("user"),
-        getIntent().getStringExtra("pass"));
+    surfaceView.getHolder().addCallback(this);
 
     findViewById(R.id.btn_back).setOnClickListener(new View.OnClickListener() {
       @Override
@@ -52,33 +57,174 @@ public class PlayerActivity extends Activity {
         finish();
       }
     });
-
-    // 点屏幕唤出 HUD，3 秒后淡出
-    surface.setOnClickListener(new View.OnClickListener() {
+    findViewById(R.id.btn_retry).setOnClickListener(new View.OnClickListener() {
       @Override
       public void onClick(View v) {
-        showHud();
+        restart();
       }
     });
 
-    liveStatus.setText("通道就绪：" + config.host + "  ·  等待设备端推流");
+    surfaceView.setOnTouchListener(new View.OnTouchListener() {
+      @Override
+      public boolean onTouch(View v, MotionEvent e) {
+        showHud();
+        TouchClient t = touch;
+        if (t == null || !t.isReady()) {
+          return true;
+        }
+        int w = v.getWidth();
+        int h = v.getHeight();
+        int x = (int) e.getX();
+        int y = (int) e.getY();
+        switch (e.getActionMasked()) {
+          case MotionEvent.ACTION_DOWN:
+            t.touch(0, x, y, w, h);
+            break;
+          case MotionEvent.ACTION_MOVE:
+            t.touch(2, x, y, w, h);
+            break;
+          case MotionEvent.ACTION_UP:
+          case MotionEvent.ACTION_CANCEL:
+            t.touch(1, x, y, w, h);
+            break;
+          default:
+            break;
+        }
+        return true;   // 吃掉事件，才能持续收到 MOVE
+      }
+    });
+
     autoHideHud();
   }
 
+  // ------------------------------------------------------------- 生命周期
+
+  @Override
+  public void surfaceCreated(SurfaceHolder holder) {
+    surface = holder.getSurface();
+    startStream();
+  }
+
+  @Override
+  public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+    surface = holder.getSurface();
+  }
+
+  @Override
+  public void surfaceDestroyed(SurfaceHolder holder) {
+    stopStream();
+  }
+
+  @Override
+  protected void onPause() {
+    super.onPause();
+    stopStream();
+  }
+
+  @Override
+  protected void onDestroy() {
+    super.onDestroy();
+    stopStream();
+    ui.removeCallbacksAndMessages(null);
+  }
+
+  // ------------------------------------------------------------- 推流
+
+  private void startStream() {
+    if (surface == null || host == null) {
+      return;
+    }
+    stopStream();
+    setState("正在连接 " + host + " …");
+
+    player = new ScrcpyPlayer(surface, new ScrcpyPlayer.Listener() {
+      @Override
+      public void onState(String text) {
+        setState(text);
+      }
+
+      @Override
+      public void onStats(int fps, int kbps, int lagMs) {
+        lastFps = fps;
+        lastKbps = kbps;
+        lastLag = lagMs;
+        refreshHud();
+      }
+
+      @Override
+      public void onError(String message) {
+        setState(message);
+      }
+    });
+    player.start(host, ScrcpyPlayer.VIDEO_PORT);
+
+    touch = new TouchClient(host, TouchClient.TOUCH_PORT);
+    new Thread(new Runnable() {
+      @Override
+      public void run() {
+        touch.connect(new TouchClient.Callback() {
+          @Override
+          public void onReady(final boolean ok, final String message) {
+            if (!ok) {
+              setState(message + "（画面仍可看，但不能操作）");
+            }
+          }
+        });
+      }
+    }, "ep-touch").start();
+  }
+
+  private void stopStream() {
+    if (player != null) {
+      player.stop();
+      player = null;
+    }
+    if (touch != null) {
+      touch.close();
+      touch = null;
+    }
+  }
+
+  private void restart() {
+    startStream();
+  }
+
+  // ------------------------------------------------------------- HUD
+
+  private void setState(String text) {
+    stateText = text;
+    ui.post(new Runnable() {
+      @Override
+      public void run() {
+        refreshHud();
+      }
+    });
+  }
+
+  private void refreshHud() {
+    String stats = lastFps > 0
+        ? String.format(java.util.Locale.US, "  ·  %dfps  %dkbps  %dms", lastFps, lastKbps, lastLag)
+        : "";
+    String touchState = touch != null && touch.isReady() ? "  ·  触摸已连" : "";
+    liveStatus.setText(stateText + stats + touchState);
+  }
+
   private void showHud() {
-    hud.animate().alpha(1f).setDuration(160).start();
+    hud.animate().alpha(1f).setDuration(120).start();
     autoHideHud();
   }
 
   private void autoHideHud() {
-    ui.removeCallbacksAndMessages(null);
-    ui.postDelayed(new Runnable() {
-      @Override
-      public void run() {
-        hud.animate().alpha(0f).setDuration(400).start();
-      }
-    }, 3000);
+    ui.removeCallbacks(hideTask);
+    ui.postDelayed(hideTask, 3000);
   }
+
+  private final Runnable hideTask = new Runnable() {
+    @Override
+    public void run() {
+      hud.animate().alpha(0f).setDuration(400).start();
+    }
+  };
 
   private void hideSystemBars() {
     View d = getWindow().getDecorView();
