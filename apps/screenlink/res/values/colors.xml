@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  颜色全部来自 design/tokens/design_tokens.json（dark-glass）。
+  改色请改 token，然后同步这里，不要在这里发明新色值。
+-->
+<resources>
+    <color name="bg_base">#0B0D10</color>
+    <color name="glass_fill">#8C121418</color>          <!-- rgba(18,20,24,0.55) -->
+    <color name="glass_fill_strong">#B8121418</color>   <!-- 0.72 -->
+    <color name="glass_stroke">#1FFFFFFF</color>        <!-- rgba(255,255,255,0.12) -->
+    <color name="glass_highlight">#0FFFFFFF</color>     <!-- 0.06 -->
+
+    <color name="text_primary">#F2F4F7</color>
+    <color name="text_inverse">#0B0D10</color>
+    <color name="text_secondary">#B8F2F4F7</color>      <!-- 0.72 -->
+    <color name="text_tertiary">#7AF2F4F7</color>       <!-- 0.48 -->
+    <color name="text_disabled">#52F2F4F7</color>       <!-- 0.32 -->
+
+    <color name="accent_info">#4DA3FF</color>
+    <color name="accent_success">#3DDC97</color>
+    <color name="accent_warning">#FFB020</color>
+    <color name="accent_danger">#FF5A5F</color>
+    <color name="accent_nav">#8B7CFF</color>
+</resources>
