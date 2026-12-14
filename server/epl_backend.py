@@ -368,6 +368,17 @@ class Handler(BaseHTTPRequestHandler):
       return "token"
     return session_user(self._admin_cookie())
 
+  def _client_ip(self) -> str:
+    """nginx 反代时 socket 对端永远是 127.0.0.1，只能靠 X-Real-IP 区分来源。
+
+    nginx 那边是 `proxy_set_header X-Real-IP $remote_addr`（覆盖写），
+    客户端自带的同名头会被冲掉，可以信。后端只监听回环，伪造无从下手。
+    """
+    real = (self.headers.get("X-Real-IP") or "").strip()
+    if real:
+      return real[:64]
+    return self.client_address[0] if self.client_address else "?"
+
   def _device_of_token(self, token: str) -> str:
     """token -> dongle_id；找不到返回空串。常量时间比较，避免时序泄露。"""
     if not token:
@@ -614,7 +625,7 @@ class Handler(BaseHTTPRequestHandler):
     def field(key: str) -> str:
       return (form.get(key) or [""])[0].strip()
 
-    ip = self.client_address[0] if self.client_address else "?"
+    ip = self._client_ip()
 
     # ------------------------------------------------------------ 登录
     if field("username") or field("password") or field("token"):

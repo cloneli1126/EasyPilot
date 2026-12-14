@@ -447,6 +447,21 @@ class AdminTest(unittest.TestCase):
     self.assertEqual(code, 200, "锁定期内即使密码对也不该放进来")
     self.assertIn("失败次数太多", body)
 
+  def test_lockout_is_per_ip(self):
+    for _ in range(epl_backend.MAX_FAILS):
+      self.call("POST", "/_admin", {"username": "admin", "password": "nope"},
+                headers={"X-Real-IP": "1.2.3.4"})
+    code, _, body = self.call("POST", "/_admin",
+                              {"username": "admin", "password": "admin123"},
+                              headers={"X-Real-IP": "1.2.3.4"})
+    self.assertEqual(code, 200)
+    self.assertIn("失败次数太多", body)
+    # 另一个来源不受牵连 —— 反代后面所有请求都来自 127.0.0.1，不区分就没法用了
+    code, _, _ = self.call("POST", "/_admin",
+                           {"username": "admin", "password": "admin123"},
+                           headers={"X-Real-IP": "5.6.7.8"})
+    self.assertEqual(code, 303)
+
   def test_change_password_happy_path(self):
     h = self.login_pw()
     code, headers, _ = self.call("POST", "/_admin",
