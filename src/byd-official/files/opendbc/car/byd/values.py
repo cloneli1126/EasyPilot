@@ -53,6 +53,9 @@ class BydSafetyFlags(IntFlag):
   # 非平台位：MADS 允许横向脱离 AccState（对应 byd.h 的 BYD_PARAM_MADS_LAT_ONLY）。
   # 由 card 在启动时按 MadsLatOnly 参数叠加，属于能力开关而不是车型。
   MADS_LAT_ONLY = 0x20
+  # 非平台位：纵向校验放开（对应 byd.h 的 BYD_PARAM_LONGITUDINAL）。
+  # 只在 openpilotLongitudinalControl 为真时下发；关掉纵向后一行校验都不少。
+  LONGITUDINAL = 0x40
 
 
 @dataclass
@@ -162,7 +165,7 @@ OWN_CAR = {CAR.BYD_TANG_DMI_21}
 TORQUE_LAT_CAR = {CAR.BYD_HAN_DM_20, CAR.BYD_HAN_EV_20, CAR.BYD_TANG_DM, CAR.BYD_TANG_DMI_21}
 
 # use experimental long mode
-EXP_LONG_CAR = {CAR.BYD_HAN_DM_20, CAR.BYD_HAN_EV_20, CAR.BYD_TANG_DM}
+EXP_LONG_CAR = {CAR.BYD_HAN_DM_20, CAR.BYD_HAN_EV_20, CAR.BYD_TANG_DM, CAR.BYD_TANG_DMI_21}
 
 DBC = CAR.create_dbc_map()
 

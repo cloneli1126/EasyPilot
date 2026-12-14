@@ -29,6 +29,7 @@ import sys
 
 SAFETY_BYD = 35          # opendbc/safety/declarations.h
 MADS_BIT = 0x20          # BydSafetyFlags.MADS_LAT_ONLY
+LONG_BIT = 0x40          # BydSafetyFlags.LONGITUDINAL
 BUS_ESC, BUS_MRR, BUS_MPC = 0, 1, 2
 
 ADDR_CARSPEED = 0x121
@@ -154,6 +155,15 @@ def f_lkas(torque: int = 0, active: bool = False) -> list[int]:
     return d
 
 
+def f_acc_cmd(accel: float = 0.0, acc_active: bool = False) -> list[int]:
+    """ACC_CMD with AccelCmd encoded: phys = raw * 0.05 - 5."""
+    d = [0] * 8
+    d[0] = max(0, min(255, int(round((accel + 5.0) / 0.05))))
+    if acc_active:
+        d[5] |= 0x10                      # AccControlActive @ bit44 (byte5 bit4)
+    return d
+
+
 # ------------------------------------------------------------------- setup
 L: LibSafety
 
@@ -195,6 +205,15 @@ def fresh_mads(acc_state: int = 0) -> None:
 def acc_off() -> None:
     L.rx(ADDR_ACC_HUD_ADAS, BUS_MPC, f_hud_adas(0))
     assert L.lib.get_controls_allowed() is False
+
+
+def fresh_long(acc_state: int = 3) -> None:
+    """纵向校验放开（safety param bit），ACC 默认处于激活态。"""
+    assert L.init_byd(LONG_BIT) == 0
+    L.rx(ADDR_PEDAL, BUS_ESC, f_pedal())
+    L.rx(ADDR_CARSPEED, BUS_ESC, f_carspeed(True))
+    L.rx(ADDR_ACC_EPS_STATE, BUS_ESC, f_eps_state(False, 0))
+    L.rx(ADDR_ACC_HUD_ADAS, BUS_MPC, f_hud_adas(acc_state))
 
 
 # ------------------------------------------------------------------- tests
@@ -341,6 +360,85 @@ def test_fwd_blocks_stock_lkas_and_acc():
     # other ids keep flowing
     assert L.fwd_blocked(BUS_MPC, ADDR_IPB) is False
     assert L.fwd_blocked(BUS_ESC, ADDR_ACC_MPC_STATE) is False
+
+
+# ------------------------------------------------------- 纵向：ACC_CMD 校验
+def test_acc_cmd_nominal_allowed_in_stock_mode():
+    fresh()
+    assert L.tx_allowed(ADDR_ACC_CMD, BUS_ESC, f_acc_cmd(0.0)) is True
+    # 未开放纵向时，原车 ACC 的减速帧要能透传出去
+    assert L.tx_allowed(ADDR_ACC_CMD, BUS_ESC, f_acc_cmd(-2.0)) is True
+
+
+def test_acc_cmd_over_max_rejected_in_stock_mode():
+    fresh()
+    assert L.tx_allowed(ADDR_ACC_CMD, BUS_ESC, f_acc_cmd(2.5)) is False
+
+
+def test_acc_cmd_under_min_rejected_in_stock_mode():
+    fresh()
+    assert L.tx_allowed(ADDR_ACC_CMD, BUS_ESC, f_acc_cmd(-3.8)) is False
+
+
+def test_acc_cmd_bounds_are_inclusive():
+    fresh()
+    assert L.tx_allowed(ADDR_ACC_CMD, BUS_ESC, f_acc_cmd(2.0)) is True
+    assert L.tx_allowed(ADDR_ACC_CMD, BUS_ESC, f_acc_cmd(-3.5)) is True
+
+
+def test_long_param_allows_braking_with_acc_on():
+    fresh_long()
+    assert L.tx_allowed(ADDR_ACC_CMD, BUS_ESC, f_acc_cmd(-2.0, acc_active=True)) is True
+    assert L.tx_allowed(ADDR_ACC_CMD, BUS_ESC, f_acc_cmd(1.5, acc_active=True)) is True
+
+
+def test_long_rejects_positive_accel_on_gas():
+    fresh_long()
+    L.rx(ADDR_PEDAL, BUS_ESC, f_pedal(gas=True))
+    assert L.tx_allowed(ADDR_ACC_CMD, BUS_ESC, f_acc_cmd(1.0, acc_active=True)) is False
+
+
+def test_long_still_allows_braking_on_gas():
+    fresh_long()
+    L.rx(ADDR_PEDAL, BUS_ESC, f_pedal(gas=True))
+    assert L.tx_allowed(ADDR_ACC_CMD, BUS_ESC, f_acc_cmd(-1.0, acc_active=True)) is True
+
+
+def test_long_rejects_braking_without_acc():
+    fresh_long()
+    acc_off()
+    assert L.tx_allowed(ADDR_ACC_CMD, BUS_ESC, f_acc_cmd(-2.0)) is False
+
+
+def test_long_tolerates_small_negative_without_acc():
+    fresh_long()
+    acc_off()
+    # 阈值内的小负值放行：ACC 刚掉的瞬间会有抖动，不该整帧丢
+    assert L.tx_allowed(ADDR_ACC_CMD, BUS_ESC, f_acc_cmd(-0.4)) is True
+
+
+def test_mads_bit_keeps_stock_longitudinal_rules():
+    fresh_mads(acc_state=0)
+    # MADS 只管横向。纵向仍走"透传原车帧"的宽松语义：
+    # 范围内放行（原车可能正在刹车），物理范围之外一律拦。
+    # 对照组：test_long_rejects_braking_without_acc —— 同一场景开了纵向位就会被拒。
+    assert L.tx_allowed(ADDR_ACC_CMD, BUS_ESC, f_acc_cmd(-2.0)) is True
+    assert L.tx_allowed(ADDR_ACC_CMD, BUS_ESC, f_acc_cmd(2.5)) is False
+    assert L.tx_allowed(ADDR_ACC_CMD, BUS_ESC, f_acc_cmd(-3.8)) is False
+
+
+def test_long_and_mads_bits_combine():
+    assert L.init_byd(MADS_BIT | LONG_BIT) == 0
+    L.rx(ADDR_PEDAL, BUS_ESC, f_pedal())
+    L.rx(ADDR_CARSPEED, BUS_ESC, f_carspeed(True))
+    L.rx(ADDR_ACC_EPS_STATE, BUS_ESC, f_eps_state(False, 0))
+    L.rx(ADDR_ACC_HUD_ADAS, BUS_MPC, f_hud_adas(0))     # ACC 关
+    assert L.lib.get_controls_allowed() is False
+    # 横向：MADS 位仍能让 steer_req 通过
+    arm(50)
+    assert L.tx_allowed(ADDR_ACC_MPC_STATE, BUS_ESC, f_lkas(50, active=True)) is True
+    # 纵向：ACC 关着，减速帧仍被拦
+    assert L.tx_allowed(ADDR_ACC_CMD, BUS_ESC, f_acc_cmd(-2.0)) is False
 
 
 def main() -> int:

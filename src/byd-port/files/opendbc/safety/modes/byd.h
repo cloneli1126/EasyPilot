@@ -47,6 +47,48 @@ static bool byd_eps_cruiseactivated = false;
 #define BYD_PARAM_MADS_LAT_ONLY 0x20U   // 与 values.py 的 BydSafetyFlags.MADS_LAT_ONLY 对应
 static bool byd_mads_lat_only = false;
 
+// -----------------------------------------------------------------------------
+// 纵向（ACC_CMD）
+//
+// 唐 DM-i 的纵向形态是"在原车 ACC 激活期间接管加速度"：carcontroller 每 2 帧
+// 发一次 0x32E，longActive 时覆盖 AccelCmd，否则原样透传原车 MPC 的字段
+// （fwd_hook 已经把 MPC 自己那份挡掉了，所以 ESC 上只会有我们这一份）。
+//
+// 正因为同一帧既可能是"我们算的"也可能是"原车透传的"，安全层只看物理量：
+//   * 任何模式下 |accel| 越界 = 异常，整帧丢弃（carcontroller 已 clip 到
+//     [-3.5, 2.0]，这里留 0.1 余量吸收浮点→raw 的取整误差）
+//   * 开放纵向后（param bit 0x40）：踩油门时不许给正加速度；ACC 没激活时
+//     不许给明显的负加速度（那种情况下原车自己也不会减速，只能是我们在乱来）
+//   * MADS 只管横向，不因为 MADS 位就放开纵向
+// -----------------------------------------------------------------------------
+#define BYD_PARAM_LONGITUDINAL 0x40U    // 与 values.py 的 BydSafetyFlags.LONGITUDINAL 对应
+static bool byd_longitudinal = false;
+
+#define BYD_ACCEL_MAX 2.1f
+#define BYD_ACCEL_MIN (-3.6f)
+
+static bool byd_acc_cmd_checks(const CANPacket_t *to_send) {
+  // AccelCmd: 8bit @ byte0, phys = raw * 0.05 - 5  => [-5, 7.75]
+  const float accel = ((float)GET_BYTE(to_send, 0)) * 0.05f - 5.0f;
+
+  if ((accel > BYD_ACCEL_MAX) || (accel < BYD_ACCEL_MIN)) {
+    return false;
+  }
+
+  if (byd_longitudinal) {
+    // 驾驶员踩油门优先：不允许同时给正加速度（两股力打架，且违背驾驶意图）
+    if (gas_pressed && (accel > 0.0f)) {
+      return false;
+    }
+    // ACC 未激活（AccState 不是 3/5）时，明显减速一定是异常来源
+    if (!controls_allowed && (accel < -0.5f)) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
 static void byd_rx_hook(const CANPacket_t *to_push) {
   const int bus = GET_BUS(to_push);
   const int addr = GET_ADDR(to_push);
@@ -118,6 +160,8 @@ static bool byd_tx_hook(const CANPacket_t *to_send) {
       // 其余检查全部保留（见 byd_steer_checks 的说明）。
       const bool lat_allowed = controls_allowed || (byd_mads_lat_only && steer_req);
       tx = !byd_steer_checks(desired_torque, steer_req, lat_allowed);
+    } else if (GET_ADDR(to_send) == BYD_CANADDR_ACC_CMD) {
+      tx = byd_acc_cmd_checks(to_send);
     }
   }
 
@@ -140,6 +184,7 @@ static safety_config byd_init(uint16_t param) {
   // 平台选择位（与 opendbc/car/byd/values.py 的 BydSafetyFlags 一一对应）
   // 目前所有平台共用同一组报文，保留标志位是为了后续按平台收紧限幅。
   byd_mads_lat_only = (param & BYD_PARAM_MADS_LAT_ONLY) != 0U;
+  byd_longitudinal = (param & BYD_PARAM_LONGITUDINAL) != 0U;
   static const CanMsg BYD_TX_MSGS[] = {
     {BYD_CANADDR_ACC_CMD,       BYD_CANBUS_ESC, 8, .check_relay = false},
     {BYD_CANADDR_ACC_MPC_STATE, BYD_CANBUS_ESC, 8, .check_relay = true},

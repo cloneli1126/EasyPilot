@@ -103,12 +103,26 @@ class CarInterface(CarInterfaceBase):
     ret.alphaLongitudinalAvailable = use_experimental_long
     ret.openpilotLongitudinalControl = alpha_long and ret.alphaLongitudinalAvailable
 
+    # 纵向真正接管时，安全层要放开 ACC_CMD 的额外校验（油门冲突 / ACC 未激活时减速）。
+    # 必须在上面算完 openpilotLongitudinalControl 之后置位 —— 这个位只表示"允许 OP 控纵向"，
+    # 不等于"现在就在控"，实际接管仍然由 longActive 逐帧决定。
+    if ret.openpilotLongitudinalControl:
+      for cfg in ret.safetyConfigs:
+        cfg.safetyParam |= BydSafetyFlags.LONGITUDINAL.value
+
     ret.longitudinalTuning.kpBP, ret.longitudinalTuning.kiBP = [[0.], [0.]]
     ret.longitudinalTuning.kpV, ret.longitudinalTuning.kiV = [[1.5], [0.3]]
 
-    # 唐 DM-i 2021（车主车）：纵向暂不开放。
-    # carcontroller 已实现 ACC_CMD 注入，安全层也留了 byd_longitudinal 开关，
-    # 但纵向标定未验证，EXP_LONG_CAR 里刻意不含它。验证流程见 README。
+    # 唐 DM-i 2021（车主车）：纵向默认不开，但允许在「实验性纵向」里手动启用。
+    # 形态是"原车 ACC 激活期间接管加速度"，不是 OP 自己激活 ACC。
+    # 标定未验证：K 值、执行器延迟、起步/停车阈值都是汉的起点值，验证流程见 docs/21。
+    if candidate == CAR.BYD_TANG_DMI_21:
+      ret.longitudinalActuatorDelay = 0.5
+      ret.startingState = True
+      ret.startAccel = 0.8
+      ret.stopAccel = -0.5
+      ret.vEgoStarting = 0.2 * CV.KPH_TO_MS
+      ret.vEgoStopping = 0.1 * CV.KPH_TO_MS
 
     # model specific parameters
     # Todo: Developers please fill or add more models.
