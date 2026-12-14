@@ -47,6 +47,9 @@ else
 fi
 install -d -o eplog -g eplog -m 755 "$DEST" "$DEST/deploy"
 install -d -o eplog -g eplog -m 750 "$DATA"
+# 用 root 手工动过数据目录时（比如手动 curl 调试写过 tokens.json），属主会变 root，
+# eplog 就读不到了 —— 设备会全部 401。每次安装强制拉回来。
+chown -R eplog:eplog "$DATA"
 
 say "2/6 安装文件"
 install -o eplog -g eplog -m 644 "$SRC/epl_backend.py" "$DEST/epl_backend.py"

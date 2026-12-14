@@ -261,6 +261,7 @@ class AdminTest(unittest.TestCase):
     with open(cls.allow, "w", encoding="utf-8") as f:
       f.write("# 初始\nDEV_A   # 老爸的车\n")
     cls.port = free_port()
+    epl_backend.PBKDF2_ITER = 1000        # 测试里别真算 20 万轮
     epl_backend.CONFIG.update({
       "dir": os.path.join(cls.tmp, "data"),
       "prefix": "/epl",
@@ -274,6 +275,13 @@ class AdminTest(unittest.TestCase):
     cls.srv = epl_backend.ThreadingHTTPServer(("127.0.0.1", cls.port), epl_backend.Handler)
     threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
     time.sleep(0.2)
+
+  def setUp(self):
+    """每条用例都从干净的默认账号开始，避免改密码互相污染。"""
+    epl_backend.save_auth(epl_backend.DEFAULT_USER, epl_backend.DEFAULT_PASS)
+    with epl_backend.LOCK:
+      epl_backend.SESSIONS.clear()
+      epl_backend.LOGIN_FAILS.clear()
 
   @classmethod
   def tearDownClass(cls):
@@ -294,6 +302,13 @@ class AdminTest(unittest.TestCase):
   def login(self):
     code, headers, _ = self.call("POST", "/_admin", {"token": self.PW})
     self.assertEqual(code, 303)
+    cookie = headers.get("Set-Cookie", "").split(";")[0]
+    self.assertIn("epl_admin=", cookie)
+    return {"Cookie": cookie}
+
+  def login_pw(self, user="admin", pw="admin123"):
+    code, headers, body = self.call("POST", "/_admin", {"username": user, "password": pw})
+    self.assertEqual(code, 303, f"登录失败，返回页里说：{body[:200]}")
     cookie = headers.get("Set-Cookie", "").split(";")[0]
     self.assertIn("epl_admin=", cookie)
     return {"Cookie": cookie}
@@ -389,6 +404,113 @@ class AdminTest(unittest.TestCase):
     code, headers, _ = self.call("POST", "/_admin", {"action": "logout"}, headers=h)
     self.assertEqual(code, 303)
     self.assertIn("Max-Age=0", headers.get("Set-Cookie", ""))
+
+  # ---------------------------------------------------------------- 账号密码
+
+  def test_default_credentials_login(self):
+    code, headers, _ = self.call("POST", "/_admin",
+                                 {"username": "admin", "password": "admin123"})
+    self.assertEqual(code, 303)
+    cookie = headers.get("Set-Cookie", "")
+    self.assertIn("epl_admin=", cookie)
+    self.assertNotIn(self.PW, cookie, "cookie 里不该出现管理员 token")
+
+  def test_cookie_is_opaque_session_not_password(self):
+    h = self.login_pw()
+    self.assertNotIn("admin123", h["Cookie"])
+    self.assertNotIn(self.PW, h["Cookie"])
+
+  def test_panel_warns_about_default_password(self):
+    h = self.login_pw()
+    code, _, body = self.call("GET", "/_admin", headers=h)
+    self.assertEqual(code, 200)
+    self.assertIn("还在用默认密码", body)
+    self.assertIn("已登录", body)
+
+  def test_wrong_password_rejected(self):
+    code, _, body = self.call("POST", "/_admin",
+                              {"username": "admin", "password": "wrong-pass"})
+    self.assertEqual(code, 200)
+    self.assertIn("用户名或密码不对", body)
+
+  def test_wrong_username_rejected(self):
+    code, _, body = self.call("POST", "/_admin",
+                              {"username": "root", "password": "admin123"})
+    self.assertEqual(code, 200)
+    self.assertIn("用户名或密码不对", body)
+
+  def test_lockout_after_five_failures(self):
+    for _ in range(epl_backend.MAX_FAILS):
+      self.call("POST", "/_admin", {"username": "admin", "password": "nope"})
+    code, _, body = self.call("POST", "/_admin",
+                              {"username": "admin", "password": "admin123"})
+    self.assertEqual(code, 200, "锁定期内即使密码对也不该放进来")
+    self.assertIn("失败次数太多", body)
+
+  def test_change_password_happy_path(self):
+    h = self.login_pw()
+    code, headers, _ = self.call("POST", "/_admin",
+                                 {"action": "passwd", "old": "admin123",
+                                  "new1": "tang-dmi-2021", "new2": "tang-dmi-2021"}, headers=h)
+    self.assertEqual(code, 303)
+    self.assertIn("msg=", headers.get("Location", ""))
+    # 旧密码进不去了
+    code, _, body = self.call("POST", "/_admin",
+                              {"username": "admin", "password": "admin123"})
+    self.assertEqual(code, 200)
+    self.assertIn("用户名或密码不对", body)
+    # 新密码可以
+    self.login_pw(pw="tang-dmi-2021")
+
+  def test_change_password_keeps_current_session(self):
+    h = self.login_pw()
+    self.call("POST", "/_admin",
+              {"action": "passwd", "old": "admin123",
+               "new1": "tang-dmi-2021", "new2": "tang-dmi-2021"}, headers=h)
+    code, _, _ = self.call("GET", "/_admin", headers=h)
+    self.assertEqual(code, 200, "改完密码当前浏览器不该被踢出去")
+
+  def test_change_password_rejects_short(self):
+    h = self.login_pw()
+    code, headers, _ = self.call("POST", "/_admin",
+                                 {"action": "passwd", "old": "admin123",
+                                  "new1": "short", "new2": "short"}, headers=h)
+    self.assertIn("err=", headers.get("Location", ""))
+    self.login_pw(pw="admin123")      # 没被改掉
+
+  def test_change_password_rejects_mismatch(self):
+    h = self.login_pw()
+    code, headers, _ = self.call("POST", "/_admin",
+                                 {"action": "passwd", "old": "admin123",
+                                  "new1": "tang-dmi-2021", "new2": "tang-dmi-2022"}, headers=h)
+    self.assertIn("err=", headers.get("Location", ""))
+
+  def test_change_password_rejects_wrong_old(self):
+    h = self.login_pw()
+    code, headers, _ = self.call("POST", "/_admin",
+                                 {"action": "passwd", "old": "not-my-pass",
+                                  "new1": "tang-dmi-2021", "new2": "tang-dmi-2021"}, headers=h)
+    self.assertIn("err=", headers.get("Location", ""))
+
+  def test_change_password_rejects_default(self):
+    h = self.login_pw()
+    code, headers, _ = self.call("POST", "/_admin",
+                                 {"action": "passwd", "old": "admin123",
+                                  "new1": "admin123", "new2": "admin123"}, headers=h)
+    self.assertIn("err=", headers.get("Location", ""))
+
+  def test_change_password_requires_login(self):
+    code, _, body = self.call("POST", "/_admin",
+                              {"action": "passwd", "old": "admin123",
+                               "new1": "tang-dmi-2021", "new2": "tang-dmi-2021"})
+    self.assertEqual(code, 200)
+    self.assertIn("请先登录", body)
+
+  def test_token_still_works_for_scripts(self):
+    h = self.login()                   # Bearer/表单 token 通道保留
+    code, _, body = self.call("GET", "/_admin", headers=h)
+    self.assertEqual(code, 200)
+    self.assertIn("加入白名单", body)
 
 
 class PruneTest(unittest.TestCase):
