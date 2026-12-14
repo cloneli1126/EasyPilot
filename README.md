@@ -53,6 +53,13 @@ python tools/build_swap.py
 接线的 7 处位置、0.10 与 0.11 的 API 差异、每个功能的代价排序，见
 [`docs/10-官方基线重构.md`](docs/10-官方基线重构.md)。
 
+## 日志服务
+
+车端上传 + 服务端接收的部署见 [`docs/19-日志上传部署.md`](docs/19-日志上传部署.md)。
+服务端自带浏览器管理后台（加/移白名单、吊销 token、清理配额）：
+`https://<主机>:8787/epl/_admin`，用法与安全模型见
+[`docs/20-管理后台.md`](docs/20-管理后台.md)。
+
 ## 硬约束
 
 - 车机 UI 栈是 **Qt5 Widgets**，没有 QtQuick / Qt3D / QtWebEngine

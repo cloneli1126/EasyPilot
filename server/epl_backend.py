@@ -599,14 +599,14 @@ class Handler(BaseHTTPRequestHandler):
 <title>{html.escape(title)}</title>
 <style>
 :root{{color-scheme:light dark}}
-body{{font:14px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif;margin:0;padding:2rem;max-width:1080px}}
-h1{{font-size:1.25rem;margin:0}}
+body{{font:14px/1.6 system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;margin:0;padding:2rem;max-width:1080px}}
+h1{{font-size:1.25rem;font-weight:600;font-style:normal;letter-spacing:0;margin:0}}
 .sub{{opacity:.6;margin:.3rem 0 1.2rem}}
 table{{width:100%;border-collapse:collapse;margin:.8rem 0 1.5rem}}
 th,td{{text-align:left;padding:.5rem .6rem;border-bottom:1px solid #8884;vertical-align:middle}}
 th{{font-weight:600;opacity:.7;font-size:.82rem;text-transform:uppercase;letter-spacing:.03em}}
 tr:hover td{{background:#8881}}
-input,button{{font:inherit;padding:.42rem .6rem;border-radius:7px;border:1px solid #8886;background:transparent;color:inherit}}
+input,button{{font:inherit;font-family:system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;padding:.42rem .6rem;border-radius:7px;border:1px solid #8886;background:transparent;color:inherit}}
 input{{min-width:12rem}}
 button{{cursor:pointer}}
 button:hover{{border-color:#888c}}
@@ -715,11 +715,12 @@ code{{background:#8882;padding:.1rem .35rem;border-radius:5px}}
 
 <form method="post" action="_admin" class="row">
   <input type="hidden" name="action" value="add">
-  <input name="dongle_id" placeholder="DongleId（车上 param get DongleId）" required>
+  <input name="dongle_id" placeholder="DongleId" required autocomplete="off">
   <input name="note" placeholder="备注，例如 虫师的唐（可空）">
   <button class="primary" type="submit">加入白名单</button>
 </form>
-<div class="muted">加完不用碰车：设备下次上传会自动 <code>POST /_register</code> 换 token。</div>
+<div class="muted">DongleId 在车上查：<code>param get DongleId</code> 或看设备「设置 → 软件」。
+加完不用碰车：设备下次上传会自动 <code>POST /_register</code> 换 token。</div>
 
 {table}
 
