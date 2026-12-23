@@ -98,6 +98,7 @@ def main() -> int:
                 checks.append(([py, os.path.join("tools", "ui_smoke.py"), "--tree", args.tree], "UI 桩渲染"))
             elif kind == "1.0":
                 checks.append(([py, os.path.join("tools", "hud_smoke.py"), "--tree", args.tree], "HUD 冒烟"))
+                checks.append(([py, os.path.join("tools", "scroller_group_test.py"), "--tree", args.tree], "分组布局"))
 
     failed = []
     for cmd, label in checks:

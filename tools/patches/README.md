@@ -7,6 +7,7 @@
 |---|---|
 | `0001-hud-speed-ring.patch` | `hud_renderer` 速度表换成右下角环形表；新增 `speed_ring.py` / `glass_panel.py` |
 | `0002-list-view-segmented.patch` | `list_view.MultipleButtonAction` 渲染改成胶囊分段；新增 `segmented.py` |
+| `0003-scroller-groups.patch` | `Scroller` 分组玻璃卡片（`group_breaks` / `group_gap`，布局抽成 `layout_rows`）；toggles 面板分三组 |
 
 两份补丁都包含新增文件，所以 `git am` 之后组件源码就位。
 
