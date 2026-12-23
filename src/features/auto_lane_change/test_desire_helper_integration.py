@@ -97,13 +97,11 @@ def load_desire_helper(tree: str):
     return mod
 
 
-import pytest
-
-
-@pytest.fixture(scope="module", autouse=True)
-def _install_stubs():
-    """pytest 下没人调用 main()，stub 必须自己装，否则 desire_helper 的 import 全挂。"""
-    install_stubs(TREE)
+# 不管是被 pytest 收集还是按脚本直接运行，加载 desire_helper 之前都得先装 stub。
+# 早先写成 pytest fixture，本地没装 pytest 时整项直接跑不起来；install_stubs 幂等。
+# 默认路径在 WSL 下不存在（H:\ 是 Windows 盘符），这时交给 main() 用显式参数重装。
+if os.path.isdir(TREE):
+  install_stubs(TREE)
 
 
 class FakeCS:
