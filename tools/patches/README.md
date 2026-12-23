@@ -1,0 +1,35 @@
+# openpilot 1.0 补丁
+
+这些补丁针对 `official/openpilot-1.0` 树里的**官方文件**。EasyPilot 不整文件替换，
+只做最小改动，这样上游更新时冲突面最小。
+
+| 补丁 | 内容 |
+|---|---|
+| `0001-hud-speed-ring.patch` | `hud_renderer` 速度表换成右下角环形表；新增 `speed_ring.py` / `glass_panel.py` |
+| `0002-list-view-segmented.patch` | `list_view.MultipleButtonAction` 渲染改成胶囊分段；新增 `segmented.py` |
+
+两份补丁都包含新增文件，所以 `git am` 之后组件源码就位。
+
+## 重放
+
+树被重置或重建时，按顺序应用：
+
+```bash
+cd <1.0 树>
+git am < EasyPilot/tools/patches/0001-hud-speed-ring.patch
+git am < EasyPilot/tools/patches/0002-list-view-segmented.patch
+```
+
+补丁基线是 v1.0（`8773a6b`）之后、EasyPilot 自己的本地提交序列。
+如果上游已合入我们的改动，`git am` 会报冲突——这时以树里的实际代码为准，别再硬应用。
+
+## 验证
+
+```bash
+cd EasyPilot
+python tools/check_all.py --tree <1.0 树>    # 期望 10/10
+python tools/hud_smoke.py --tree <1.0 树>    # 期望 PASS
+```
+
+`hud_smoke` 会真实加载 `hud_renderer.py` 与 `segmented.py` 跑一帧渲染（桩替换 raylib），
+所以补丁应用不全时它会直接失败，不用等上车。

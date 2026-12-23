@@ -125,11 +125,20 @@ def _install_openpilot_stubs():
 
     class Widget:
         def __init__(self):
-            pass
+            self._rect = Rect(0, 0, 0, 0)
+
+        def set_rect(self, rect):
+            self._rect = rect
 
         def render(self, rect=None):
             self._update_state()
-            return self._render(rect)
+            return self._render(rect if rect is not None else self._rect)
+
+        def _update_state(self):
+            pass
+
+        def _handle_mouse_event(self, event):
+            pass
 
     widgets.Widget = Widget
     sys.modules["openpilot.system.ui.widgets"] = widgets
@@ -185,6 +194,7 @@ def run(tree: str) -> int:
     _load("openpilot.selfdrive.ui.epl_theme", os.path.join(root, "epl_theme.py"))
     speed_ring = _load("openpilot.selfdrive.ui.speed_ring", os.path.join(root, "speed_ring.py"))
     _load("openpilot.selfdrive.ui.glass_panel", os.path.join(root, "glass_panel.py"))
+    segmented = _load("openpilot.selfdrive.ui.segmented", os.path.join(root, "segmented.py"))
     hud_mod = _load("openpilot.selfdrive.ui.onroad.hud_renderer",
                     os.path.join(root, "onroad", "hud_renderer.py"))
 
@@ -194,6 +204,19 @@ def run(tree: str) -> int:
 
     names = rec.names()
     failures = []
+
+    # 分段控件：构造 + 渲染 + 点击命中
+    before = len(rec.calls)
+    seg = segmented.SegmentedControl(["舒适", "标准", "运动"])
+    seg.set_rect(Rect(100, 100, 520, 96))
+    seg.render()
+    drawn = len(rec.calls) - before
+    if drawn < 3:
+        failures.append(f"分段控件几乎没画东西（{drawn} 次绘制调用）")
+    seg._handle_mouse_event(types.SimpleNamespace(
+        pos=Vec2(100 + 400, 148), left_released=True))
+    if seg.selected != 2:
+        failures.append(f"点击第 3 段后选中为 {seg.selected}，期望 2")
 
     if names.count("draw_ring") < 2:
         failures.append(f"速度环没画出来（draw_ring 调用 {names.count('draw_ring')} 次）")

@@ -1,0 +1,266 @@
+From 3f9996c762dd8dad2aebcc79d005be1401a1f7f3 Mon Sep 17 00:00:00 2001
+From: chancy <chancy@local>
+Date: Wed, 23 Dec 2026 23:54:27 +0800
+Subject: [PATCH] =?UTF-8?q?settings:=20=E5=A4=9A=E6=8C=89=E9=92=AE?=
+ =?UTF-8?q?=E8=A1=8C=E6=94=B9=E6=88=90=E8=83=B6=E5=9B=8A=E5=88=86=E6=AE=B5?=
+ =?UTF-8?q?=E6=8E=A7=E4=BB=B6?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- 新增 segmented.py：纯绘制分段控件（胶囊底 + 滑动选中块），不依赖 icons_mici 贴图
+
+- list_view.MultipleButtonAction 的 _render 改用 draw_segmented；命中判断同步改为均分 hit_index
+
+- 全设置页的多选行（ALC 延迟、刹车模式等）统一升级，不再是一排独立绿按钮
+---
+ openpilot/selfdrive/ui/segmented.py      | 144 +++++++++++++++++++++++
+ openpilot/system/ui/widgets/list_view.py |  66 ++++-------
+ 2 files changed, 168 insertions(+), 42 deletions(-)
+ create mode 100644 openpilot/selfdrive/ui/segmented.py
+
+diff --git a/openpilot/selfdrive/ui/segmented.py b/openpilot/selfdrive/ui/segmented.py
+new file mode 100644
+index 0000000..c86604f
+--- /dev/null
++++ b/openpilot/selfdrive/ui/segmented.py
+@@ -0,0 +1,144 @@
++"""SegmentedControl —— 分段选择器（胶囊底 + 滑动选中块）。
++
++设计稿用途（docs/02 + design/preview/shots/settings.png）：
++  「横向控制手感：舒适 / 标准 / 运动」
++  「接管灵敏度：低 / 中 / 高」
++
++1.0 的 slider/toggle 都是贴图控件（icons_mici），这个控件用纯绘制，
++不新增资源、也不依赖 gui_app.texture()。字体沿用 gui_app.font() 的全局字体，
++与 hud_renderer / epl_chip 一致。
++
++交互约定与官方控件相同：父容器 set_rect() 定位，_handle_mouse_event 收点击。
++"""
++
++from __future__ import annotations
++
++import math
++from collections.abc import Callable
++
++import raylib_nb as rl
++
++from openpilot.system.ui.lib.application import gui_app, FontWeight
++from openpilot.system.ui.lib.text_measure import measure_text_cached
++from openpilot.system.ui.widgets import Widget
++from openpilot.selfdrive.ui.epl_theme import (
++  FONT_BODY,
++  GLASS_FILL,
++  GLASS_STROKE,
++  TEXT_PRIMARY,
++  TEXT_SECONDARY,
++)
++
++DEFAULT_HEIGHT = 96
++DEFAULT_WIDTH = 520
++PADDING = 6
++HIGHLIGHT_COLOR = rl.Color(255, 255, 255, 26)
++HIGHLIGHT_STROKE = rl.Color(255, 255, 255, 20)
++# 选中块滑动的指数收敛时间常数（秒），接近设计 token 的 motion.standard
++ANIM_TAU = 0.06
++
++
++def segment_width(width: float, count: int, padding: float = PADDING) -> float:
++  """单段宽度。段数非法或宽度不足时返回 0。"""
++  if count <= 0:
++    return 0.0
++  return max(0.0, (width - 2.0 * padding) / count)
++
++
++def hit_index(x: float, width: float, count: int, padding: float = PADDING) -> int:
++  """把相对控件左边缘的 x 映射到段索引；超出范围钳到首尾段。"""
++  w = segment_width(width, count, padding)
++  if w <= 0:
++    return 0
++  return max(0, min(count - 1, int((x - padding) // w)))
++
++
++def highlight_x(rect: rl.Rectangle, index: float, count: int) -> float:
++  """选中块的左边缘 x 坐标（index 可以是浮点，用于滑动动画）。"""
++  segw = segment_width(rect.width, count)
++  return rect.x + PADDING + index * segw
++
++
++def draw_segmented(rect: rl.Rectangle, labels: list[str], selected: int,
++                   font: rl.Font, highlight: float | None = None) -> None:
++  """无状态绘制：胶囊底 + 选中块 + 均分文字。
++
++  list_view 的多按钮行等已有自己的状态管理，直接复用这个函数即可；
++  highlight 传浮点段索引就能做滑动动画，省略则直接对齐 selected。
++  """
++  count = len(labels)
++  segw = segment_width(rect.width, count)
++  if count == 0 or segw <= 0:
++    return
++  pos = float(selected if highlight is None else highlight)
++
++  rl.draw_rectangle_rounded(rect, 1.0, 24, GLASS_FILL)
++  rl.draw_rectangle_rounded_lines_ex(rect, 1.0, 24, 1.0, GLASS_STROKE)
++
++  hl = rl.Rectangle(highlight_x(rect, pos, count), rect.y + PADDING, segw, rect.height - 2 * PADDING)
++  rl.draw_rectangle_rounded(hl, 1.0, 24, HIGHLIGHT_COLOR)
++  rl.draw_rectangle_rounded_lines_ex(hl, 1.0, 24, 1.0, HIGHLIGHT_STROKE)
++
++  cy = rect.y + rect.height / 2.0
++  for i, label in enumerate(labels):
++    color = TEXT_PRIMARY if i == selected else TEXT_SECONDARY
++    w = measure_text_cached(font, label, FONT_BODY).x
++    cx = highlight_x(rect, i + 0.5, count)
++    rl.draw_text_ex(font, label, rl.Vector2(cx - w / 2.0, cy - FONT_BODY * 0.62), FONT_BODY, 0, color)
++
++
++class SegmentedControl(Widget):
++  def __init__(self, options: list[str], selected: int = 0,
++               on_change: Callable[[int], None] | None = None,
++               height: int = DEFAULT_HEIGHT, width: int = DEFAULT_WIDTH):
++    super().__init__()
++    if not options:
++      raise ValueError("SegmentedControl 至少需要一个选项")
++    self._options = list(options)
++    self._selected = max(0, min(len(self._options) - 1, selected))
++    self._on_change = on_change
++    # 动画位置以"段"为单位，可以是小数
++    self._highlight = float(self._selected)
++    self._font: rl.Font = gui_app.font(FontWeight.MEDIUM)
++    self.set_rect(rl.Rectangle(0, 0, width, height))
++
++  # ---------------------------------------------------------------- 状态
++  @property
++  def selected(self) -> int:
++    return self._selected
++
++  @property
++  def value(self) -> str:
++    return self._options[self._selected]
++
++  def set_selected(self, index: int, notify: bool = True) -> None:
++    index = max(0, min(len(self._options) - 1, index))
++    if index == self._selected:
++      return
++    self._selected = index
++    if notify and self._on_change is not None:
++      self._on_change(index)
++
++  def _update_state(self) -> None:
++    super()._update_state()
++    dt = rl.get_frame_time()
++    if dt <= 0:
++      self._highlight = float(self._selected)
++      return
++    alpha = 1.0 - math.exp(-dt / ANIM_TAU)
++    self._highlight += (self._selected - self._highlight) * alpha
++
++  # ---------------------------------------------------------------- 交互
++  def _handle_mouse_event(self, mouse_event) -> None:
++    super()._handle_mouse_event(mouse_event)
++    if not getattr(mouse_event, "left_released", False):
++      return
++    pos = mouse_event.pos
++    rect = self._rect
++    if not (rect.x <= pos.x <= rect.x + rect.width and rect.y <= pos.y <= rect.y + rect.height):
++      return
++    self.set_selected(hit_index(pos.x - rect.x, rect.width, len(self._options)))
++
++  # ---------------------------------------------------------------- 绘制
++  def _render(self, rect: rl.Rectangle) -> None:
++    draw_segmented(rect, self._options, self._selected, self._font, highlight=self._highlight)
+diff --git a/openpilot/system/ui/widgets/list_view.py b/openpilot/system/ui/widgets/list_view.py
+index c593fd2..1305977 100644
+--- a/openpilot/system/ui/widgets/list_view.py
++++ b/openpilot/system/ui/widgets/list_view.py
+@@ -12,6 +12,7 @@ from openpilot.system.ui.widgets.button import (Button, ButtonStyle, BUTTON_TEXT
+ from openpilot.system.ui.widgets.toggle import Toggle, WIDTH as TOGGLE_WIDTH, HEIGHT as TOGGLE_HEIGHT
+ from openpilot.system.ui.widgets.label import gui_label
+ from openpilot.system.ui.widgets.html_render import HtmlRenderer, ElementType
++from openpilot.selfdrive.ui.segmented import draw_segmented, hit_index
+ 
+ ITEM_BASE_WIDTH = 600
+ ITEM_BASE_HEIGHT = 170
+@@ -218,56 +219,37 @@ class MultipleButtonAction(ItemAction):
+     self.selected_button = selected_index
+     self.callback = callback
+     self._font = gui_app.font(FontWeight.MEDIUM)
++    self._highlight = float(selected_index)
+ 
+   def set_selected_button(self, index: int):
+     if 0 <= index < len(self.buttons):
+       self.selected_button = index
+ 
+   def _render(self, rect: rl.Rectangle):
+-    spacing = RIGHT_ITEM_PADDING
+-    button_y = rect.y + (rect.height - BUTTON_HEIGHT) / 2
+-
+-    for i, _text in enumerate(self.buttons):
+-      button_x = rect.x + i * (self.button_width + spacing)
+-      button_rect = rl.Rectangle(button_x, button_y, self.button_width, BUTTON_HEIGHT)
+-
+-      # Check button state
+-      mouse_pos = rl.get_mouse_position()
+-      is_pressed = rl.check_collision_point_rec(rl.Vector2(mouse_pos.x, mouse_pos.y), button_rect) and self.enabled and self.is_pressed
+-      is_selected = i == self.selected_button
+-
+-      # Button colors
+-      if is_selected:
+-        bg_color = rl.Color(51, 171, 76, 255)  # Green
+-      elif is_pressed:
+-        bg_color = BUTTON_PRESSED_BACKGROUND_COLORS[ButtonStyle.PILL]
+-      else:
+-        bg_color = BUTTON_BACKGROUND_COLORS[ButtonStyle.PILL]
+-
+-      if not self.enabled:
+-        bg_color = rl.Color(bg_color.r, bg_color.g, bg_color.b, BUTTON_DISABLED_BACKGROUND_COLORS[ButtonStyle.PILL].a)
+-
+-      # Draw button
+-      rl.draw_rectangle_rounded(button_rect, 1.0, 20, bg_color)
+-
+-      # Draw text
+-      text = _resolve_value(_text, "")
+-      text_size = measure_text_cached(self._font, text, 40)
+-      text_x = button_x + (self.button_width - text_size.x) / 2
+-      text_y = button_y + (BUTTON_HEIGHT - text_size.y) / 2
+-      text_color = BUTTON_TEXT_COLOR[ButtonStyle.PILL] if self.enabled else BUTTON_DISABLED_TEXT_COLORS[ButtonStyle.PILL]
+-      rl.draw_text_ex(self._font, text, rl.Vector2(text_x, text_y), 40, 0, text_color)
++    # EPL: 原来是一排独立绿按钮，改成统一的胶囊分段控件（见 openpilot/selfdrive/ui/segmented.py）
++    dt = rl.get_frame_time()
++    if dt > 0:
++      self._highlight += (self.selected_button - self._highlight) * (1.0 - math.exp(-dt / 0.06))
++    else:
++      self._highlight = float(self.selected_button)
++
++    seg_rect = rl.Rectangle(rect.x, rect.y + (rect.height - BUTTON_HEIGHT) / 2, rect.width, BUTTON_HEIGHT)
++    labels = [_resolve_value(text, "") for text in self.buttons]
++    draw_segmented(seg_rect, labels, self.selected_button, self._font, highlight=self._highlight)
++
++    if not self.enabled:
++      rl.draw_rectangle_rounded(seg_rect, 1.0, 24, rl.Color(0, 0, 0, 140))
+ 
+   def _handle_mouse_release(self, mouse_pos: MousePos):
+-    spacing = RIGHT_ITEM_PADDING
+-    button_y = self._rect.y + (self._rect.height - BUTTON_HEIGHT) / 2
+-    for i, _ in enumerate(self.buttons):
+-      button_x = self._rect.x + i * (self.button_width + spacing)
+-      button_rect = rl.Rectangle(button_x, button_y, self.button_width, BUTTON_HEIGHT)
+-      if rl.check_collision_point_rec(rl.Vector2(mouse_pos.x, mouse_pos.y), button_rect):
+-        self.selected_button = i
+-        if self.callback:
+-          self.callback(i)
++    # EPL: 命中区域必须与绘制一致 —— 现在是均分的胶囊分段，不是独立的定宽按钮
++    seg_rect = rl.Rectangle(self._rect.x, self._rect.y + (self._rect.height - BUTTON_HEIGHT) / 2,
++                            self._rect.width, BUTTON_HEIGHT)
++    if not rl.check_collision_point_rec(rl.Vector2(mouse_pos.x, mouse_pos.y), seg_rect):
++      return
++    index = hit_index(mouse_pos.x - seg_rect.x, seg_rect.width, len(self.buttons))
++    self.selected_button = index
++    if self.callback:
++      self.callback(index)
+ 
+ 
+ class ListItem[A: ItemAction | None](Widget):
+-- 
+2.34.1
+

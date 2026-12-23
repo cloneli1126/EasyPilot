@@ -42,6 +42,7 @@ def _install_stubs():
              "draw_circle_v", "draw_text_ex", "draw_rectangle"):
     setattr(rl, fn, lambda *a, **k: None)
   rl.measure_text_ex = lambda font, text, size, spacing: types.SimpleNamespace(x=len(text) * size * 0.5, y=size)
+  rl.get_frame_time = lambda: 1.0 / 60.0
   sys.modules["raylib_nb"] = rl
 
   for pkg in ("openpilot", "openpilot.selfdrive", "openpilot.selfdrive.ui",
@@ -53,10 +54,35 @@ def _install_stubs():
     x=len(text) * size * 0.5, y=size)
   sys.modules["openpilot.system.ui.lib.text_measure"] = text_measure
 
+  application = types.ModuleType("openpilot.system.ui.lib.application")
+  application.FontWeight = type("FontWeight", (), {"MEDIUM": "medium", "SEMI_BOLD": "semi-bold", "BOLD": "bold"})
+  application.gui_app = types.SimpleNamespace(
+    font=lambda weight: types.SimpleNamespace(texture=types.SimpleNamespace(id=1)))
+  sys.modules["openpilot.system.ui.lib.application"] = application
+
+  widgets = types.ModuleType("openpilot.system.ui.widgets")
+
+  class _Widget:
+    def __init__(self):
+      self._rect = _Rect(0, 0, 0, 0)
+
+    def set_rect(self, rect):
+      self._rect = rect
+
+    def _update_state(self):
+      pass
+
+    def _handle_mouse_event(self, event):
+      pass
+
+  widgets.Widget = _Widget
+  sys.modules["openpilot.system.ui.widgets"] = widgets
+
   theme = types.ModuleType("openpilot.selfdrive.ui.epl_theme")
   theme.ACCENT_INFO = _Color(77, 163, 255, 255)
   theme.ACCENT_SUCCESS = _Color(61, 220, 151, 255)
   theme.TEXT_PRIMARY = _Color(242, 244, 247, 255)
+  theme.TEXT_SECONDARY = _Color(242, 244, 247, 184)
   theme.TEXT_TERTIARY = _Color(242, 244, 247, 122)
   theme.GLASS_FILL = _Color(18, 20, 24, 140)
   theme.GLASS_FILL_STRONG = _Color(18, 20, 24, 184)
@@ -66,6 +92,7 @@ def _install_stubs():
   theme.RADIUS_LG = 24
   theme.SPACING_LG = 16
   theme.FONT_DISPLAY = 88
+  theme.FONT_BODY = 32
   theme.FONT_MICRO = 22
   sys.modules["openpilot.selfdrive.ui.epl_theme"] = theme
 
@@ -82,6 +109,7 @@ def load(name):
 
 SR = load("speed_ring")
 GP = load("glass_panel")
+SG = load("segmented")
 
 
 # ------------------------------------------------------------------ 速度 -> 弧占比
@@ -244,6 +272,94 @@ def test_hud_ring_scales_with_height():
   _, r540 = SR.hud_ring_geometry(_Rect(0, 0, 1080, 540))
   _, r1080 = SR.hud_ring_geometry(_Rect(0, 0, 2160, 1080))
   assert abs(r1080 - 2 * r540) < 1e-6
+
+
+# ------------------------------------------------------------------ 分段控件
+
+def test_segment_width_even_split():
+  assert abs(SG.segment_width(520, 3) - (520 - 12) / 3) < 1e-9
+
+
+def test_segment_width_zero_count():
+  assert SG.segment_width(520, 0) == 0.0
+
+
+def test_hit_index_maps_each_segment():
+  assert SG.hit_index(10, 520, 3) == 0
+  assert SG.hit_index(200, 520, 3) == 1
+  assert SG.hit_index(400, 520, 3) == 2
+
+
+def test_hit_index_clamps_outside():
+  assert SG.hit_index(-50, 520, 3) == 0
+  assert SG.hit_index(9999, 520, 3) == 2
+
+
+def test_highlight_x_follows_segments():
+  rect = _Rect(100, 0, 520, 96)
+  segw = (520 - 12) / 3
+  assert abs(SG.highlight_x(rect, 0, 3) - 106) < 1e-9
+  assert abs(SG.highlight_x(rect, 2, 3) - (106 + 2 * segw)) < 1e-9
+
+
+def test_segmented_defaults_to_first():
+  c = SG.SegmentedControl(["舒适", "标准", "运动"])
+  assert c.selected == 0
+  assert c.value == "舒适"
+
+
+def test_segmented_set_selected_notifies():
+  seen = []
+  c = SG.SegmentedControl(["a", "b", "c"], on_change=seen.append)
+  c.set_selected(2)
+  assert c.selected == 2
+  assert seen == [2]
+
+
+def test_segmented_same_value_does_not_notify():
+  seen = []
+  c = SG.SegmentedControl(["a", "b"], selected=1, on_change=seen.append)
+  c.set_selected(1)
+  assert seen == []
+
+
+def test_segmented_clamps_selection():
+  c = SG.SegmentedControl(["a", "b"], selected=5)
+  assert c.selected == 1
+
+
+def test_segmented_requires_options():
+  try:
+    SG.SegmentedControl([])
+  except ValueError:
+    return
+  raise AssertionError("空选项应当抛 ValueError")
+
+
+def test_segmented_click_selects_segment():
+  c = SG.SegmentedControl(["a", "b", "c"])
+  c.set_rect(_Rect(0, 0, 520, 96))
+  ev = types.SimpleNamespace(pos=types.SimpleNamespace(x=400, y=48), left_released=True)
+  c._handle_mouse_event(ev)
+  assert c.selected == 2
+
+
+def test_segmented_click_outside_ignored():
+  c = SG.SegmentedControl(["a", "b", "c"])
+  c.set_rect(_Rect(0, 0, 520, 96))
+  ev = types.SimpleNamespace(pos=types.SimpleNamespace(x=400, y=500), left_released=True)
+  c._handle_mouse_event(ev)
+  assert c.selected == 0
+
+
+def test_segmented_highlight_animates_toward_selection():
+  c = SG.SegmentedControl(["a", "b", "c"])
+  c.set_selected(2)
+  start = c._highlight
+  for _ in range(30):
+    c._update_state()
+  assert start < c._highlight <= 2.0
+  assert c._highlight > 1.9
 
 
 def main():
