@@ -8,7 +8,7 @@
 
 from __future__ import annotations
 
-import pyray as rl
+import raylib_nb as rl
 
 
 BG_BASE = rl.Color(11, 13, 16, 255)

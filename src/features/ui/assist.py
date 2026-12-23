@@ -10,7 +10,7 @@ controlsd / safety 里。
 
 from openpilot.common.params import Params
 from openpilot.system.ui.widgets import Widget
-from openpilot.system.ui.widgets.list_view import button_item, multiple_button_item, simple_item, toggle_item
+from openpilot.system.ui.widgets.list_view import button_item, multiple_button_item, text_item, toggle_item
 from openpilot.system.ui.widgets.scroller_tici import Scroller
 from openpilot.system.ui.lib.multilang import tr, tr_noop
 from openpilot.selfdrive.ui.ui_state import ui_state
@@ -74,7 +74,7 @@ class AssistLayout(Widget):
 
     # 标题用 callable，每次重绘都会取最新值；真正的计数只在 _refresh 里算
     self._status_text = ""
-    self._status = simple_item(lambda: self._status_text or tr("暂无待上传日志"))
+    self._status = text_item(tr("日志状态"), lambda: self._status_text or tr("暂无待上传日志"))
 
     self._scroller = Scroller([self._mads, self._mads_lat_only, self._brake, self._alc,
                                self._alc_delay, self._log, self._upload, self._status],

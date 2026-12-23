@@ -523,20 +523,27 @@ def patch_hud(path: str, check_only: bool = False) -> str:
         return "already wired"
 
     out = src
+    # 0.10.3 有 exp_button；1.0 去掉了那个按钮，退回 Widget 的 import 行
     anchor = "from openpilot.selfdrive.ui.onroad.exp_button import ExpButton"
     if anchor not in out:
-        raise SystemExit("hud_renderer.py: ExpButton import anchor not found")
+        anchor = "from openpilot.system.ui.widgets import Widget"
+    if anchor not in out:
+        raise SystemExit("hud_renderer.py: import anchor not found")
     out = out.replace(anchor, anchor + "\nfrom openpilot.selfdrive.ui.onroad.epl_chip import EplChipRenderer", 1)
 
     anchor = "    self._exp_button: ExpButton = ExpButton(UI_CONFIG.button_size, UI_CONFIG.wheel_icon_size)"
     if anchor not in out:
-        raise SystemExit("hud_renderer.py: exp button anchor not found")
+        anchor = "    self._font_medium: rl.Font = gui_app.font(FontWeight.MEDIUM)"
+    if anchor not in out:
+        raise SystemExit("hud_renderer.py: init anchor not found")
     out = out.replace(anchor, anchor + "\n    self._epl_chip: EplChipRenderer = EplChipRenderer()", 1)
 
     anchor = ("    self._exp_button.render(rl.Rectangle(button_x, button_y, "
               "UI_CONFIG.button_size, UI_CONFIG.button_size))")
     if anchor not in out:
-        raise SystemExit("hud_renderer.py: exp button render anchor not found")
+        anchor = "    self._draw_current_speed(rect)"
+    if anchor not in out:
+        raise SystemExit("hud_renderer.py: render anchor not found")
     out = out.replace(anchor, anchor + "\n\n    self._epl_chip.render(rect)", 1)
 
     if not check_only:
