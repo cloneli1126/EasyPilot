@@ -8,8 +8,9 @@
 | `0001-hud-speed-ring.patch` | `hud_renderer` 速度表换成右下角环形表；新增 `speed_ring.py` / `glass_panel.py` |
 | `0002-list-view-segmented.patch` | `list_view.MultipleButtonAction` 渲染改成胶囊分段；新增 `segmented.py` |
 | `0003-scroller-groups.patch` | `Scroller` 分组玻璃卡片（`group_breaks` / `group_gap`，布局抽成 `layout_rows`）；toggles 面板分三组 |
+| `0004-settings-logo.patch` | `settings.py` 侧栏加豹子头 logo（`images/epl_mark.png`），关闭按钮/导航下移、导航行高 110→96 |
 
-两份补丁都包含新增文件，所以 `git am` 之后组件源码就位。
+补丁都包含新增文件，所以 `git am` 之后组件源码就位。
 
 ## 重放
 
@@ -28,7 +29,7 @@ git am < EasyPilot/tools/patches/0002-list-view-segmented.patch
 
 ```bash
 cd EasyPilot
-python tools/check_all.py --tree <1.0 树>    # 期望 10/10
+python tools/check_all.py --tree <1.0 树>    # 期望 11/11
 python tools/hud_smoke.py --tree <1.0 树>    # 期望 PASS
 ```
 

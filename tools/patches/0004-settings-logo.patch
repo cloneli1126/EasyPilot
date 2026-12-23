@@ -1,0 +1,81 @@
+From 26600b2080ccbbccebb2fb11de65affbc8fc1ae1 Mon Sep 17 00:00:00 2001
+From: chancy <chancy@local>
+Date: Thu, 24 Dec 2026 00:15:10 +0800
+Subject: [PATCH] =?UTF-8?q?settings:=20=E4=BE=A7=E6=A0=8F=E5=8A=A0?=
+ =?UTF-8?q?=E8=B1=B9=E5=AD=90=E5=A4=B4=20logo=EF=BC=88=E9=87=8D=E6=8E=92?=
+ =?UTF-8?q?=E5=AF=BC=E8=88=AA=E9=97=B4=E8=B7=9D=EF=BC=89?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ openpilot/selfdrive/assets/images/epl_mark.png |  3 +++
+ .../selfdrive/ui/layouts/settings/settings.py  | 18 +++++++++++++++---
+ 2 files changed, 18 insertions(+), 3 deletions(-)
+ create mode 100644 openpilot/selfdrive/assets/images/epl_mark.png
+
+diff --git a/openpilot/selfdrive/assets/images/epl_mark.png b/openpilot/selfdrive/assets/images/epl_mark.png
+new file mode 100644
+index 0000000..0725171
+--- /dev/null
++++ b/openpilot/selfdrive/assets/images/epl_mark.png
+@@ -0,0 +1,3 @@
++version https://git-lfs.github.com/spec/v1
++oid sha256:f38190e0d68b550aabbaa2e96d84b50d343d527a4f260100d8170587dfeb9b11
++size 42906
+diff --git a/openpilot/selfdrive/ui/layouts/settings/settings.py b/openpilot/selfdrive/ui/layouts/settings/settings.py
+index 9bb7e5d..2d95063 100644
+--- a/openpilot/selfdrive/ui/layouts/settings/settings.py
++++ b/openpilot/selfdrive/ui/layouts/settings/settings.py
+@@ -19,8 +19,9 @@ from openpilot.system.ui.widgets.network import NetworkUI
+ SIDEBAR_WIDTH = 500
+ CLOSE_BTN_SIZE = 200
+ CLOSE_ICON_SIZE = 70
+-NAV_BTN_HEIGHT = 110
++NAV_BTN_HEIGHT = 96
+ PANEL_MARGIN = 50
++LOGO_SIZE = 84
+ 
+ # Colors
+ SIDEBAR_COLOR = rl.Color(11, 13, 16, 255)  # EPL theme
+@@ -69,6 +70,7 @@ class SettingsLayout(Widget):
+ 
+     self._font_medium = gui_app.font(FontWeight.MEDIUM)
+     self._close_icon = gui_app.texture("icons/close2.png", CLOSE_ICON_SIZE, CLOSE_ICON_SIZE)
++    self._logo_tex = gui_app.texture("images/epl_mark.png", LOGO_SIZE, LOGO_SIZE)
+ 
+     # Callbacks
+     self._close_callback: Callable | None = None
+@@ -90,9 +92,19 @@ class SettingsLayout(Widget):
+     rail = rl.Rectangle(rect.x + 32, rect.y + 32, rect.width - 64, rect.height - 64)
+     rl.draw_rectangle_rounded(rail, 0.22, 24, SIDEBAR_COLOR)
+ 
++    # Leopard-head mark (豹子头)
++    rl.draw_texture_pro(
++      self._logo_tex,
++      rl.Rectangle(0, 0, self._logo_tex.width, self._logo_tex.height),
++      rl.Rectangle(rect.x + (rect.width - LOGO_SIZE) / 2, rect.y + 52, LOGO_SIZE, LOGO_SIZE),
++      rl.Vector2(0, 0),
++      0,
++      rl.Color(255, 255, 255, 255),
++    )
++
+     # Close button
+     close_btn_rect = rl.Rectangle(
+-      rect.x + (rect.width - CLOSE_BTN_SIZE) / 2, rect.y + 60, CLOSE_BTN_SIZE, CLOSE_BTN_SIZE
++      rect.x + (rect.width - CLOSE_BTN_SIZE) / 2, rect.y + 164, CLOSE_BTN_SIZE, CLOSE_BTN_SIZE
+     )
+ 
+     pressed = (rl.is_mouse_button_down(rl.MouseButton.MOUSE_BUTTON_LEFT) and
+@@ -120,7 +132,7 @@ class SettingsLayout(Widget):
+     self._close_btn_rect = close_btn_rect
+ 
+     # Navigation buttons
+-    y = rect.y + 300
++    y = rect.y + 380
+     for panel_type, panel_info in self._panels.items():
+       button_rect = rl.Rectangle(rect.x + 50, y, rect.width - 150, NAV_BTN_HEIGHT)
+ 
+-- 
+2.34.1
+
