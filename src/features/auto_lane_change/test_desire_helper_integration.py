@@ -18,7 +18,10 @@ from enum import IntEnum
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-DEFAULT_TREE = os.path.join("H:\\", "Openpilot", "official", "openpilot-0.10.3")
+DEFAULT_TREE = os.path.join("H:\\", "Openpilot", "official", "openpilot-1.0")
+# pytest 收集用例时不会跑 main()，所以 TREE 必须在模块级就有值；
+# 想测别的树就设 EASYPILOT_TREE，或按脚本方式运行时把路径作为第一个参数。
+TREE = os.path.abspath(os.environ.get("EASYPILOT_TREE", DEFAULT_TREE))
 DT_MDL = 0.01
 
 
@@ -54,6 +57,13 @@ def install_stubs(tree: str) -> None:
     sys.modules["cereal"] = cereal
     sys.modules["cereal.log"] = log
 
+    # 1.0 的 desire_helper.py 写的是 `from openpilot.cereal import log`
+    # （0.10.3 是 `from cereal import log`），两套都要能 import
+    op_cereal = types.ModuleType("openpilot.cereal")
+    op_cereal.log = log
+    sys.modules["openpilot.cereal"] = op_cereal
+    sys.modules["openpilot.cereal.log"] = log
+
     constants = types.ModuleType("openpilot.common.constants")
     constants.CV = types.SimpleNamespace(MPH_TO_MS=0.44704)
     realtime = types.ModuleType("openpilot.common.realtime")
@@ -66,19 +76,34 @@ def install_stubs(tree: str) -> None:
 
     # the feature module itself: register under the import name the patch uses
     spec = importlib.util.spec_from_file_location(
-        "alc", os.path.join(tree, "selfdrive", "controls", "lib", "auto_lane_change.py"))
+        "alc", os.path.join(_lib_dir(tree), "auto_lane_change.py"))
     alc = importlib.util.module_from_spec(spec)
     sys.modules["alc"] = alc          # needed by @dataclass introspection
     spec.loader.exec_module(alc)
     sys.modules["openpilot.selfdrive.controls.lib.auto_lane_change"] = alc
 
 
+def _lib_dir(tree: str) -> str:
+    """1.0 把源码收进 <tree>/openpilot/，0.10.x 是平铺在 <tree>/ 下。"""
+    sub = "openpilot" if os.path.isdir(os.path.join(tree, "openpilot", "selfdrive")) else ""
+    return os.path.join(tree, sub, "selfdrive", "controls", "lib")
+
+
 def load_desire_helper(tree: str):
-    path = os.path.join(tree, "selfdrive", "controls", "lib", "desire_helper.py")
+    path = os.path.join(_lib_dir(tree), "desire_helper.py")
     spec = importlib.util.spec_from_file_location("desire_helper_under_test", path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+import pytest
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _install_stubs():
+    """pytest 下没人调用 main()，stub 必须自己装，否则 desire_helper 的 import 全挂。"""
+    install_stubs(TREE)
 
 
 class FakeCS:

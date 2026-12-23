@@ -29,6 +29,19 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 FEATURE_DIR = os.path.join(REPO, "src", "features", "auto_lane_change")
 
+# openpilot 1.0 把源码收进 <tree>/openpilot/ 子包，0.10.x 是平铺在 <tree>/ 下的。
+# 目标布局在 main() 里探测后写进 SUB，所有拷贝/补丁路径都经 tpath() 拼接。
+SUB = ""
+
+
+def detect_sub(tree: str) -> str:
+    return "openpilot" if os.path.isdir(os.path.join(tree, "openpilot", "selfdrive")) else ""
+
+
+def tpath(tree: str, *parts: str) -> str:
+    return os.path.join(tree, SUB, *parts)
+
+
 MARK_IMPORT = "from openpilot.selfdrive.controls.lib.auto_lane_change import"
 MARK_ID = "self.auto_lane_change = AutoLaneChange.make_from_params()"
 MARK_TICK = "auto_start = self.auto_lane_change.update("
@@ -125,7 +138,7 @@ def patch_params_keys(path: str, check_only: bool = False) -> str:
 
 def copy_module(tree: str, check_only: bool = False) -> str:
     src = os.path.join(FEATURE_DIR, "auto_lane_change.py")
-    dst = os.path.join(tree, "selfdrive", "controls", "lib", "auto_lane_change.py")
+    dst = os.path.join(tree, SUB, "selfdrive", "controls", "lib", "auto_lane_change.py")
     if os.path.exists(dst) and read(dst) == read(src):
         return "up to date"
     if not check_only:
@@ -201,7 +214,7 @@ def copy_mads(tree: str, check_only: bool = False) -> list[str]:
     out = []
     for src_name, dst_name in (("mads.py", "mads.py"), ("bridge.py", "mads_bridge.py")):
         src = os.path.join(MADS_SRC, src_name)
-        dst = os.path.join(tree, "selfdrive", "controls", "lib", dst_name)
+        dst = os.path.join(tree, SUB, "selfdrive", "controls", "lib", dst_name)
         if os.path.exists(dst) and read(dst) == read(src):
             out.append(f"up to date   selfdrive/controls/lib/{dst_name}")
             continue
@@ -342,7 +355,7 @@ def copy_telemetry(tree: str, check_only: bool = False) -> list[str]:
     out = []
     for name in ("epl_log.py", "epl_upload.py", "epl_telemetry.py"):
         src = os.path.join(TELEMETRY_SRC, name)
-        dst = os.path.join(tree, "selfdrive", "controls", "lib", name)
+        dst = os.path.join(tree, SUB, "selfdrive", "controls", "lib", name)
         if os.path.exists(dst) and read(dst) == read(src):
             out.append(f"up to date   selfdrive/controls/lib/{name}")
             continue
@@ -396,7 +409,11 @@ def patch_controlsd_telemetry(path: str, check_only: bool = False) -> str:
     out = src
 
     if MARK_EPL_IMPORT not in out:
+        # 优先挂在 MADS 的 import 后面；--check 模式不落盘，那次MADS import 还没写进去，
+        # 于是退回 longcontrol 这一行（实际写入时两种顺序都不影响 import 语义）。
         anchor = MARK_MADS_IMPORT
+        if anchor not in out:
+            anchor = "from openpilot.selfdrive.controls.lib.longcontrol import LongControl"
         if anchor not in out:
             raise SystemExit("controlsd.py: mads import anchor not found")
         out = out.replace(anchor, anchor + "\n" + MARK_EPL_IMPORT, 1)
@@ -409,7 +426,10 @@ def patch_controlsd_telemetry(path: str, check_only: bool = False) -> str:
                                   "                                   poll='selfdriveState')", 1)
 
     if "self.epl = EplTelemetry(" not in out:
+        # MADS 补丁会插 self._mads_tick；--check 不落盘时那一行还不存在，退回 CarParams 那句
         anchor = "    self._mads_tick = 0"
+        if anchor not in out:
+            anchor = '    cloudlog.info("controlsd got CarParams")'
         if anchor not in out:
             raise SystemExit("controlsd.py: __init__ anchor not found")
         out = out.replace(anchor, anchor + "\n    self.epl = EplTelemetry(self.params, self.CP)", 1)
@@ -481,7 +501,7 @@ def copy_ui(tree: str, check_only: bool = False) -> list[str]:
     lines = []
     for name, rel in pairs:
         src = os.path.join(UI_SRC, name)
-        dst = os.path.join(tree, rel)
+        dst = os.path.join(tree, SUB, rel)
         rel_posix = rel.replace(os.sep, "/")
         if os.path.exists(dst) and read(dst) == read(src):
             lines.append(f"up to date   {rel_posix}")
@@ -701,6 +721,9 @@ def patch_card(path: str, check_only: bool = False) -> str:
         return "already wired"
     anchor = "    if self.CP.secOcRequired and not is_release:"
     if anchor not in src:
+        # 1.0 去掉了 `and not is_release` 这一半条件
+        anchor = "    if self.CP.secOcRequired:"
+    if anchor not in src:
         raise SystemExit("card.py: secOcRequired anchor not found")
     block = (
         "    # EasyPilot: MADS 的\"ACC 关也能横向\"必须由安全层放行（byd.h 的 param 位 0x20）。\n"
@@ -716,41 +739,59 @@ def patch_card(path: str, check_only: bool = False) -> str:
 
 
 def main() -> int:
+    global SUB
+
     ap = argparse.ArgumentParser()
     ap.add_argument("tree", help="path to an openpilot source tree")
     ap.add_argument("--check", action="store_true", help="only verify, never write")
+    ap.add_argument("--skip-ui", action="store_true",
+                    help="skip UI patches (1.0's onroad/hud_renderer.py no longer has the "
+                         "exp_button anchor; UI is being rewritten against 1.0 separately)")
     args = ap.parse_args()
 
     tree = os.path.abspath(args.tree)
+    SUB = detect_sub(tree)
     targets = {
-        "desire_helper.py": os.path.join(tree, "selfdrive", "controls", "lib", "desire_helper.py"),
-        "controlsd.py": os.path.join(tree, "selfdrive", "controls", "controlsd.py"),
-        "params_keys.h": os.path.join(tree, "common", "params_keys.h"),
-        "card.py": os.path.join(tree, "selfdrive", "car", "card.py"),
-        "settings.py": os.path.join(tree, "selfdrive", "ui", "layouts", "settings", "settings.py"),
-        "hud_renderer.py": os.path.join(tree, "selfdrive", "ui", "onroad", "hud_renderer.py"),
+        "desire_helper.py": tpath(tree, "selfdrive", "controls", "lib", "desire_helper.py"),
+        "controlsd.py": tpath(tree, "selfdrive", "controls", "controlsd.py"),
+        "params_keys.h": tpath(tree, "common", "params_keys.h"),
+        "card.py": tpath(tree, "selfdrive", "car", "card.py"),
     }
+    if not args.skip_ui:
+        targets["settings.py"] = tpath(tree, "selfdrive", "ui", "layouts", "settings", "settings.py")
+        targets["hud_renderer.py"] = tpath(tree, "selfdrive", "ui", "onroad", "hud_renderer.py")
     for name, p in targets.items():
         if not os.path.exists(p):
             raise SystemExit(f"missing {name}: {p}\nnot an openpilot tree?")
 
     print(f"tree: {tree}")
+    if SUB:
+        print(f"layout: openpilot 1.0 ({SUB}/ prefix)")
+
+    ui_results = []
+    if not args.skip_ui:
+        ui_results = [
+            ("selfdrive/ui/layouts/settings/settings.py", patch_settings_panel(targets["settings.py"], args.check)),
+            ("selfdrive/ui/layouts/settings/settings.py", patch_settings_theme(targets["settings.py"], args.check)),
+            ("selfdrive/ui/layouts/settings/settings.py", patch_sidebar_glass(targets["settings.py"], args.check)),
+            ("selfdrive/ui/onroad/hud_renderer.py", patch_hud(targets["hud_renderer.py"], args.check)),
+            ("selfdrive/ui/onroad/hud_renderer.py", patch_hud_theme(targets["hud_renderer.py"], args.check)),
+        ]
+
     results = [
-        ("selfdrive/controls/lib/auto_lane_change.py", copy_module(tree, args.check)),
-        ("selfdrive/controls/lib/desire_helper.py", patch_desire_helper(targets["desire_helper.py"], args.check)),
-        ("common/params_keys.h", patch_params_keys(targets["params_keys.h"], args.check)),
-        ("common/params_keys.h (mads)", patch_params_keys_mads(targets["params_keys.h"], args.check)),
-        ("selfdrive/controls/controlsd.py", patch_controlsd(targets["controlsd.py"], args.check)),
-        ("common/params_keys.h (telemetry)", patch_params_keys_telemetry(targets["params_keys.h"], args.check)),
-        ("selfdrive/controls/controlsd.py (telemetry)", patch_controlsd_telemetry(targets["controlsd.py"], args.check)),
-        ("selfdrive/car/card.py", patch_card(targets["card.py"], args.check)),
-        ("selfdrive/ui/layouts/settings/settings.py", patch_settings_panel(targets["settings.py"], args.check)),
-        ("selfdrive/ui/layouts/settings/settings.py", patch_settings_theme(targets["settings.py"], args.check)),
-        ("selfdrive/ui/layouts/settings/settings.py", patch_sidebar_glass(targets["settings.py"], args.check)),
-        ("selfdrive/ui/onroad/hud_renderer.py", patch_hud(targets["hud_renderer.py"], args.check)),
-        ("selfdrive/ui/onroad/hud_renderer.py", patch_hud_theme(targets["hud_renderer.py"], args.check)),
-    ]
-    for line in copy_mads(tree, args.check) + copy_telemetry(tree, args.check) + copy_ui(tree, args.check):
+        ((SUB + "/" if SUB else "") + "selfdrive/controls/lib/auto_lane_change.py", copy_module(tree, args.check)),
+        ((SUB + "/" if SUB else "") + "selfdrive/controls/lib/desire_helper.py", patch_desire_helper(targets["desire_helper.py"], args.check)),
+        ((SUB + "/" if SUB else "") + "common/params_keys.h", patch_params_keys(targets["params_keys.h"], args.check)),
+        ((SUB + "/" if SUB else "") + "common/params_keys.h (mads)", patch_params_keys_mads(targets["params_keys.h"], args.check)),
+        ((SUB + "/" if SUB else "") + "selfdrive/controls/controlsd.py", patch_controlsd(targets["controlsd.py"], args.check)),
+        ((SUB + "/" if SUB else "") + "common/params_keys.h (telemetry)", patch_params_keys_telemetry(targets["params_keys.h"], args.check)),
+        ((SUB + "/" if SUB else "") + "selfdrive/controls/controlsd.py (telemetry)", patch_controlsd_telemetry(targets["controlsd.py"], args.check)),
+        ((SUB + "/" if SUB else "") + "selfdrive/car/card.py", patch_card(targets["card.py"], args.check)),
+    ] + ui_results
+    copies = copy_mads(tree, args.check) + copy_telemetry(tree, args.check)
+    if not args.skip_ui:
+        copies += copy_ui(tree, args.check)
+    for line in copies:
         status, _, name = line.partition("   ")
         results.append((name.strip(), status.strip()))
     bad = 0
