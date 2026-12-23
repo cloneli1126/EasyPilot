@@ -43,6 +43,18 @@ def run(cmd: list[str], label: str) -> tuple[str, bool, str]:
     return label, ok, tail
 
 
+def detect_tree_kind(tree: str) -> str | None:
+    """识别官方树代际。0.10.x 是 selfdrive/ 平铺，1.0 收进了 openpilot/ 包。
+
+    返回 "0.10" / "1.0" / None（路径不存在或结构不认识）。
+    """
+    if os.path.isfile(os.path.join(tree, "selfdrive", "controls", "lib", "desire_helper.py")):
+        return "0.10"
+    if os.path.isfile(os.path.join(tree, "openpilot", "selfdrive", "controls", "lib", "desire_helper.py")):
+        return "1.0"
+    return None
+
+
 def main() -> int:
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -50,25 +62,42 @@ def main() -> int:
         pass
 
     ap = argparse.ArgumentParser(description="跑完 EasyPilot 所有本地可验证项")
-    ap.add_argument("--tree", default=DEFAULT_TREE, help="官方 0.10.3 树路径，默认 %(default)s")
+    ap.add_argument("--tree", default=DEFAULT_TREE,
+                    help="官方 openpilot 树路径（0.10.x / 1.0 自动识别），默认 %(default)s")
     ap.add_argument("--quick", action="store_true", help="跳过 ui_smoke（不依赖官方树）")
     args = ap.parse_args()
 
     py = sys.executable
+    kind = detect_tree_kind(args.tree)
+    if kind is None:
+        print(f"[SKIP] 官方树不在 {args.tree}（或结构不认识）—— 跳过依赖树的项")
+        print("       传 --tree 指向本机实际的 openpilot 树可恢复这部分检查")
+        print()
+
     checks: list[tuple[list[str], str]] = [
         ([py, os.path.join("tools", "gen_theme.py"), "--check"], "theme tokens 同步"),
-        ([py, os.path.join("tools", "wire_features.py"), args.tree, "--check"], "官方树补丁在位"),
         ([py, os.path.join("src", "features", "ui", "test_chip_logic.py")], "角标逻辑"),
         ([py, os.path.join("src", "features", "ui", "test_ui_components.py")], "UI 组件"),
         ([py, os.path.join("src", "features", "mads", "test_mads.py")], "MADS 状态机"),
         ([py, os.path.join("src", "features", "mads", "test_bridge.py")], "MADS 映射层"),
         ([py, os.path.join("src", "features", "auto_lane_change", "test_auto_lane_change.py")], "打灯变道"),
-        ([py, os.path.join("src", "features", "auto_lane_change", "test_desire_helper_integration.py"), args.tree], "变道接线"),
         ([py, os.path.join("src", "features", "telemetry", "test_telemetry.py")], "遥测/日志"),
         ([py, os.path.join("server", "test_e2e.py")], "日志上传端到端"),
     ]
-    if not args.quick:
-        checks.append(([py, os.path.join("tools", "ui_smoke.py"), "--tree", args.tree], "UI 桩渲染"))
+
+    if kind == "0.10":
+        # wire_features 打的是 0.10.x 的 desire_helper / controlsd 补丁
+        checks.insert(1, ([py, os.path.join("tools", "wire_features.py"), args.tree, "--check"], "官方树补丁在位"))
+    if kind is not None:
+        # 这条对 0.10.x 与 1.0 都成立：它加载树里被补丁过的 desire_helper
+        checks.append(([py, os.path.join("src", "features", "auto_lane_change",
+                                        "test_desire_helper_integration.py"), args.tree], "变道接线"))
+        if not args.quick:
+            # ui_smoke 针对 0.10.x 的面板路径；1.0 的 raylib UI 用 hud_smoke
+            if kind == "0.10":
+                checks.append(([py, os.path.join("tools", "ui_smoke.py"), "--tree", args.tree], "UI 桩渲染"))
+            elif kind == "1.0":
+                checks.append(([py, os.path.join("tools", "hud_smoke.py"), "--tree", args.tree], "HUD 冒烟"))
 
     failed = []
     for cmd, label in checks:
