@@ -1,0 +1,134 @@
+From b9e6d960ba49fc21a2af76ad430f36f3412574b9 Mon Sep 17 00:00:00 2001
+From: chancy <chancy@local>
+Date: Thu, 24 Dec 2026 21:43:47 +0800
+Subject: [PATCH] =?UTF-8?q?settings:=20=E4=BE=A7=E6=A0=8F=E5=93=81?=
+ =?UTF-8?q?=E7=89=8C=E6=96=87=E5=AD=97=20+=20=E7=89=88=E6=9C=ACfooter=20+?=
+ =?UTF-8?q?=20=E9=AB=98=E4=BA=AE=E5=BE=AE=E8=B0=83?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ .../selfdrive/ui/layouts/settings/settings.py | 47 ++++++++++++++++---
+ 1 file changed, 41 insertions(+), 6 deletions(-)
+
+diff --git a/openpilot/selfdrive/ui/layouts/settings/settings.py b/openpilot/selfdrive/ui/layouts/settings/settings.py
+index 2d95063..ddcaf2c 100644
+--- a/openpilot/selfdrive/ui/layouts/settings/settings.py
++++ b/openpilot/selfdrive/ui/layouts/settings/settings.py
+@@ -2,6 +2,8 @@ import raylib_nb as rl
+ from dataclasses import dataclass, field
+ from enum import IntEnum
+ from collections.abc import Callable
++from openpilot.common.git import get_short_branch
++from openpilot.common.version import get_version
+ from openpilot.selfdrive.ui.layouts.settings.developer import DeveloperLayout
+ from openpilot.selfdrive.ui.layouts.settings.assist import AssistLayout
+ from openpilot.selfdrive.ui.layouts.settings.device import DeviceLayout
+@@ -19,16 +21,36 @@ from openpilot.system.ui.widgets.network import NetworkUI
+ SIDEBAR_WIDTH = 500
+ CLOSE_BTN_SIZE = 200
+ CLOSE_ICON_SIZE = 70
+-NAV_BTN_HEIGHT = 96
++NAV_BTN_HEIGHT = 88
+ PANEL_MARGIN = 50
+ LOGO_SIZE = 84
++BRAND_NAME = "EasyPilot"
++BRAND_SUB = "BYD TANG DM-i"
++
++
++def _version_lines() -> list[str]:
++  """Sidebar footer: app version / git branch / safety. Best effort, never raises."""
++  lines = [BRAND_NAME]
++  try:
++    lines[0] = f"{BRAND_NAME} {get_version()}"
++  except Exception:
++    pass
++  try:
++    branch = get_short_branch()
++    if branch:
++      lines.append(f"branch: {branch}")
++  except Exception:
++    pass
++  lines.append("safety: byd")
++  return lines
++
+ 
+ # Colors
+ SIDEBAR_COLOR = rl.Color(11, 13, 16, 255)  # EPL theme
+ PANEL_COLOR = rl.Color(18, 20, 24, 140)  # EPL theme
+ CLOSE_BTN_COLOR = rl.Color(18, 20, 24, 184)  # EPL theme
+ CLOSE_BTN_PRESSED = rl.Color(59, 59, 59, 255)
+-TEXT_NORMAL = rl.Color(242, 244, 247, 122)  # EPL theme
++TEXT_NORMAL = rl.Color(242, 244, 247, 184)  # EPL theme
+ TEXT_SELECTED = rl.Color(242, 244, 247, 255)  # EPL theme
+ 
+ 
+@@ -69,8 +91,10 @@ class SettingsLayout(Widget):
+     }
+ 
+     self._font_medium = gui_app.font(FontWeight.MEDIUM)
++    self._font_bold = gui_app.font(FontWeight.BOLD)
+     self._close_icon = gui_app.texture("icons/close2.png", CLOSE_ICON_SIZE, CLOSE_ICON_SIZE)
+     self._logo_tex = gui_app.texture("images/epl_mark.png", LOGO_SIZE, LOGO_SIZE)
++    self._ver_lines = _version_lines()
+ 
+     # Callbacks
+     self._close_callback: Callable | None = None
+@@ -92,15 +116,20 @@ class SettingsLayout(Widget):
+     rail = rl.Rectangle(rect.x + 32, rect.y + 32, rect.width - 64, rect.height - 64)
+     rl.draw_rectangle_rounded(rail, 0.22, 24, SIDEBAR_COLOR)
+ 
+-    # Leopard-head mark (豹子头)
++    # Brand block: leopard-head mark + name (豹子头)
++    brand_x = rect.x + 56
++    brand_y = rect.y + 48
+     rl.draw_texture_pro(
+       self._logo_tex,
+       rl.Rectangle(0, 0, self._logo_tex.width, self._logo_tex.height),
+-      rl.Rectangle(rect.x + (rect.width - LOGO_SIZE) / 2, rect.y + 52, LOGO_SIZE, LOGO_SIZE),
++      rl.Rectangle(brand_x, brand_y, LOGO_SIZE, LOGO_SIZE),
+       rl.Vector2(0, 0),
+       0,
+       rl.Color(255, 255, 255, 255),
+     )
++    text_x = brand_x + LOGO_SIZE + 18
++    rl.draw_text_ex(self._font_bold, BRAND_NAME, rl.Vector2(text_x, brand_y + 14), 30, 0, TEXT_SELECTED)
++    rl.draw_text_ex(self._font_medium, BRAND_SUB, rl.Vector2(text_x, brand_y + 50), 19, 0, TEXT_NORMAL)
+ 
+     # Close button
+     close_btn_rect = rl.Rectangle(
+@@ -132,7 +161,7 @@ class SettingsLayout(Widget):
+     self._close_btn_rect = close_btn_rect
+ 
+     # Navigation buttons
+-    y = rect.y + 380
++    y = rect.y + 368
+     for panel_type, panel_info in self._panels.items():
+       button_rect = rl.Rectangle(rect.x + 50, y, rect.width - 150, NAV_BTN_HEIGHT)
+ 
+@@ -140,7 +169,7 @@ class SettingsLayout(Widget):
+       is_selected = panel_type == self._current_panel
+       if is_selected:
+         hl = rl.Rectangle(button_rect.x - 14, button_rect.y + 8, button_rect.width + 28, button_rect.height - 16)
+-        rl.draw_rectangle_rounded(hl, 0.45, 18, rl.Color(255, 255, 255, 15))  # EPL glass rail
++        rl.draw_rectangle_rounded(hl, 0.45, 18, rl.Color(255, 255, 255, 28))  # EPL glass rail
+       text_color = TEXT_SELECTED if is_selected else TEXT_NORMAL
+       # Draw button text (right-aligned)
+       panel_name = tr(panel_info.name)
+@@ -155,6 +184,12 @@ class SettingsLayout(Widget):
+ 
+       y += NAV_BTN_HEIGHT
+ 
++    # Version footer
++    line_h = 25
++    ver_y = rect.y + rect.height - 14 - line_h * len(self._ver_lines)
++    for i, line in enumerate(self._ver_lines):
++      rl.draw_text_ex(self._font_medium, line, rl.Vector2(rect.x + 56, ver_y + i * line_h), 19, 0, TEXT_NORMAL)
++
+   def _draw_current_panel(self, rect: rl.Rectangle):
+     rl.draw_rectangle_rounded(
+       rl.Rectangle(rect.x + 10, rect.y + 10, rect.width - 20, rect.height - 20), 0.04, 30, PANEL_COLOR
+-- 
+2.34.1
+
