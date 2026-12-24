@@ -24,7 +24,7 @@ import shutil
 REPO = pathlib.Path(__file__).resolve().parents[1]
 SRC = REPO / "src/byd-port/files/opendbc"
 OUT = REPO / "dist/byd-swap"
-DBC = "byd_tang_dmi_21.dbc"
+DBC = "byd_han_dmev_2020.dbc"
 
 INSTALL_SH = """#!/bin/sh
 # Drop the plaintext BYD package over the encrypted one. Reversible: rollback.sh

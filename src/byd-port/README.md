@@ -13,7 +13,7 @@ openpilot 的横向控制，并且**全部代码可读、可改、可 review**�
 ```
 files/
   opendbc/car/byd/            车辆层，8 个明文 py（改写自社区 BYD 移植 + 修正）
-  opendbc/dbc/byd_tang_dmi_21.dbc   16 条报文，唐 DM-i 所需全在（EPS/PEDAL/ACC_*/MPC 等）
+  opendbc/dbc/byd_han_dmev_2020.dbc   16 条报文（名字与内容同 BYD注入包_byd_inject），唐 DM-i 所需全在
   opendbc/safety/modes/byd.h  安全层，0.11 API 重写版（原社区版是 0.10 的 max_steer 写法）
 patches/README.md             6 处上游接线，逐条给 diff
 verify_port.py                离线自检（语法 / DBC 信号 / safety 字段 / 枚举一致性）
@@ -34,7 +34,7 @@ verify_port.py                离线自检（语法 / DBC 信号 / safety 字段
 | `interface.py` | `dashcamOnly = candidate not in OWN_CAR` | 原版**全部**平台强制 False，等于对所有 BYD 放开控制 |
 | `interface.py` | `radarUnavailable = candidate not in PT_RADAR_CAR` | 原版无条件 True，连有 MRR 的老平台也被关掉 |
 | `interface.py` | 去掉重复的 `minEnableSpeed` | 笔误 |
-| `values.py` | DBC 名 `byd_han_dmev_2020` → `byd_tang_dmi_21`；`OWN_CAR`；唐 DM-i 进 `TORQUE_LAT_CAR` | 自建分支不再借用汉的文件名；用设备端已验证的扭矩模型 |
+| `values.py` | 沿用注入包 DBC 名 `byd_han_dmev_2020`；`OWN_CAR`；唐 DM-i 进 `TORQUE_LAT_CAR` | 车型数据以注入包为准（扭矩用其占位值 `[2.2, 2.5, 0.145]`，待实车标定） |
 | `safety/modes/byd.h` | `max_steer` → `max_torque` + 补 `driver_torque_*` 等字段 | 0.11 的 `TorqueSteeringLimits` 改了结构，原头文件直接编不过 |
 | `safety/modes/byd.h` | 保留 `byd_eps_cruiseactivated` 并入 `steer_req` | 唐 DM-i LKAS 生效时 EPS 会自己置 CruiseActivated，否则被判"无请求给扭矩" |
 
@@ -50,7 +50,7 @@ git submodule update --init --recursive      # opendbc c7126f8 / panda 69ab12e
 
 # 2) 放文件
 cp -r <pkg>/files/opendbc/car/byd            opendbc_repo/opendbc/car/
-cp    <pkg>/files/opendbc/dbc/byd_tang_dmi_21.dbc opendbc_repo/opendbc/dbc/
+cp    <pkg>/files/opendbc/dbc/byd_han_dmev_2020.dbc opendbc_repo/opendbc/dbc/
 cp    <pkg>/files/opendbc/safety/modes/byd.h opendbc_repo/opendbc/safety/modes/
 
 # 3) 打 6 处接线补丁（见 patches/README.md）

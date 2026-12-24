@@ -4,7 +4,7 @@
 子模块：`opendbc` = `c7126f8ba620eb06fe345013081e97503331bbe1`，`panda` = `69ab12ee2a2958bb9825bd772ff03be6714b6c0e`
 
 以下 6 处是**唯一**需要改上游文件的地方，其余全部落在新目录 `opendbc/car/byd/`、
-`opendbc/safety/modes/byd.h`、`opendbc/dbc/byd_tang_dmi_21.dbc`。
+`opendbc/safety/modes/byd.h`、`opendbc/dbc/byd_han_dmev_2020.dbc`。
 
 ---
 
@@ -67,10 +67,19 @@
 
 ## 5. `opendbc/car/torque_data/override.toml`
 
-追加（值来自 C3 设备端 `override.toml`，顺序 = `[LAT_ACCEL_FACTOR, MAX_LAT_ACCEL_MEASURED, FRICTION]`）：
+按 `BYD注入包_byd_inject` 口径给 10 个平台统一补占位值（顺序 = `[LAT_ACCEL_FACTOR, MAX_LAT_ACCEL_MEASURED, FRICTION]`，实车需标定）：
 
 ```toml
-"BYD_TANG_DMI_21" = [2.50, 2.50, 0.10]
+"BYD_HAN_DM_20" = [2.2, 2.5, 0.145]
+"BYD_HAN_EV_20" = [2.2, 2.5, 0.145]
+"BYD_TANG_DM" = [2.2, 2.5, 0.145]
+"BYD_TANG_DMI_21" = [2.2, 2.5, 0.145]
+"BYD_SONG_PLUS_DMI_21" = [2.2, 2.5, 0.145]
+"BYD_SONG_PLUS_DMI_22" = [2.2, 2.5, 0.145]
+"BYD_SONG_PLUS_DMI_23" = [2.2, 2.5, 0.145]
+"BYD_SONG_PRO_DMI_22" = [2.2, 2.5, 0.145]
+"BYD_QIN_PLUS_DMI_23" = [2.2, 2.5, 0.145]
+"BYD_YUAN_PLUS_DMI_22" = [2.2, 2.5, 0.145]
 ```
 
 > 因为 `values.py` 里把 `BYD_TANG_DMI_21` 放进了 `TORQUE_LAT_CAR`，

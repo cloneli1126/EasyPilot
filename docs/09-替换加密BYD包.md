@@ -62,7 +62,7 @@ BYDReverseAccCAN  BYDReverseBsmCAN  BYDEnableRadarMeas  BYDAngleControlOffset
 ```
 dist/byd-swap/
   opendbc/car/byd/*.py         8 个明文文件（含按键/踏板/softstart/radar 四处修复）
-  opendbc/dbc/byd_tang_dmi_21.dbc
+  opendbc/dbc/byd_han_dmev_2020.dbc
   install.sh                   盖上去，原件备份到 car/byd/.enc-backup-<时间戳>/
   rollback.sh                  取最新备份还原
   MANIFEST.sha256

@@ -66,7 +66,7 @@ class BydCarDocs(CarDocs):
 
 @dataclass
 class BydPlatformConfig(PlatformConfig):
-  dbc_dict: DbcDict = field(default_factory=lambda: {Bus.pt: "byd_tang_dmi_21"})
+  dbc_dict: DbcDict = field(default_factory=lambda: {Bus.pt: "byd_han_dmev_2020"})
 
 
 class CAR(Platforms):
@@ -161,7 +161,7 @@ PT_RADAR_CAR = {CAR.BYD_HAN_DM_20, CAR.BYD_HAN_EV_20, CAR.BYD_TANG_DM}
 OWN_CAR = {CAR.BYD_TANG_DMI_21}
 
 # use torque lat control, otherwise use angle mode
-# 唐 DM-i 2021 使用扭矩模型（overrides: [2.50, 2.50, 0.10]，见 patches/05_torque_params.md）
+# 唐 DM-i 2021 使用扭矩模型（override 取注入包占位值 [2.2, 2.5, 0.145]，待实车标定）
 TORQUE_LAT_CAR = {CAR.BYD_HAN_DM_20, CAR.BYD_HAN_EV_20, CAR.BYD_TANG_DM, CAR.BYD_TANG_DMI_21}
 
 # use experimental long mode

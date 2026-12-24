@@ -16,7 +16,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 CAR_DIR = HERE / "files" / "opendbc" / "car" / "byd"
-DBC_PATH = HERE / "files" / "opendbc" / "dbc" / "byd_tang_dmi_21.dbc"
+DBC_PATH = HERE / "files" / "opendbc" / "dbc" / "byd_han_dmev_2020.dbc"
 SAFETY_H = HERE / "files" / "opendbc" / "safety" / "modes" / "byd.h"
 
 RESULTS: list[tuple[bool, str]] = []
@@ -169,7 +169,7 @@ def check_wiring(opendbc: Path) -> None:
     check('"BYD_TANG_DMI_21"' in t, "override.toml 有唐 DM-i 扭矩参数")
 
   check((opendbc / "car" / "byd" / "values.py").exists(), "byd 包已放入 opendbc/car/byd")
-  check((opendbc / "dbc" / "byd_tang_dmi_21.dbc").exists(), "DBC 已放入 opendbc/dbc")
+  check((opendbc / "dbc" / "byd_han_dmev_2020.dbc").exists(), "DBC 已放入 opendbc/dbc")
   check((opendbc / "safety" / "modes" / "byd.h").exists(), "byd.h 已放入 opendbc/safety/modes")
 
 
@@ -206,8 +206,8 @@ def check_semantics() -> None:
   vals = (CAR_DIR / "values.py").read_text(encoding="utf-8")
   itf = (CAR_DIR / "interface.py").read_text(encoding="utf-8")
 
-  check('dbc_dict: DbcDict = field(default_factory=lambda: {Bus.pt: "byd_tang_dmi_21"})' in vals,
-        "values.py 指向 byd_tang_dmi_21.dbc")
+  check('dbc_dict: DbcDict = field(default_factory=lambda: {Bus.pt: "byd_han_dmev_2020"})' in vals,
+        "values.py 指向 byd_han_dmev_2020.dbc")
   check("OWN_CAR" in vals and "OWN_CAR" in itf, "OWN_CAR 已定义并被 interface 使用")
   check("candidate not in OWN_CAR" in itf, "dashcamOnly 只对自己的车放开")
   check("CAR.BYD_TANG_DMI_21" in vals.split("TORQUE_LAT_CAR")[1].splitlines()[0],

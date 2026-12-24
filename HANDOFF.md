@@ -87,7 +87,7 @@ wsl -d Ubuntu-22.04 -e bash -c "cd /mnt/h/Openpilot/official/openpilot-1.0/opend
 提交：`e2412d9`（移植）→ `5d55fe0`（API 适配）→ `844bce5`（carstate 修复）
 
 - 用 EasyPilot 0.10.3 的唐实现覆盖官方 `opendbc/car/byd/`（官方只有 BYD_ATTO_3 且不完整）
-- 新增 `opendbc/dbc/byd_tang_dmi_21.dbc`
+- 新增 `opendbc/dbc/byd_han_dmev_2020.dbc`
 - 官方 `byd_atto3.dbc` 与唐的 DBC **消息 ID 完全对齐**（287/307/578/790/813/814/834/944/1048），说明是同一代 BYD CAN 架构
 - 验证：`get_non_essential_params('BYD_TANG_DMI_21')` →
   `dashcamOnly=False` / `steerControlType=torque` / `safetyParam=0x2` / `latTuning=torque`

@@ -54,14 +54,14 @@ PLATFORM_OLD = ("Platform = BODY | CHRYSLER | FORD | GM | HONDA | HYUNDAI | MAZD
 PLATFORM_NEW = ("Platform = BODY | BYD | CHRYSLER | FORD | GM | HONDA | HYUNDAI | MAZDA | MOCK | NISSAN | PSA | "
                 "RIVIAN | SUBARU | TESLA | TOYOTA | VOLKSWAGEN")
 
-TORQUE_LINE = '"BYD_TANG_DMI_21" = [2.50, 2.50, 0.10]'
+TORQUE_LINE = '"BYD_TANG_DMI_21" = [2.2, 2.5, 0.145]'
 
 
 def copy_files(root: Path, force: bool, dry: bool) -> list[str]:
   log = []
   jobs = [
     (SRC / "car" / "byd", root / "car" / "byd"),
-    (SRC / "dbc" / "byd_tang_dmi_21.dbc", root / "dbc" / "byd_tang_dmi_21.dbc"),
+    (SRC / "dbc" / "byd_han_dmev_2020.dbc", root / "dbc" / "byd_han_dmev_2020.dbc"),
     (SRC / "safety" / "modes" / "byd.h", root / "safety" / "modes" / "byd.h"),
   ]
   for src, dst in jobs:
