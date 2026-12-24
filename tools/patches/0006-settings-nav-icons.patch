@@ -1,0 +1,165 @@
+From 60f190adcecb9e342cd6a6dbbd52605e481782e9 Mon Sep 17 00:00:00 2001
+From: chancy <chancy@local>
+Date: Thu, 24 Dec 2026 21:50:19 +0800
+Subject: [PATCH] =?UTF-8?q?settings:=20=E4=BE=A7=E6=A0=8F=E5=AF=BC?=
+ =?UTF-8?q?=E8=88=AA=E6=94=B9=E5=B7=A6=E5=AF=B9=E9=BD=90=20+=20=E5=9B=BE?=
+ =?UTF-8?q?=E6=A0=87=EF=BC=88epl=5Fnav=5F*.png=EF=BC=89?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ .../selfdrive/assets/icons/epl_nav_assist.png |  3 ++
+ .../assets/icons/epl_nav_developer.png        |  3 ++
+ .../selfdrive/assets/icons/epl_nav_device.png |  3 ++
+ .../assets/icons/epl_nav_firehose.png         |  3 ++
+ .../assets/icons/epl_nav_network.png          |  3 ++
+ .../assets/icons/epl_nav_software.png         |  3 ++
+ .../assets/icons/epl_nav_toggles.png          |  3 ++
+ .../selfdrive/ui/layouts/settings/settings.py | 43 +++++++++++++++++--
+ 8 files changed, 60 insertions(+), 4 deletions(-)
+ create mode 100644 openpilot/selfdrive/assets/icons/epl_nav_assist.png
+ create mode 100644 openpilot/selfdrive/assets/icons/epl_nav_developer.png
+ create mode 100644 openpilot/selfdrive/assets/icons/epl_nav_device.png
+ create mode 100644 openpilot/selfdrive/assets/icons/epl_nav_firehose.png
+ create mode 100644 openpilot/selfdrive/assets/icons/epl_nav_network.png
+ create mode 100644 openpilot/selfdrive/assets/icons/epl_nav_software.png
+ create mode 100644 openpilot/selfdrive/assets/icons/epl_nav_toggles.png
+
+diff --git a/openpilot/selfdrive/assets/icons/epl_nav_assist.png b/openpilot/selfdrive/assets/icons/epl_nav_assist.png
+new file mode 100644
+index 0000000..52d7133
+--- /dev/null
++++ b/openpilot/selfdrive/assets/icons/epl_nav_assist.png
+@@ -0,0 +1,3 @@
++version https://git-lfs.github.com/spec/v1
++oid sha256:289882b24cd466f7df24b213d7d6f9ced90152f719f3f27ce72472e40e5bd578
++size 1067
+diff --git a/openpilot/selfdrive/assets/icons/epl_nav_developer.png b/openpilot/selfdrive/assets/icons/epl_nav_developer.png
+new file mode 100644
+index 0000000..5c0292c
+--- /dev/null
++++ b/openpilot/selfdrive/assets/icons/epl_nav_developer.png
+@@ -0,0 +1,3 @@
++version https://git-lfs.github.com/spec/v1
++oid sha256:3a02a228d897ecaffdddf77f3fdc1051fbab56b8d8850ee69ae29eb0abd8ecc3
++size 425
+diff --git a/openpilot/selfdrive/assets/icons/epl_nav_device.png b/openpilot/selfdrive/assets/icons/epl_nav_device.png
+new file mode 100644
+index 0000000..5599eb6
+--- /dev/null
++++ b/openpilot/selfdrive/assets/icons/epl_nav_device.png
+@@ -0,0 +1,3 @@
++version https://git-lfs.github.com/spec/v1
++oid sha256:07d24230b9566354ee1483a8418528b93e1e7025535ff10662bbb8d9a1ceee73
++size 591
+diff --git a/openpilot/selfdrive/assets/icons/epl_nav_firehose.png b/openpilot/selfdrive/assets/icons/epl_nav_firehose.png
+new file mode 100644
+index 0000000..a526b9b
+--- /dev/null
++++ b/openpilot/selfdrive/assets/icons/epl_nav_firehose.png
+@@ -0,0 +1,3 @@
++version https://git-lfs.github.com/spec/v1
++oid sha256:3043814d7cdfd3d3f3fd674dec2c94d41298cf46256b5461ad709dabaff1a10b
++size 644
+diff --git a/openpilot/selfdrive/assets/icons/epl_nav_network.png b/openpilot/selfdrive/assets/icons/epl_nav_network.png
+new file mode 100644
+index 0000000..2bacac2
+--- /dev/null
++++ b/openpilot/selfdrive/assets/icons/epl_nav_network.png
+@@ -0,0 +1,3 @@
++version https://git-lfs.github.com/spec/v1
++oid sha256:8af1f0b59ebfade685a1c0c02773d685c2525d640e5ae6daa8d940965ce47453
++size 623
+diff --git a/openpilot/selfdrive/assets/icons/epl_nav_software.png b/openpilot/selfdrive/assets/icons/epl_nav_software.png
+new file mode 100644
+index 0000000..7c39af3
+--- /dev/null
++++ b/openpilot/selfdrive/assets/icons/epl_nav_software.png
+@@ -0,0 +1,3 @@
++version https://git-lfs.github.com/spec/v1
++oid sha256:f9c02198305794f40caf844087984cf42447452e190352703ee2f200e22469f6
++size 1150
+diff --git a/openpilot/selfdrive/assets/icons/epl_nav_toggles.png b/openpilot/selfdrive/assets/icons/epl_nav_toggles.png
+new file mode 100644
+index 0000000..f513f68
+--- /dev/null
++++ b/openpilot/selfdrive/assets/icons/epl_nav_toggles.png
+@@ -0,0 +1,3 @@
++version https://git-lfs.github.com/spec/v1
++oid sha256:7c9045980e8dee71c8a3cba8e2e460354e98f168d6f385f2af34eabc61b6c338
++size 895
+diff --git a/openpilot/selfdrive/ui/layouts/settings/settings.py b/openpilot/selfdrive/ui/layouts/settings/settings.py
+index ddcaf2c..8c57e77 100644
+--- a/openpilot/selfdrive/ui/layouts/settings/settings.py
++++ b/openpilot/selfdrive/ui/layouts/settings/settings.py
+@@ -64,6 +64,21 @@ class PanelType(IntEnum):
+   ASSIST = 6
+ 
+ 
++NAV_ICON_SIZE = 40
++NAV_TEXT_SIZE = 56
++NAV_ICON_FILES = {
++  PanelType.DEVICE: "icons/epl_nav_device.png",
++  PanelType.ASSIST: "icons/epl_nav_assist.png",
++  PanelType.TOGGLES: "icons/epl_nav_toggles.png",
++  PanelType.NETWORK: "icons/epl_nav_network.png",
++  PanelType.SOFTWARE: "icons/epl_nav_software.png",
++  PanelType.FIREHOSE: "icons/epl_nav_firehose.png",
++  PanelType.DEVELOPER: "icons/epl_nav_developer.png",
++}
++NAV_ICON_NORMAL = rl.Color(242, 244, 247, 156)  # EPL theme
++NAV_ICON_SELECTED = rl.Color(77, 163, 255, 255)  # EPL accent-info
++
++
+ @dataclass
+ class PanelInfo:
+   name: str
+@@ -94,6 +109,7 @@ class SettingsLayout(Widget):
+     self._font_bold = gui_app.font(FontWeight.BOLD)
+     self._close_icon = gui_app.texture("icons/close2.png", CLOSE_ICON_SIZE, CLOSE_ICON_SIZE)
+     self._logo_tex = gui_app.texture("images/epl_mark.png", LOGO_SIZE, LOGO_SIZE)
++    self._nav_icons = {pt: gui_app.texture(f, NAV_ICON_SIZE, NAV_ICON_SIZE) for pt, f in NAV_ICON_FILES.items()}
+     self._ver_lines = _version_lines()
+ 
+     # Callbacks
+@@ -171,13 +187,32 @@ class SettingsLayout(Widget):
+         hl = rl.Rectangle(button_rect.x - 14, button_rect.y + 8, button_rect.width + 28, button_rect.height - 16)
+         rl.draw_rectangle_rounded(hl, 0.45, 18, rl.Color(255, 255, 255, 28))  # EPL glass rail
+       text_color = TEXT_SELECTED if is_selected else TEXT_NORMAL
+-      # Draw button text (right-aligned)
++
++      # Nav icon on the left, label anchored next to it
++      nav_icon = self._nav_icons.get(panel_type)
++      if nav_icon is not None:
++        icon_dest = rl.Rectangle(
++          button_rect.x + 20,
++          button_rect.y + (button_rect.height - NAV_ICON_SIZE) / 2,
++          NAV_ICON_SIZE,
++          NAV_ICON_SIZE,
++        )
++        rl.draw_texture_pro(
++          nav_icon,
++          rl.Rectangle(0, 0, nav_icon.width, nav_icon.height),
++          icon_dest,
++          rl.Vector2(0, 0),
++          0,
++          NAV_ICON_SELECTED if is_selected else NAV_ICON_NORMAL,
++        )
++
+       panel_name = tr(panel_info.name)
+-      text_size = measure_text_cached(self._font_medium, panel_name, 65)
++      text_size = measure_text_cached(self._font_medium, panel_name, NAV_TEXT_SIZE)
+       text_pos = rl.Vector2(
+-        button_rect.x + button_rect.width - text_size.x, button_rect.y + (button_rect.height - text_size.y) / 2
++        button_rect.x + 20 + NAV_ICON_SIZE + 18,
++        button_rect.y + (button_rect.height - text_size.y) / 2,
+       )
+-      rl.draw_text_ex(self._font_medium, panel_name, text_pos, 65, 0, text_color)
++      rl.draw_text_ex(self._font_medium, panel_name, text_pos, NAV_TEXT_SIZE, 0, text_color)
+ 
+       # Store button rect for click detection
+       panel_info.button_rect = button_rect
+-- 
+2.34.1
+

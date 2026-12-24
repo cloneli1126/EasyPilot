@@ -10,6 +10,7 @@
 | `0003-scroller-groups.patch` | `Scroller` 分组玻璃卡片（`group_breaks` / `group_gap`，布局抽成 `layout_rows`）；toggles 面板分三组 |
 | `0004-settings-logo.patch` | `settings.py` 侧栏加豹子头 logo（`images/epl_mark.png`），关闭按钮/导航下移、导航行高 110→96 |
 | `0005-settings-sidebar.patch` | 侧栏品牌文字（EasyPilot / BYD TANG DM-i）+ 底部版本 footer（版本/分支/safety）+ 选中高亮与文字对比度微调，导航行高 96→88 |
+| `0006-settings-nav-icons.patch` | 侧栏导航图标（`icons/epl_nav_*.png`，选中 accent-info #4DA3FF）+ 文字改左对齐（65→56） |
 
 补丁都包含新增文件，所以 `git am` 之后组件源码就位。
 
