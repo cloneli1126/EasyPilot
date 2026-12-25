@@ -17,7 +17,10 @@
 
 from __future__ import annotations
 
-import raylib_nb as rl
+try:
+  import raylib_nb as rl
+except ImportError:                                # 0.10.x 的 UI 桩/老树只有 pyray
+  import pyray as rl
 
 from openpilot.system.ui.lib.application import FontWeight, gui_app
 from openpilot.system.ui.lib.multilang import tr

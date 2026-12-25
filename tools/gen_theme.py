@@ -74,7 +74,10 @@ def render(tokens: dict) -> str:
         "",
         "from __future__ import annotations",
         "",
-        "import raylib_nb as rl",
+        "try:",
+        "  import raylib_nb as rl",
+        "except ImportError:                                # 0.10.x 的 UI 桩/老树只有 pyray",
+        "  import pyray as rl",
         "",
         "",
     ]

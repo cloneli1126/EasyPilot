@@ -153,6 +153,7 @@ MARK_PARAM_D = '"MadsSteeringModeOnBrake"'
 
 MADS_SRC = os.path.join(REPO, "src", "features", "mads")
 TELEMETRY_SRC = os.path.join(REPO, "src", "features", "telemetry")
+COLLECTOR_SRC = os.path.join(REPO, "src", "features", "collector")
 
 
 # first line of the stock latActive statement, used to undo an older wiring
@@ -487,6 +488,58 @@ def patch_controlsd_telemetry(path: str, check_only: bool = False) -> str:
     return "patched"
 
 
+def copy_collector(tree: str, check_only: bool = False) -> list[str]:
+    """把数据采集器三件套（内核 / HTTP 导出 / 守护进程）拷进 selfdrive/controls/lib。"""
+    out = []
+    for name in ("epl_collector.py", "epl_fileserver.py", "epl_collectord.py"):
+        src = os.path.join(COLLECTOR_SRC, name)
+        dst = os.path.join(tree, SUB, "selfdrive", "controls", "lib", name)
+        if os.path.exists(dst) and read(dst) == read(src):
+            out.append(f"up to date   selfdrive/controls/lib/{name}")
+            continue
+        if not check_only:
+            shutil.copyfile(src, dst)
+        out.append(f"copied       selfdrive/controls/lib/{name}")
+    return out
+
+
+def patch_params_keys_collector(path: str, check_only: bool = False) -> str:
+    src = read(path)
+    # 早期版本带过访问码参数；局域网直连后不再需要，顺手清掉
+    out = "".join(line for line in src.splitlines(keepends=True) if "EplCollectorToken" not in line)
+    if "EplCollectorEnabled" not in out:
+        anchor = '    {"NetworkMetered", {PERSISTENT, BOOL}},'
+        if anchor not in out:
+            raise SystemExit("params_keys.h: NetworkMetered anchor not found")
+        block = ('    {"EplCollectorEnabled", {PERSISTENT, BOOL}},\n'
+                 '    {"EplCollectorPort", {PERSISTENT, INT}},\n')
+        out = out.replace(anchor, block + anchor, 1)
+    if out == src:
+        return "already wired"
+    if not check_only:
+        write(path, out)
+    return "patched"
+
+
+def patch_process_config(path: str, check_only: bool = False) -> str:
+    """在 manager 进程表里挂上 epl_collectord（always_run）。
+
+    always_run：开关在进程内部读 `EplCollectorEnabled`，所以进程常驻、开关随时生效。
+    """
+    src = read(path)
+    if '"epl_collectord"' in src:
+        return "already wired"
+    m = re.search(r'^(\s*)PythonProcess\("deleter",[^\n]*\n', src, re.M)
+    if m is None:
+        raise SystemExit("process_config.py: deleter Process anchor not found")
+    module = (SUB + "." if SUB else "") + "selfdrive.controls.lib.epl_collectord"
+    line = f'{m.group(1)}PythonProcess("epl_collectord", "{module}", always_run),\n'
+    out = src[:m.end()] + line + src[m.end():]
+    if not check_only:
+        write(path, out)
+    return "patched"
+
+
 UI_SRC = os.path.join(REPO, "src", "features", "ui")
 
 
@@ -763,6 +816,7 @@ def main() -> int:
         "controlsd.py": tpath(tree, "selfdrive", "controls", "controlsd.py"),
         "params_keys.h": tpath(tree, "common", "params_keys.h"),
         "card.py": tpath(tree, "selfdrive", "car", "card.py"),
+        "process_config.py": tpath(tree, "system", "manager", "process_config.py"),
     }
     if not args.skip_ui:
         targets["settings.py"] = tpath(tree, "selfdrive", "ui", "layouts", "settings", "settings.py")
@@ -794,8 +848,10 @@ def main() -> int:
         ((SUB + "/" if SUB else "") + "common/params_keys.h (telemetry)", patch_params_keys_telemetry(targets["params_keys.h"], args.check)),
         ((SUB + "/" if SUB else "") + "selfdrive/controls/controlsd.py (telemetry)", patch_controlsd_telemetry(targets["controlsd.py"], args.check)),
         ((SUB + "/" if SUB else "") + "selfdrive/car/card.py", patch_card(targets["card.py"], args.check)),
+        ((SUB + "/" if SUB else "") + "common/params_keys.h (collector)", patch_params_keys_collector(targets["params_keys.h"], args.check)),
+        ((SUB + "/" if SUB else "") + "system/manager/process_config.py", patch_process_config(targets["process_config.py"], args.check)),
     ] + ui_results
-    copies = copy_mads(tree, args.check) + copy_telemetry(tree, args.check)
+    copies = copy_mads(tree, args.check) + copy_telemetry(tree, args.check) + copy_collector(tree, args.check)
     if not args.skip_ui:
         copies += copy_ui(tree, args.check)
     for line in copies:

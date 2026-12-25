@@ -8,12 +8,22 @@
 controlsd / safety 里。
 """
 
+try:
+  import raylib_nb as rl
+except ImportError:                                # 0.10.x 的 UI 桩/老树只有 pyray（这里只用到 Rectangle）
+  import pyray as rl
+
 from openpilot.common.params import Params
 from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.list_view import button_item, multiple_button_item, text_item, toggle_item
 from openpilot.system.ui.widgets.scroller_tici import Scroller
 from openpilot.system.ui.lib.multilang import tr, tr_noop
 from openpilot.selfdrive.ui.ui_state import ui_state
+
+try:
+  from openpilot.common.qrcode import make_texture
+except Exception:                                  # 没有 qrcode 模块的树/桩环境：只显示文字地址
+  make_texture = None
 
 # 与 controlsd 侧读的枚举保持一致（0 保持 / 1 暂停 / 2 退出）
 BRAKE_MODE_KEYS = (0, 1, 2)
@@ -34,7 +44,63 @@ DESC = {
   "Log": tr_noop("记录功能日志（MADS 状态、变道事件、固件是否放行横向），用于事后分析。"
                  "只有车速和状态位，没有图像、位置或录音。"),
   "Upload": tr_noop("把已记录但还没上传的日志立刻推送一次。服务器地址在 EplLogUploadUrl 参数里配置。"),
+  "Collector": tr_noop("数据采集器：把可回放的行车数据（rlog/qlog，不含视频）、启动与运行日志、功能日志"
+                       "复制到一个独立目录，并开一个只读网页供导出。开启后下方显示访问地址与二维码；"
+                       "关闭后停止采集并关掉网页，已采到的数据保留。"),
 }
+
+
+class _CollectorQR(Widget):
+  """采集器访问地址的二维码；采集器关闭时整行隐藏。"""
+
+  SIZE = 280
+
+  def __init__(self, url_fn):
+    super().__init__()
+    self._url_fn = url_fn
+    self._url = ""
+    self._texture = None
+    # 占位高度在 init 时定好：Scroller 排布读的就是 item.rect.height
+    self.set_rect(rl.Rectangle(0, 0, 900, self.SIZE + 40))
+    self.set_visible(False)
+
+  def set_parent_rect(self, parent_rect) -> None:
+    super().set_parent_rect(parent_rect)
+    self._rect.width = parent_rect.width
+
+  def _update_state(self) -> None:
+    if not self.is_visible:
+      return
+    url = self._url_fn()
+    if url == self._url and (self._texture is not None or not url):
+      return
+    self._url = url
+    if self._texture is not None and getattr(self._texture, "id", 0) != 0:
+      try:
+        rl.unload_texture(self._texture)
+      except Exception:
+        pass
+    self._texture = None
+    if url and make_texture is not None:
+      try:
+        self._texture = make_texture(url, inverted=True)   # 深色底：白码
+      except Exception:
+        self._texture = None
+
+  def _render(self, rect) -> None:
+    if self._texture is None:
+      return
+    scale = self.SIZE / float(self._texture.height)
+    x = rect.x + (rect.width - self._texture.width * scale) / 2
+    rl.draw_texture_ex(self._texture, rl.Vector2(round(x), round(rect.y)), 0.0, scale, rl.WHITE)
+
+  def __del__(self):
+    tex = getattr(self, "_texture", None)
+    if tex is not None and getattr(tex, "id", 0) != 0:
+      try:
+        rl.unload_texture(tex)
+      except Exception:
+        pass
 
 
 class AssistLayout(Widget):
@@ -76,8 +142,17 @@ class AssistLayout(Widget):
     self._status_text = ""
     self._status = text_item(tr("日志状态"), lambda: self._status_text or tr("暂无待上传日志"))
 
+    self._collector = toggle_item(lambda: tr("数据采集器"), lambda: tr(DESC["Collector"]),
+                                  self._params.get_bool("EplCollectorEnabled"),
+                                  callback=self._on_collector, icon="wifi_uploading.png")
+    self._collector_url = text_item(tr("采集器地址"), lambda: self._collector_url_text())
+    self._collector_size = text_item(tr("已采集"), lambda: self._collector_size_text())
+    self._collector_qr = _CollectorQR(self._collector_url_text)
+
     self._scroller = Scroller([self._mads, self._mads_lat_only, self._brake, self._alc,
-                               self._alc_delay, self._log, self._upload, self._status],
+                               self._alc_delay, self._log, self._upload, self._status,
+                               self._collector, self._collector_url, self._collector_size,
+                               self._collector_qr],
                               line_separator=True, spacing=0)
     self._refresh()
 
@@ -89,6 +164,17 @@ class AssistLayout(Widget):
       return default if v is None else int(v.decode("utf-8") if isinstance(v, bytes) else v)
     except Exception:
       return default
+
+  def _str_param(self, key: str, default: str = "") -> str:
+    try:
+      v = self._params.get(key)
+    except Exception:
+      return default
+    if v is None:
+      return default
+    if isinstance(v, (bytes, bytearray)):
+      return v.decode("utf-8", "replace").strip()
+    return str(v).strip()
 
   def _delay_index(self) -> int:
     ms = self._int_param("AutoLaneChangeDelayMs")
@@ -116,6 +202,42 @@ class AssistLayout(Widget):
     self._brake.action_item.set_selected_button(self._int_param("MadsSteeringModeOnBrake") % 3)
     self._alc_delay.action_item.set_selected_button(self._delay_index())
     self._status_text = self._pending_text() if log else ""
+
+    # 数据采集器：关着就把地址/大小/二维码三行都藏起来，面板保持干净
+    collector = self._params.get_bool("EplCollectorEnabled")
+    self._collector.action_item.set_state(collector)
+    self._collector_url.set_visible(collector)
+    self._collector_size.set_visible(collector)
+    self._collector_qr.set_visible(collector)
+
+  # ------------------------------------------------------------ 采集器
+
+  def _collector_url_text(self) -> str:
+    if not self._params.get_bool("EplCollectorEnabled"):
+      return ""
+    try:
+      from openpilot.selfdrive.controls.lib.epl_collector import collector_url
+    except Exception:
+      return ""
+    port = self._int_param("EplCollectorPort", 27190)
+    if not (1024 <= port <= 65535):
+      port = 27190
+    try:
+      return collector_url(port)
+    except Exception:
+      return ""
+
+  def _collector_size_text(self) -> str:
+    if not self._params.get_bool("EplCollectorEnabled"):
+      return ""
+    try:
+      from openpilot.selfdrive.controls.lib.epl_collector import dir_stats
+      from openpilot.selfdrive.controls.lib.epl_collectord import default_paths
+      st = dir_stats(default_paths()["root"])
+    except Exception:
+      return ""
+    mb = st["bytes"] / (1024.0 * 1024.0)
+    return tr("{n} 个文件 / {mb} MB").format(n=st["files"], mb=f"{mb:.1f}")
 
   def _pending_text(self) -> str:
     try:
@@ -159,6 +281,10 @@ class AssistLayout(Widget):
   def _on_upload(self) -> None:
     self._params.put_bool("EplLogUploadNow", True)
     self._status_text = tr("已排队，下一次联网时上传")
+
+  def _on_collector(self, state: bool) -> None:
+    self._params.put_bool("EplCollectorEnabled", state)
+    self._refresh()
 
   # ------------------------------------------------------------ Widget
 

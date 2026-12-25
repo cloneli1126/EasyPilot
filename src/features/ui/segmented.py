@@ -16,7 +16,10 @@ from __future__ import annotations
 import math
 from collections.abc import Callable
 
-import raylib_nb as rl
+try:
+  import raylib_nb as rl
+except ImportError:                                # 0.10.x 的 UI 桩/老树只有 pyray
+  import pyray as rl
 
 from openpilot.system.ui.lib.application import gui_app, FontWeight
 from openpilot.system.ui.lib.text_measure import measure_text_cached
