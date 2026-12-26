@@ -180,8 +180,11 @@ tx = !byd_steer_checks(desired_torque, steer_req, lat_allowed);
   标定值（`byd.h` 里的 TODO）。唐 DM-i 的 EPS 真实限幅需要台架打扭矩看 `MainTorque` 回读。
 - `byd_eps_cruiseactivated` 在真车上是否会因为"ACC 关、LKAS 开"而置位，决定 steer_req 的
   第二判据是否成立。
-- 0x418 盲区报文在两总线上的分布（`BSD_RADAR` 订阅已做 OR，但信号值 2/3 是否等同"有车"
-  需要 CAN log 核对，`carstate` 用的是 `bool()`）。
+- ~~0x418 盲区报文在两总线上的分布~~：2026-12-26 实车（C3）确认 0x418 约 40 Hz 存在，
+  `src=0` 与 `src=130`（总线 2 回环）各一半，双总线订阅取 OR 覆盖两路；信号值 2/3 按
+  `!= 0` 处理与上游 opendbc 一致（fail-safe）。**仍待核对**：唐 DM-i 的位号是否就是
+  `LEFT 9|2 / RIGHT 11|2 / APPROACH 17|1`（已抓到的样本帧是无车基线，解出全 0），
+  用 `oncar/oncar_bsd_corr.py` 做位相关性确认。
 
 ## 7. 相关脚本
 
