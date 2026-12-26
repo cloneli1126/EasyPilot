@@ -73,6 +73,9 @@ class _Fixture(unittest.TestCase):
     def make_param(self, key, data=b"capnp-bytes"):
         return _w(os.path.join(self.params, key), data)
 
+    def make_calib(self, session, fname, data=b"{}"):
+        return _w(os.path.join(self.epl, "calib", session, fname), data)
+
     def make_collector(self, **kw):
         return ec.Collector(self.realdata, self.out, swaglog_root=self.swaglog,
                             epl_root=self.epl, crash_root=self.crash,
@@ -152,6 +155,27 @@ class TestSync(_Fixture):
         self.assertEqual(sorted(os.listdir(os.path.join(self.out, "boot"))), ["00000004.zst", "00000005.zst"])
         self.assertEqual(len(os.listdir(os.path.join(self.out, "log"))), 3)
         self.assertEqual(len(os.listdir(os.path.join(self.out, "epl"))), 3)
+
+    def test_copies_calib_sessions_and_keeps_newest(self):
+        for i in range(1, 5):
+            sess = f"calib-20260101-12000{i}"
+            self.make_calib(sess, "samples.jsonl", b'{"t":0}\n')
+            self.make_calib(sess, "summary.json", b'{"state":"done"}')
+        # calib 根下的 live.json 是实时状态，不镜像进导出目录
+        _w(os.path.join(self.epl, "calib", "live.json"), b'{"state":"running"}')
+        stats = self.make_collector(keep_calib=2).sync_once()
+        self.assertEqual(stats["calib"], 4)
+        calib_out = os.path.join(self.out, "calib")
+        self.assertEqual(sorted(os.listdir(calib_out)),
+                         ["calib-20260101-120003", "calib-20260101-120004"])
+        self.assertEqual(sorted(os.listdir(os.path.join(calib_out, "calib-20260101-120004"))),
+                         ["samples.jsonl", "summary.json"])
+        self.assertFalse(os.path.exists(os.path.join(calib_out, "live.json")))
+        st = ec.dir_stats(self.out)
+        self.assertEqual(st["calib"], 4)
+        stats2 = self.make_collector(keep_calib=2).sync_once()
+        self.assertEqual(stats2["copied"], 0)
+        self.assertEqual(stats2["calib"], 0)
 
     def test_missing_sources_do_not_raise(self):
         shutil.rmtree(self.realdata)

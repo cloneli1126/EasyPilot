@@ -2,9 +2,11 @@
 
 同一局域网内直连，**不设 token**（服务只监听车机局域网地址，不暴露公网）：
 
-    GET /               → 文件列表页（单文件链接 + all.zip）
+    GET /               → 文件列表页（单文件链接 + all.zip + 原地标定动画入口）
     GET /f/<relpath>    → 下载单个文件
     GET /all.zip        → 全部打包（ZIP_STORED：rlog/qlog 本身已是 zst）
+    GET /calib/         → 原地标定的手机提示页（一页 HTML，方向盘/踏板/按键动画）
+    GET /calib/state    → 当前标定状态（读 <root 同级>/calib/live.json，epl_calibd 写）
 
 只读、只监听给定端口；不提供上传/删除。
 """
@@ -60,6 +62,31 @@ def build_zip(root: str, dest: str) -> int:
     return n
 
 
+def _load_calib_page():
+    """拿到原地标定提示页的 HTML 构造器。
+
+    openpilot 树里 epl_calib_page.py 和本文件都在 selfdrive/controls/lib/（同目录直接导入）；
+    EasyPilot 仓库里它在 src/features/calibration/，这里按相对路径兜底加载。
+    """
+    try:
+        from .epl_calib_page import calib_page_html
+        return calib_page_html
+    except ImportError:
+        pass
+    try:
+        from epl_calib_page import calib_page_html
+        return calib_page_html
+    except ImportError:
+        pass
+    import importlib.util
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        "calibration", "epl_calib_page.py")
+    spec = importlib.util.spec_from_file_location("epl_calib_page", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.calib_page_html
+
+
 def _index_html(root: str) -> bytes:
     files = list_export_files(root)
     total = sum(size for _, _, size in files)
@@ -85,7 +112,8 @@ def _index_html(root: str) -> bytes:
         "border-radius:8px;text-decoration:none}</style></head><body>"
         "<h2>EasyPilot 数据采集</h2>"
         "<div class='top'>共 %d 个文件 / %s<br><br>"
-        "<a class='zip' href='all.zip'>下载全部（zip）</a></div>"
+        "<a class='zip' href='all.zip'>下载全部（zip）</a> "
+        "<a class='zip' href='calib/'>原地标定动画提示</a></div>"
         "<table>%s</table></body></html>"
         % (len(files), human_size(total), "".join(rows))
     )
@@ -160,6 +188,19 @@ def _make_handler(server) -> type:
                 return
             if parts == ["all.zip"]:
                 self._send_zip()
+                return
+            if parts == ["calib"]:
+                self._send_bytes(200, _load_calib_page()())
+                return
+            if parts == ["calib", "state"]:
+                live = os.path.join(os.path.dirname(root), "calib", "live.json")
+                try:
+                    with open(live, "rb") as f:
+                        body = f.read()
+                except OSError:
+                    self._send_404()
+                    return
+                self._send_bytes(200, body, "application/json; charset=utf-8")
                 return
             if parts[0] == "f" and len(parts) >= 2:
                 target = resolve_inside(root, "/".join(parts[1:]))

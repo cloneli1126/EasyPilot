@@ -36,6 +36,7 @@ DEFAULT_KEEP_BOOT = 8
 DEFAULT_KEEP_LOG_FILES = 30
 DEFAULT_KEEP_EPL = 60
 DEFAULT_KEEP_CRASH = 10
+DEFAULT_KEEP_CALIB = 5                     # 原地标定会话（每场几个小文件）最多留几场
 
 PARAM_FILES = ("CarParams", "CarParamsPersistent")
 """要镜像的参数文件（/data/params/d 下就是同名文件，内容是 capnp 序列化字节）。"""
@@ -170,7 +171,7 @@ def list_export_files(root: str) -> list:
 
 def dir_stats(root: str) -> dict:
     """采集目录的摘要计数：文件数、总字节、segment 数、各分类数量。"""
-    stats = {"files": 0, "bytes": 0, "segments": 0, "boot": 0, "logs": 0, "epl": 0}
+    stats = {"files": 0, "bytes": 0, "segments": 0, "boot": 0, "logs": 0, "epl": 0, "calib": 0}
     segs = set()
     for rel, _path, size in list_export_files(root):
         stats["files"] += 1
@@ -186,6 +187,8 @@ def dir_stats(root: str) -> dict:
             stats["logs"] += 1
         elif head == "epl":
             stats["epl"] += 1
+        elif head == "calib":
+            stats["calib"] += 1
     stats["segments"] = len(segs)
     return stats
 
@@ -226,7 +229,8 @@ class Collector:
                  crash_root: str = "", params_dir: str = "",
                  max_bytes: int = DEFAULT_MAX_BYTES, keep_routes: int = DEFAULT_KEEP_ROUTES,
                  keep_boot: int = DEFAULT_KEEP_BOOT, keep_logs: int = DEFAULT_KEEP_LOG_FILES,
-                 keep_epl: int = DEFAULT_KEEP_EPL, keep_crash: int = DEFAULT_KEEP_CRASH) -> None:
+                 keep_epl: int = DEFAULT_KEEP_EPL, keep_crash: int = DEFAULT_KEEP_CRASH,
+                 keep_calib: int = DEFAULT_KEEP_CALIB) -> None:
         self.realdata = realdata
         self.root = root
         self.swaglog_root = swaglog_root
@@ -239,17 +243,19 @@ class Collector:
         self.keep_logs = keep_logs
         self.keep_epl = keep_epl
         self.keep_crash = keep_crash
+        self.keep_calib = keep_calib
 
     # ------------------------------------------------------------ 同步
 
     def sync_once(self) -> dict:
         """跑一遍全量镜像 + 配额；返回统计（不会因为某个源缺失而抛异常）。"""
         stats = {"copied": 0, "skipped": 0, "dropped": 0,
-                 "routes": 0, "boot": 0, "log": 0, "epl": 0, "crash": 0, "params": 0}
+                 "routes": 0, "boot": 0, "log": 0, "epl": 0, "crash": 0, "params": 0, "calib": 0}
         self._sync_routes(stats)
         self._sync_boot(stats)
         self._sync_logs(stats)
         self._sync_epl(stats)
+        self._sync_calib(stats)
         self._sync_crash(stats)
         self._sync_params(stats)
         stats["dropped"] = self.enforce_quota()
@@ -305,6 +311,31 @@ class Collector:
             files = files[-self.keep_epl:]
         for name, path in files:
             self._copy_count(path, os.path.join(self.root, "epl", name), stats, "epl")
+
+    def _sync_calib(self, stats: dict) -> None:
+        """原地标定会话目录 `<epl_root>/calib/<session>/` → `<root>/calib/<session>/`。
+
+        只镜像会话目录里的文件（samples.jsonl / summary.json / meta.json）；
+        `<epl_root>/calib/live.json` 是实时状态，由 27190 的 /calib/state 直接读，不镜像。
+        """
+        if not self.epl_root:
+            return
+        src_root = os.path.join(self.epl_root, "calib")
+        sessions = sorted(n for n in _safe_listdir(src_root)
+                          if not n.startswith(".") and os.path.isdir(os.path.join(src_root, n)))
+        if self.keep_calib > 0:
+            sessions = sessions[-self.keep_calib:]
+        for name in sessions:
+            sess_src = os.path.join(src_root, name)
+            for dirpath, dirnames, filenames in os.walk(sess_src):
+                dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+                for fname in sorted(filenames):
+                    if fname.startswith(".") or fname.endswith(".part"):
+                        continue
+                    src = os.path.join(dirpath, fname)
+                    rel = os.path.relpath(src, sess_src)
+                    dst = os.path.join(self.root, "calib", name, rel)
+                    self._copy_count(src, dst, stats, "calib")
 
     def _sync_crash(self, stats: dict) -> None:
         if not self.crash_root:
@@ -369,7 +400,8 @@ class Collector:
             "realdata": self.realdata,
             "limits": {"max_bytes": self.max_bytes, "keep_routes": self.keep_routes,
                        "keep_boot": self.keep_boot, "keep_logs": self.keep_logs,
-                       "keep_epl": self.keep_epl, "keep_crash": self.keep_crash},
+                       "keep_epl": self.keep_epl, "keep_crash": self.keep_crash,
+                       "keep_calib": self.keep_calib},
             "last_sync": {k: stats[k] for k in ("copied", "skipped", "dropped")},
         }
         try:

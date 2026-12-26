@@ -1,0 +1,1373 @@
+From 8edf55f8d31d022dae317e278f782b5e3b6f4196 Mon Sep 17 00:00:00 2001
+From: EasyPilot <dev@easypilot.local>
+Date: Sat, 26 Dec 2026 22:00:19 +0800
+Subject: [PATCH] =?UTF-8?q?epl:=20=E5=8E=9F=E5=9C=B0=E6=A0=87=E5=AE=9A?=
+ =?UTF-8?q?=EF=BC=88=E6=AD=A5=E9=AA=A4=E7=8A=B6=E6=80=81=E6=9C=BA=20+=20ep?=
+ =?UTF-8?q?l=5Fcalibd=20+=20=E6=89=8B=E6=9C=BA=E6=8F=90=E7=A4=BA=E9=A1=B5?=
+ =?UTF-8?q?=20+=20=E8=BE=85=E5=8A=A9=E9=9D=A2=E6=9D=BF=E5=85=A5=E5=8F=A3?=
+ =?UTF-8?q?=20+=20=E9=87=87=E9=9B=86=E5=99=A8=E9=95=9C=E5=83=8F=E4=B8=8E?=
+ =?UTF-8?q?=20/calib=20=E8=B7=AF=E7=94=B1=EF=BC=89?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ openpilot/common/params_keys.h                |   9 +
+ openpilot/selfdrive/controls/lib/epl_calib.py | 421 ++++++++++++++++
+ .../selfdrive/controls/lib/epl_calib_page.py  | 166 +++++++
+ .../selfdrive/controls/lib/epl_calibd.py      | 449 ++++++++++++++++++
+ .../selfdrive/controls/lib/epl_collector.py   |  40 +-
+ .../selfdrive/controls/lib/epl_fileserver.py  |  45 +-
+ .../selfdrive/ui/layouts/settings/assist.py   |  47 +-
+ openpilot/system/manager/process_config.py    |   1 +
+ 8 files changed, 1171 insertions(+), 7 deletions(-)
+ create mode 100644 openpilot/selfdrive/controls/lib/epl_calib.py
+ create mode 100644 openpilot/selfdrive/controls/lib/epl_calib_page.py
+ create mode 100644 openpilot/selfdrive/controls/lib/epl_calibd.py
+
+diff --git a/openpilot/common/params_keys.h b/openpilot/common/params_keys.h
+index 64a2cd8..c31057b 100644
+--- a/openpilot/common/params_keys.h
++++ b/openpilot/common/params_keys.h
+@@ -101,6 +101,15 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
+     {"EplLogUploadNow", {CLEAR_ON_MANAGER_START, BOOL}},
+     {"EplCollectorEnabled", {PERSISTENT, BOOL}},
+     {"EplCollectorPort", {PERSISTENT, INT}},
++    {"EplCalibCmd", {PERSISTENT, STRING}},
++    {"EplCalibRequest", {PERSISTENT, INT}},
++    {"EplCalibState", {CLEAR_ON_MANAGER_START, STRING}},
++    {"EplCalibStep", {CLEAR_ON_MANAGER_START, INT}},
++    {"EplCalibTotal", {CLEAR_ON_MANAGER_START, INT}},
++    {"EplCalibPrompt", {CLEAR_ON_MANAGER_START, STRING}},
++    {"EplCalibHint", {CLEAR_ON_MANAGER_START, STRING}},
++    {"EplCalibError", {CLEAR_ON_MANAGER_START, STRING}},
++    {"EplCalibSummary", {CLEAR_ON_MANAGER_START, STRING}},
+     {"EplSpeedLimit", {CLEAR_ON_MANAGER_START, INT}},
+     {"EplModelActive", {PERSISTENT, STRING}},
+     {"EplModelCatalogUrl", {PERSISTENT, STRING}},
+diff --git a/openpilot/selfdrive/controls/lib/epl_calib.py b/openpilot/selfdrive/controls/lib/epl_calib.py
+new file mode 100644
+index 0000000..8cd639d
+--- /dev/null
++++ b/openpilot/selfdrive/controls/lib/epl_calib.py
+@@ -0,0 +1,421 @@
++"""原地标定的纯逻辑：步骤表、状态机、数据摘要（零 openpilot / cereal 依赖）。
++
++需求背景见 docs/27-原地标定.md：唐 DM-i 缺少标定数据，让驾驶员按提示在原地完成
++一组动作（打方向、踩油门 / 刹车、按按键、打转向灯），采集转向角 / 驾驶员扭矩 /
++EPS 主扭矩 / 踏板 / 按键信号；设备端给摘要，导出后可用 tools/calib_analyze.py 细看。
++
++本文件只做「给定一帧 carState 采样，现在该走哪一步 / 是否安全 / 记下了什么」，
++不读 Params、不碰网络、不写文件 —— 守护进程 epl_calibd.py 负责这些 I/O。
++
++符号约定：**不假设本车 steeringAngleDeg 的左右符号**。第一次「向左打 90°」时，
++驾驶员按提示打出来的方向符号就记作 `left_sign`，后面的右打 / 满舵 / 摘要都按它换算。
++这样 DBC 符号约定错了也不会让整场标定白做。
++"""
++
++from __future__ import annotations
++
++from dataclasses import dataclass
++
++# --------------------------------------------------------------------------- 阈值
++
++MOVE_ABORT_MS = 0.5       # 车速超过 0.5 m/s（1.8 km/h）视为在移动 → 中止标定
++GAS_ABORT = 0.2           # 非 P 挡踩下油门超过 20% → 立即中止（安全断言）
++FULL_LOCK_DEG = 150.0     # 满舵判定：方向打到 150° 以上（方向盘极限一般在 400°+）
++CENTER_DEG = 10.0         # 回正判定：|转角| <= 10°
++READY_VEGO_MS = 0.1       # 准备步骤要求车速低于 0.1 m/s
++PARK_GEAR = ("park", "p")  # gearShifter 归一化后的 P 挡写法
++
++
++def is_park(gear) -> bool:
++  return str(gear).strip().lower() in PARK_GEAR
++
++
++# --------------------------------------------------------------------------- 步骤表
++
++@dataclass(frozen=True)
++class Step:
++  id: str
++  prompt: str
++  hint: str
++  kind: str             # ready / turn / center / full / gas / brake / button / blinker
++  side: int = 0         # turn/full/blinker: -1=左, +1=右（相对 left_sign）；其余 0
++  param: float = 0.0    # turn: 目标角度; center: 容差; gas/brake: 阈值
++  hold_s: float = 0.0   # 条件需要连续保持多久（秒）
++  timeout_s: float = 60.0
++
++
++STEPS = (
++  Step("ready", "准备：停在安全位置，挂 P 挡、保持车辆静止",
++       "标定全程在原地完成，车辆不能移动", "ready", hold_s=1.0, timeout_s=90.0),
++  Step("left90", "向左打方向约 90°",
++       "慢慢打，打到大概 90° 即可", "turn", side=-1, param=90.0, hold_s=0.3, timeout_s=45.0),
++  Step("center1", "把方向盘回正", "", "center", param=CENTER_DEG, hold_s=0.3, timeout_s=45.0),
++  Step("right90", "向右打方向约 90°", "", "turn", side=1, param=90.0, hold_s=0.3, timeout_s=45.0),
++  Step("center2", "把方向盘回正", "", "center", param=CENTER_DEG, hold_s=0.3, timeout_s=45.0),
++  Step("left_full", "向左打死方向，保持 2 秒",
++       "打到底后保持不动，系统会记录极限角度与扭矩", "full", side=-1, hold_s=1.5, timeout_s=45.0),
++  Step("center3", "把方向盘回正", "", "center", param=CENTER_DEG, hold_s=0.3, timeout_s=45.0),
++  Step("right_full", "向右打死方向，保持 2 秒",
++       "打到底后保持不动", "full", side=1, hold_s=1.5, timeout_s=45.0),
++  Step("center4", "把方向盘回正", "", "center", param=CENTER_DEG, hold_s=0.3, timeout_s=45.0),
++  Step("gas", "P 挡下把油门踩到一半左右，保持 1 秒",
++       "只有 P 挡才会放行油门步骤；D 挡踩油门会立即中止标定", "gas", param=0.5, hold_s=1.0, timeout_s=30.0),
++  Step("brake", "P 挡下踩住刹车，保持 1 秒", "", "brake", param=0.5, hold_s=1.0, timeout_s=30.0),
++  Step("button", "按一下方向盘上的任意按键（例如巡航 SET-）",
++       "用于确认按键信号能读到", "button", hold_s=0.0, timeout_s=30.0),
++  Step("blinker_left", "打开左转向灯，再关掉", "打一下左转向灯杆即可", "blinker", side=-1, hold_s=0.0, timeout_s=30.0),
++  Step("blinker_right", "打开右转向灯，再关掉", "", "blinker", side=1, hold_s=0.0, timeout_s=30.0),
++)
++
++STEP_BY_ID = {s.id: s for s in STEPS}
++
++
++# --------------------------------------------------------------------------- 采样
++
++def sample_from_car_state(cs, t: float) -> dict:
++  """capnp CarState（或测试里的假对象）→ 一帧标定采样。
++
++  只取标定用得到的字段：转角 / 驾驶员扭矩 / EPS 主扭矩 / 踏板 / 挡位 / 车速 /
++  转向灯 / 按键事件名。
++  """
++  buttons = []
++  try:
++    for ev in cs.buttonEvents:
++      buttons.append(str(ev.type))
++  except Exception:
++    pass
++  return {
++    "t": round(float(t), 3),
++    "v_ego": float(cs.vEgo),
++    "gear": str(cs.gearShifter),
++    "steer_deg": float(cs.steeringAngleDeg),
++    "driver_torque": float(cs.steeringTorque),
++    "eps_torque": float(cs.steeringTorqueEps),
++    "gas": float(cs.gas),
++    "brake": float(cs.brake),
++    "left_blinker": bool(cs.leftBlinker),
++    "right_blinker": bool(cs.rightBlinker),
++    "buttons": buttons,
++  }
++
++
++def make_sample(t: float = 0.0, **kw) -> dict:
++  """测试/回放用的采样构造器：只给关心的字段，其余取默认值。"""
++  base = {
++    "t": round(float(t), 3),
++    "v_ego": 0.0,
++    "gear": "park",
++    "steer_deg": 0.0,
++    "driver_torque": 0.0,
++    "eps_torque": 0.0,
++    "gas": 0.0,
++    "brake": 0.0,
++    "left_blinker": False,
++    "right_blinker": False,
++    "buttons": [],
++  }
++  base.update(kw)
++  return base
++
++
++# --------------------------------------------------------------------------- 会话状态机
++
++class CalibSession:
++  """一次原地标定会话：update(sample) 推进；危险动作立即进入 aborted。"""
++
++  def __init__(self, started_wall: float = 0.0):
++    self.started_wall = float(started_wall)
++    self.state = "running"          # running / done / aborted
++    self.index = 0
++    self.error = ""
++    self.left_sign = 0              # +1 / -1：本车「向左」对应的 steeringAngleDeg 符号；0=未定
++    self.first_t = None
++    self.last_t = None
++    self.samples = 0
++    self._step_started_t = None
++    self._cond_since = None
++    self._seen_blinker = False
++    self._step_times = []           # [(step_id, started_t, completed_t)]
++    self.meas = {
++      "left90_driver_torque": 0.0, "left90_eps_torque": 0.0,
++      "right90_driver_torque": 0.0, "right90_eps_torque": 0.0,
++      "left_full_driver_torque": 0.0, "left_full_eps_torque": 0.0,
++      "right_full_driver_torque": 0.0, "right_full_eps_torque": 0.0,
++      "gas_max": 0.0, "brake_max": 0.0,
++      "buttons": [], "blinker_left": False, "blinker_right": False,
++    }
++
++  # ------------------------------------------------------------ 只读属性
++
++  @property
++  def step(self):
++    return STEPS[self.index] if self.index < len(STEPS) else None
++
++  @property
++  def step_id(self) -> str:
++    s = self.step
++    return s.id if s is not None else "done"
++
++  @property
++  def prompt(self) -> str:
++    s = self.step
++    return s.prompt if s is not None else "标定完成"
++
++  @property
++  def hint(self) -> str:
++    s = self.step
++    return s.hint if s is not None else ""
++
++  @property
++  def total(self) -> int:
++    return len(STEPS)
++
++  @property
++  def progress(self) -> float:
++    return min(1.0, self.index / float(len(STEPS)))
++
++  # ------------------------------------------------------------ 推进
++
++  def stop(self) -> str:
++    """用户主动停止。"""
++    if self.state == "running":
++      return self._abort("用户停止")
++    return self.state
++
++  def _abort(self, reason: str) -> str:
++    self.state = "aborted"
++    self.error = reason
++    return self.state
++
++  def update(self, sample: dict) -> str:
++    if self.state != "running":
++      return self.state
++
++    t = float(sample.get("t", 0.0))
++    if self.first_t is None:
++      self.first_t = t
++    self.last_t = t
++    self.samples += 1
++
++    # ---- 安全断言（任何步骤都生效）
++    v_ego = float(sample.get("v_ego", 0.0))
++    if abs(v_ego) > MOVE_ABORT_MS:
++      return self._abort(f"车辆在移动（{abs(v_ego) * 3.6:.1f} km/h），已中止标定")
++    gear = sample.get("gear", "")
++    gas = float(sample.get("gas", 0.0))
++    if not is_park(gear) and gas > GAS_ABORT:
++      return self._abort("检测到非 P 挡踩油门，已中止标定")
++
++    step = self.step
++    if step is None:
++      self.state = "done"
++      return self.state
++    if self._step_started_t is None:
++      self._step_started_t = t
++    if t - self._step_started_t > step.timeout_s:
++      return self._abort(f"步骤超时：{step.prompt}")
++
++    steer = float(sample.get("steer_deg", 0.0))
++    driver = float(sample.get("driver_torque", 0.0))
++    eps = float(sample.get("eps_torque", 0.0))
++
++    # 满舵步骤里持续记录该方向的扭矩峰值（不只记最后一帧）
++    if step.kind == "full" and self.left_sign:
++      d = steer * self.left_sign
++      if (step.side < 0 and d >= FULL_LOCK_DEG) or (step.side > 0 and d <= -FULL_LOCK_DEG):
++        key = "left" if step.side < 0 else "right"
++        self.meas[f"{key}_full_driver_torque"] = max(self.meas[f"{key}_full_driver_torque"], abs(driver))
++        self.meas[f"{key}_full_eps_torque"] = max(self.meas[f"{key}_full_eps_torque"], abs(eps))
++
++    # 油门 / 刹车：整个步骤里记最大值（只在 P 挡时）
++    if step.kind == "gas" and is_park(gear):
++      self.meas["gas_max"] = max(self.meas["gas_max"], gas)
++    if step.kind == "brake" and is_park(gear):
++      self.meas["brake_max"] = max(self.meas["brake_max"], float(sample.get("brake", 0.0)))
++
++    cond = self._step_condition(step, sample)
++    if cond:
++      if self._cond_since is None:
++        self._cond_since = t
++      if t - self._cond_since >= step.hold_s - 1e-9:
++        return self._complete_step(step, t, sample)
++    else:
++      self._cond_since = None
++    return self.state
++
++  def _step_condition(self, step: Step, sample: dict) -> bool:
++    kind = step.kind
++    steer = float(sample.get("steer_deg", 0.0))
++    gear = sample.get("gear", "")
++
++    if kind == "ready":
++      return is_park(gear) and abs(float(sample.get("v_ego", 0.0))) < READY_VEGO_MS
++
++    if kind == "turn":
++      if step.side < 0 and self.left_sign == 0:
++        # 第一次向左打：本车符号未知，按幅值判定，完成时再记下符号
++        return abs(steer) >= step.param
++      d = steer * (self.left_sign or 1)
++      return d >= step.param if step.side < 0 else d <= -step.param
++
++    if kind == "center":
++      d = steer * (self.left_sign or 1)
++      return abs(d) <= step.param
++
++    if kind == "full":
++      if not self.left_sign:
++        return False
++      d = steer * self.left_sign
++      return d >= FULL_LOCK_DEG if step.side < 0 else d <= -FULL_LOCK_DEG
++
++    if kind == "gas":
++      return is_park(gear) and float(sample.get("gas", 0.0)) >= step.param
++
++    if kind == "brake":
++      return is_park(gear) and float(sample.get("brake", 0.0)) >= step.param
++
++    if kind == "button":
++      return len(sample.get("buttons") or []) > 0
++
++    if kind == "blinker":
++      on = bool(sample.get("left_blinker" if step.side < 0 else "right_blinker"))
++      if on:
++        self._seen_blinker = True
++        if step.side < 0:
++          self.meas["blinker_left"] = True
++        else:
++          self.meas["blinker_right"] = True
++        return False
++      return self._seen_blinker
++
++    return False
++
++  def _complete_step(self, step: Step, t: float, sample: dict) -> str:
++    steer = float(sample.get("steer_deg", 0.0))
++    if step.id == "left90":
++      self.left_sign = 1 if steer > 0 else -1
++      self.meas["left90_driver_torque"] = float(sample.get("driver_torque", 0.0))
++      self.meas["left90_eps_torque"] = float(sample.get("eps_torque", 0.0))
++    elif step.id == "right90":
++      self.meas["right90_driver_torque"] = float(sample.get("driver_torque", 0.0))
++      self.meas["right90_eps_torque"] = float(sample.get("eps_torque", 0.0))
++    elif step.id == "button":
++      seen = list(self.meas["buttons"])
++      for b in (sample.get("buttons") or []):
++        if b not in seen:
++          seen.append(b)
++      self.meas["buttons"] = seen
++
++    self._step_times.append((step.id, self._step_started_t, t))
++    self.index += 1
++    self._step_started_t = None
++    self._cond_since = None
++    self._seen_blinker = False
++    if self.index >= len(STEPS):
++      self.state = "done"
++    return self.state
++
++  # ------------------------------------------------------------ 输出
++
++  def measurements(self) -> dict:
++    out = dict(self.meas)
++    out["buttons"] = list(self.meas["buttons"])
++    return out
++
++  def summary(self, samples=None) -> dict:
++    """会话摘要：会话状态 + 采样分析（转角 / 摩擦粗估）+ 各步骤测量值。"""
++    out = {
++      "version": 1,
++      "state": self.state,
++      "error": self.error,
++      "steps_done": self.index,
++      "steps_total": len(STEPS),
++      "left_sign": self.left_sign,
++      "step_times": [list(x) for x in self._step_times],
++    }
++    out.update(analyze_samples(samples or [], left_sign=self.left_sign))
++    out.update(self.measurements())
++    out["duration_s"] = round(max(0.0, (self.last_t or 0.0) - (self.first_t or 0.0)), 2)
++    return out
++
++
++# --------------------------------------------------------------------------- 采样分析（设备端摘要 / PC 工具共用）
++
++def _friction_est(samples: list, left_sign: int, target: float = 90.0):
++  """力矩-转角滞回粗估摩擦扭矩：同一角度「往外打」与「往回回」的驾驶员扭矩差的一半。
++
++  只是粗估（受 EPS 助力曲线、打方向速度影响），给标定一个量级参考；样本不足返回 None。
++  """
++  out_vals = []
++  in_vals = []
++  prev_d = None
++  for s in samples:
++    d = float(s.get("steer_deg", 0.0)) * left_sign
++    if prev_d is not None:
++      a, b = abs(prev_d), abs(d)
++      if a < target <= b:
++        out_vals.append(abs(float(s.get("driver_torque", 0.0))))
++      elif a >= target > b:
++        in_vals.append(abs(float(s.get("driver_torque", 0.0))))
++    prev_d = d
++  if not out_vals or not in_vals:
++    return None
++  est = (sum(out_vals) / len(out_vals) - sum(in_vals) / len(in_vals)) / 2.0
++  return round(est, 2) if est > 0 else None
++
++
++def analyze_samples(samples, left_sign: int = 0) -> dict:
++  """从采样序列算转角量程与摩擦粗估。left_sign=0 时按第一次 |转角|>=90 自动推断。"""
++  samples = list(samples)
++  if not samples:
++    return {"samples": 0, "duration_s": 0.0, "left_sign": left_sign,
++            "steer_left_deg": 0.0, "steer_right_deg": 0.0, "steer_range_deg": 0.0,
++            "friction_est": None}
++  if not left_sign:
++    left_sign = 1
++    for s in samples:
++      v = float(s.get("steer_deg", 0.0))
++      if abs(v) >= 90.0:
++        left_sign = 1 if v > 0 else -1
++        break
++  max_left = 0.0
++  max_right = 0.0
++  for s in samples:
++    d = float(s.get("steer_deg", 0.0)) * left_sign
++    if d > max_left:
++      max_left = d
++    if -d > max_right:
++      max_right = -d
++  t0 = float(samples[0].get("t", 0.0))
++  t1 = float(samples[-1].get("t", t0))
++  return {
++    "samples": len(samples),
++    "duration_s": round(max(0.0, t1 - t0), 2),
++    "left_sign": left_sign,
++    "steer_left_deg": round(max_left, 1),
++    "steer_right_deg": round(max_right, 1),
++    "steer_range_deg": round(max_left + max_right, 1),
++    "friction_est": _friction_est(samples, left_sign),
++  }
++
++
++def human_summary(summary: dict) -> str:
++  """摘要 → 一行中文（设置页 / 日志用）。没有可展示内容返回空串。"""
++  def num(key, default=0.0):
++    v = summary.get(key, default)
++    return float(v) if isinstance(v, (int, float)) else default
++
++  parts = []
++  if num("steer_left_deg") or num("steer_right_deg"):
++    parts.append(f"左 {num('steer_left_deg'):.0f}° / 右 {num('steer_right_deg'):.0f}°")
++  td_l, td_r = num("left_full_driver_torque"), num("right_full_driver_torque")
++  if td_l or td_r:
++    parts.append(f"满舵扭矩 左 {td_l:.1f} / 右 {td_r:.1f}")
++  if num("gas_max"):
++    parts.append(f"油门 {num('gas_max') * 100:.0f}%")
++  btns = summary.get("buttons") or []
++  if btns:
++    parts.append("按键 " + "/".join(str(b) for b in btns[:3]))
++  if summary.get("friction_est") is not None:
++    parts.append(f"摩擦≈{float(summary['friction_est']):.2f}")
++  return " · ".join(parts)
+diff --git a/openpilot/selfdrive/controls/lib/epl_calib_page.py b/openpilot/selfdrive/controls/lib/epl_calib_page.py
+new file mode 100644
+index 0000000..1f26124
+--- /dev/null
++++ b/openpilot/selfdrive/controls/lib/epl_calib_page.py
+@@ -0,0 +1,166 @@
++"""原地标定的手机提示页（一页 HTML，零外部依赖，由采集器 27190 的 /calib/ 提供）。
++
++为什么不用 three.js CDN：车机局域网经常没有外网，CDN 加载不到就白屏；这里用 Canvas 2D
++画一个带阴影的 3D 透视方向盘（轮缘 + 三根辐条 + 红色 12 点标记），按 `/calib/state`
++（即 `<easypilot>/calib/live.json`）里的 `step_id` 平滑转到目标角度，油门/刹车/按键/
++转向灯步骤分别画踏板条 / 按键脉冲 / 闪烁箭头。
++
++页面每 400 ms 轮询一次相对路径 `state`，只读、无交互、无上传。
++"""
++
++CALIB_PAGE_HTML = """<!doctype html>
++<html lang="zh-CN"><head><meta charset="utf-8">
++<meta name="viewport" content="width=device-width,initial-scale=1">
++<title>EasyPilot 原地标定</title>
++<style>
++ body{margin:0;background:#0d1014;color:#e8eaed;font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif}
++ .wrap{max-width:520px;margin:0 auto;padding:18px 16px 32px}
++ .bar{display:flex;justify-content:space-between;font-size:14px;color:#8a93a0;margin-bottom:6px}
++ .prog{height:6px;background:#1c2128;border-radius:3px;overflow:hidden;margin-bottom:16px}
++ .prog i{display:block;height:100%;width:0;background:#3b82f6;transition:width .3s}
++ h1{font-size:26px;line-height:1.35;margin:8px 0 4px;text-align:center;min-height:72px}
++ .hint{font-size:15px;color:#9aa4b2;text-align:center;min-height:22px;margin-bottom:8px}
++ canvas{display:block;margin:0 auto;max-width:100%}
++ .err{color:#ff6b6b;text-align:center;font-size:16px;margin-top:10px;min-height:22px}
++ .meta{color:#5c6673;font-size:12px;text-align:center;margin-top:14px}
++</style></head><body>
++<div class="wrap">
++ <div class="bar"><span id="step">等待开始…</span><span id="state"></span></div>
++ <div class="prog"><i id="pbar"></i></div>
++ <h1 id="prompt">请先在车机「设置 → 辅助 → 原地标定」里点「开始标定」</h1>
++ <div class="hint" id="hint"></div>
++ <canvas id="cv" width="420" height="420"></canvas>
++ <div class="err" id="err"></div>
++ <div class="meta" id="meta"></div>
++</div>
++<script>
++const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
++const TARGET = {ready:0, left90:-90, center1:0, right90:90, center2:0, left_full:-450,
++                center3:0, right_full:450, center4:0, gas:0, brake:0, button:0,
++                blinker_left:0, blinker_right:0, done:0};
++let live = null, shown = 0;
++const t0 = performance.now();
++function rr(x, y, w, h, r) {
++  ctx.beginPath();
++  ctx.moveTo(x + r, y); ctx.lineTo(x + w - r, y); ctx.quadraticCurveTo(x + w, y, x + w, y + r);
++  ctx.lineTo(x + w, y + h - r); ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
++  ctx.lineTo(x + r, y + h); ctx.quadraticCurveTo(x, y + h, x, y + h - r);
++  ctx.lineTo(x, y + r); ctx.quadraticCurveTo(x, y, x + r, y);
++  ctx.closePath();
++}
++async function poll() {
++  try {
++    const r = await fetch('state', {cache: 'no-store'});
++    if (r.ok) live = await r.json();
++  } catch (e) {}
++}
++function drawWheel(angleDeg) {
++  const W = cv.width, H = cv.height, cx = W / 2, cy = H / 2 - 6, R = 150;
++  ctx.clearRect(0, 0, W, H);
++  // 地面阴影（压扁的椭圆，暗示 3D 透视）
++  ctx.save(); ctx.translate(cx, cy + 152); ctx.scale(1, 0.22);
++  ctx.beginPath(); ctx.arc(0, 0, R * 0.85, 0, Math.PI * 2);
++  ctx.fillStyle = 'rgba(0,0,0,.45)'; ctx.fill(); ctx.restore();
++
++  ctx.save(); ctx.translate(cx, cy); ctx.rotate(angleDeg * Math.PI / 180);
++  // 轮缘两层模拟厚度
++  ctx.lineWidth = 30; ctx.strokeStyle = '#2a3038';
++  ctx.beginPath(); ctx.arc(0, 0, R, 0, Math.PI * 2); ctx.stroke();
++  ctx.lineWidth = 22; ctx.strokeStyle = '#3d4652';
++  ctx.beginPath(); ctx.arc(0, 0, R, 0, Math.PI * 2); ctx.stroke();
++  ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(255,255,255,.12)';
++  ctx.beginPath(); ctx.arc(0, 0, R + 13, 0, Math.PI * 2); ctx.stroke();
++  // 三根辐条
++  for (const a of [-Math.PI / 2, Math.PI / 6, Math.PI * 5 / 6]) {
++    ctx.save(); ctx.rotate(a + Math.PI / 2);
++    ctx.fillStyle = '#4a5563';
++    ctx.beginPath();
++    ctx.moveTo(-16, -R + 10); ctx.lineTo(16, -R + 10);
++    ctx.lineTo(26, -34); ctx.lineTo(-26, -34);
++    ctx.closePath(); ctx.fill();
++    ctx.restore();
++  }
++  // 中心
++  ctx.beginPath(); ctx.arc(0, 0, 46, 0, Math.PI * 2); ctx.fillStyle = '#222831'; ctx.fill();
++  ctx.beginPath(); ctx.arc(0, 0, 40, 0, Math.PI * 2); ctx.fillStyle = '#4a5563'; ctx.fill();
++  ctx.fillStyle = '#9aa4b2'; ctx.font = 'bold 22px system-ui';
++  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
++  ctx.fillText('EP', 0, 1);
++  // 12 点红色标记，让旋转一眼可见
++  ctx.fillStyle = '#ef4444';
++  rr(-7, -R - 16, 14, 30, 5); ctx.fill();
++  ctx.restore();
++
++  ctx.fillStyle = '#9aa4b2'; ctx.font = '14px system-ui';
++  ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
++  ctx.fillText((angleDeg >= 0 ? '+' : '') + Math.round(angleDeg) + '°', cx, H - 6);
++}
++function drawPedal(t, label, color) {
++  const W = cv.width, H = cv.height, x = W / 2 - 95, y = 150, w = 190, h = 28;
++  const k = 0.55 + 0.45 * Math.sin(t / 450);
++  ctx.clearRect(0, 0, W, H);
++  ctx.fillStyle = '#1c2128'; rr(x, y, w, h, 14); ctx.fill();
++  ctx.fillStyle = color; rr(x, y, Math.max(28, w * k), h, 14); ctx.fill();
++  ctx.fillStyle = '#e8eaed'; ctx.font = 'bold 24px system-ui';
++  ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
++  ctx.fillText(label, W / 2, 230);
++}
++function drawButton(t) {
++  const W = cv.width, H = cv.height, cx = W / 2, cy = H / 2 - 10;
++  const k = (Math.sin(t / 300) + 1) / 2;
++  ctx.clearRect(0, 0, W, H);
++  ctx.beginPath(); ctx.arc(cx, cy, 72 + 14 * k, 0, Math.PI * 2);
++  ctx.strokeStyle = 'rgba(59,130,246,' + (0.35 + 0.5 * k) + ')'; ctx.lineWidth = 8; ctx.stroke();
++  ctx.beginPath(); ctx.arc(cx, cy, 62, 0, Math.PI * 2);
++  ctx.fillStyle = '#2a3038'; ctx.fill();
++  ctx.fillStyle = '#e8eaed'; ctx.font = 'bold 26px system-ui';
++  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
++  ctx.fillText('按键', cx, cy);
++}
++function drawBlinker(t, left) {
++  const W = cv.width, H = cv.height, cx = W / 2, cy = H / 2 - 10;
++  ctx.clearRect(0, 0, W, H);
++  if (Math.floor(t / 420) % 2 === 0) {
++    ctx.fillStyle = '#22c55e'; ctx.font = 'bold 130px system-ui';
++    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
++    ctx.fillText(left ? '\\u2190' : '\\u2192', cx, cy);
++  }
++  ctx.fillStyle = '#5c6673'; ctx.font = '16px system-ui';
++  ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
++  ctx.fillText('转向灯', cx, H - 24);
++}
++function render() {
++  const now = performance.now(), t = now - t0;
++  const state = (live && live.state) || 'idle';
++  const id = (live && live.step_id) || 'idle';
++  document.getElementById('prompt').textContent =
++    (live && live.prompt) || '请先在车机「设置 → 辅助 → 原地标定」里点「开始标定」';
++  document.getElementById('hint').textContent = (live && live.hint) || '';
++  document.getElementById('err').textContent = (live && live.error) || '';
++  document.getElementById('state').textContent =
++    ({running: '进行中', done: '已完成', aborted: '已中止', idle: ''})[state] || '';
++  const step = (live && live.step) || 0, total = (live && live.total) || 1;
++  document.getElementById('step').textContent =
++    state === 'running' ? ('步骤 ' + (step + 1) + ' / ' + total)
++      : (state === 'done' ? '全部步骤完成' : (state === 'aborted' ? '标定已中止' : '等待开始'));
++  document.getElementById('pbar').style.width =
++    Math.round(100 * (state === 'done' ? 1 : step / total)) + '%';
++  document.getElementById('meta').textContent = (live && live.session) ? ('会话 ' + live.session) : '';
++
++  const target = (id in TARGET) ? TARGET[id] : 0;
++  shown += (target - shown) * 0.14;
++  if (id === 'gas') drawPedal(t, '油门', '#f59e0b');
++  else if (id === 'brake') drawPedal(t, '刹车', '#ef4444');
++  else if (id === 'button') drawButton(t);
++  else if (id === 'blinker_left') drawBlinker(t, true);
++  else if (id === 'blinker_right') drawBlinker(t, false);
++  else drawWheel(shown);
++  requestAnimationFrame(render);
++}
++setInterval(poll, 400); poll(); render();
++</script></body></html>
++"""
++
++
++def calib_page_html() -> bytes:
++  return CALIB_PAGE_HTML.encode("utf-8")
+diff --git a/openpilot/selfdrive/controls/lib/epl_calibd.py b/openpilot/selfdrive/controls/lib/epl_calibd.py
+new file mode 100644
+index 0000000..8136caf
+--- /dev/null
++++ b/openpilot/selfdrive/controls/lib/epl_calibd.py
+@@ -0,0 +1,449 @@
++"""EasyPilot 原地标定守护进程（manager 进程名 epl_calibd，always_run）。
++
++状态机与步骤表在 epl_calib.py（纯逻辑）；这里只做 I/O：
++
++  * 读 `EplCalibRequest`（序号）+ `EplCalibCmd`（start / stop）
++  * 订阅 carState，把每帧转成采样喂给 CalibSession
++  * 采样落盘 `<easypilot>/calib/<session>/samples.jsonl`（约 20 Hz 抽稀，按键帧必记）
++  * 结束写 `summary.json` / `meta.json`；实时写 `<easypilot>/calib/live.json` 给手机
++    提示页（27190 的 /calib/ 页每 400 ms 轮询 /calib/state）
++  * 状态写 Params（EplCalibState/Step/Total/Prompt/Hint/Error/Summary）给设置页显示
++
++数据导出复用数据采集器的只读 HTTP 服务（27190）：采集器会把 `calib/` 会话目录镜像进
++导出目录（见 epl_collector.Collector._sync_calib），所以标定导出前需要打开「数据采集器」。
++
++命令行（排查/测试）：
++  python3 -m openpilot.selfdrive.controls.lib.epl_calibd --once
++  python3 -m openpilot.selfdrive.controls.lib.epl_calibd --replay samples.jsonl
++  python3 -m openpilot.selfdrive.controls.lib.epl_calibd --once --root D:/tmp/epl
++"""
++
++import argparse
++import json
++import os
++import sys
++import time
++
++try:
++  from .epl_calib import STEPS, CalibSession, analyze_samples, human_summary, sample_from_car_state
++except ImportError:                      # 平铺进 selfdrive/controls/lib 之后的导入方式
++  from epl_calib import STEPS, CalibSession, analyze_samples, human_summary, sample_from_car_state
++
++CALIB_SUBDIR = "calib"
++LIVE_NAME = "live.json"
++SAMPLES_NAME = "samples.jsonl"
++SUMMARY_NAME = "summary.json"
++META_NAME = "meta.json"
++
++TICK_INTERVAL_S = 0.2        # 守护轮询间隔
++CMD_POLL_PERIOD_S = 0.5      # 读 EplCalibRequest/EplCalibCmd 的周期
++SAMPLE_WRITE_PERIOD_S = 0.05  # 采样落盘抽稀到约 20 Hz
++
++
++# --------------------------------------------------------------------------- 参数读写
++
++def read_str(params, key: str) -> str:
++  try:
++    v = params.get(key)
++  except Exception:
++    return ""
++  if v is None:
++    return ""
++  if isinstance(v, (bytes, bytearray)):
++    return v.decode("utf-8", "replace").strip()
++  return str(v).strip()
++
++
++def read_int(params, key: str, default: int = 0) -> int:
++  try:
++    return int(read_str(params, key) or default)
++  except ValueError:
++    return default
++
++
++# --------------------------------------------------------------------------- 路径
++
++def _load_hardware():
++  try:
++    from openpilot.common.hardware import HARDWARE     # openpilot 1.0
++    return HARDWARE
++  except Exception:
++    pass
++  try:
++    from openpilot.system.hardware import HARDWARE     # openpilot 0.10.x
++    return HARDWARE
++  except Exception:
++    return None
++
++
++def default_paths() -> dict:
++  """easypilot 根目录；可用环境变量 EPL_EPL_ROOT / EPL_REALDATA 覆盖（测试用）。"""
++  realdata = os.environ.get("EPL_REALDATA", "").strip()
++  if not realdata:
++    hard = _load_hardware()
++    try:
++      realdata = hard.log_root().rstrip("/") if hard is not None else ""
++    except Exception:
++      realdata = ""
++  realdata = realdata or "/data/media/0/realdata"
++  easypilot = os.environ.get("EPL_EPL_ROOT", "").strip() \
++    or os.path.join(os.path.dirname(realdata), "easypilot")
++  return {"realdata": realdata, "epl_root": easypilot,
++          "calib_root": os.path.join(easypilot, CALIB_SUBDIR)}
++
++
++def _wall() -> float:
++  return time.time()
++
++
++def _write_json(path: str, obj: dict) -> None:
++  """原子写 JSON（先 .part 再 replace）。"""
++  try:
++    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
++    tmp = path + ".part"
++    with open(tmp, "w", encoding="utf-8") as f:
++      json.dump(obj, f, ensure_ascii=False, indent=1)
++    os.replace(tmp, path)
++  except OSError:
++    pass
++
++
++def _load_messaging():
++  try:
++    from openpilot.cereal import messaging     # openpilot 1.0
++    return messaging
++  except Exception:
++    pass
++  try:
++    from cereal import messaging               # openpilot 0.10.x
++    return messaging
++  except Exception:
++    return None
++
++
++# --------------------------------------------------------------------------- 守护
++
++class CalibDaemon:
++  """一次 tick：处理开始/停止命令 → 取一帧采样 → 推进状态机 → 落盘 / 发布参数。"""
++
++  def __init__(self, params, paths: dict = None, sample_source=None, log=None) -> None:
++    self.params = params
++    self.paths = paths or default_paths()
++    self.calib_root = self.paths.get("calib_root") or os.path.join(self.paths["epl_root"], CALIB_SUBDIR)
++    self._sample_source = sample_source      # callable(now) -> sample dict | None（测试注入）
++    self._log = log or (lambda _msg: None)
++    self._messaging = None
++    self._sm = None
++    self._session = None
++    self._session_id = ""
++    self._session_dir = ""
++    self._samples = []
++    self._samples_fp = None
++    self._last_write_t = None
++    self._last_req = read_int(params, "EplCalibRequest", 0)
++    self._published = {}
++    self._next_cmd_poll = 0.0
++
++  # ------------------------------------------------------------ 一个 tick
++
++  def tick(self, now: float = None) -> None:
++    now = time.monotonic() if now is None else now
++    if now >= self._next_cmd_poll:
++      self._next_cmd_poll = now + CMD_POLL_PERIOD_S
++      self._poll_cmd()
++
++    if self._session is None:
++      self._publish_idle()
++      return
++    if self._session.state != "running":
++      return
++
++    sample = self._next_sample(now)
++    if sample is None:
++      return
++
++    prev_index = self._session.index
++    prev_state = self._session.state
++    self._session.update(sample)
++    self._append_sample(sample)
++
++    if self._session.state != prev_state:
++      self._finalize()
++    elif self._session.index != prev_index:
++      self._publish_session()
++      self._write_live()
++
++  # ------------------------------------------------------------ 命令
++
++  def _poll_cmd(self) -> None:
++    req = read_int(self.params, "EplCalibRequest", 0)
++    if req == self._last_req:
++      return
++    self._last_req = req
++    cmd = read_str(self.params, "EplCalibCmd").lower()
++    if cmd == "start":
++      self.start()
++    elif cmd == "stop":
++      self.stop()
++
++  def start(self) -> None:
++    if self._session is not None and self._session.state == "running":
++      return
++    self._session = CalibSession(started_wall=_wall())
++    base = os.path.join(self.calib_root, time.strftime("calib-%Y%m%d-%H%M%S", time.localtime()))
++    sess_dir, n = base, 1
++    while os.path.exists(sess_dir):
++      n += 1
++      sess_dir = f"{base}-{n}"
++    self._session_id = os.path.basename(sess_dir)
++    self._session_dir = sess_dir
++    try:
++      os.makedirs(sess_dir, exist_ok=True)
++      self._samples_fp = open(os.path.join(sess_dir, SAMPLES_NAME), "w", encoding="utf-8")
++    except OSError as e:
++      self._log(f"cannot create session dir: {e}")
++      self._samples_fp = None
++    self._samples = []
++    self._last_write_t = None
++    self._publish_session()
++    self._write_live()
++    self._log(f"session started {self._session_id}")
++
++  def stop(self) -> None:
++    if self._session is None or self._session.state != "running":
++      return
++    self._session.stop()
++    self._finalize()
++
++  # ------------------------------------------------------------ 采样
++
++  def _next_sample(self, now: float):
++    if self._sample_source is not None:
++      return self._sample_source(now)
++    msg = self._recv_car_state()
++    if msg is None:
++      return None
++    try:
++      cs = msg.carState
++    except Exception:
++      return None
++    return sample_from_car_state(cs, now)
++
++  def _recv_car_state(self):
++    if self._messaging is None:
++      self._messaging = _load_messaging()
++    if self._messaging is None:
++      return None
++    if self._sm is None:
++      try:
++        self._sm = self._messaging.sub_sock("carState", conflate=True)
++      except Exception:
++        return None
++    try:
++      return self._messaging.recv_sock(self._sm)
++    except Exception:
++      return None
++
++  def _append_sample(self, sample: dict) -> None:
++    if self._samples_fp is None:
++      return
++    t = float(sample.get("t", 0.0))
++    buttons = sample.get("buttons") or []
++    if self._last_write_t is not None and not buttons \
++        and (t - self._last_write_t) < SAMPLE_WRITE_PERIOD_S:
++      return
++    self._last_write_t = t
++    self._samples.append(sample)
++    try:
++      self._samples_fp.write(json.dumps(sample, ensure_ascii=False, separators=(",", ":")) + "\n")
++      self._samples_fp.flush()
++    except OSError:
++      pass
++
++  # ------------------------------------------------------------ 结束 / 落盘
++
++  def _finalize(self) -> None:
++    sess = self._session
++    if sess is None:
++      return
++    if self._samples_fp is not None:
++      try:
++        self._samples_fp.flush()
++        self._samples_fp.close()
++      except Exception:
++        pass
++      self._samples_fp = None
++
++    summary = sess.summary(self._samples)
++    summary["session"] = self._session_id
++    summary["started_at"] = round(sess.started_wall, 3)
++    summary["ended_at"] = round(_wall(), 3)
++    summary["samples_written"] = len(self._samples)
++    if self._session_dir:
++      _write_json(os.path.join(self._session_dir, SUMMARY_NAME), summary)
++      _write_json(os.path.join(self._session_dir, META_NAME), {
++        "version": 1,
++        "session": self._session_id,
++        "state": sess.state,
++        "steps_total": sess.total,
++        "steps_done": sess.index,
++        "samples": len(self._samples),
++        "error": sess.error,
++        "started_at": summary["started_at"],
++        "ended_at": summary["ended_at"],
++      })
++    self._publish_session()
++    self._write_live()
++    self._log(f"session {sess.state} {self._session_id}: {sess.error or 'ok'}")
++
++  def close(self) -> None:
++    if self._samples_fp is not None:
++      try:
++        self._samples_fp.close()
++      except Exception:
++        pass
++      self._samples_fp = None
++
++  # ------------------------------------------------------------ Params / live.json
++
++  def _put_many(self, kv: dict) -> None:
++    for key, val in kv.items():
++      if self._published.get(key) == val:
++        continue
++      self._published[key] = val
++      try:
++        self.params.put(key, val)
++      except Exception:
++        pass
++
++  def _publish_idle(self) -> None:
++    self._put_many({
++      "EplCalibState": "idle",
++      "EplCalibStep": 0,
++      "EplCalibTotal": len(STEPS),
++      "EplCalibPrompt": "",
++      "EplCalibHint": "",
++      "EplCalibError": "",
++      "EplCalibSummary": "",
++    })
++
++  def _publish_session(self) -> None:
++    sess = self._session
++    if sess is None:
++      self._publish_idle()
++      return
++    summary_text = ""
++    if sess.state in ("done", "aborted"):
++      summary_text = human_summary(sess.summary(self._samples))
++    self._put_many({
++      "EplCalibState": sess.state,
++      "EplCalibStep": sess.index,
++      "EplCalibTotal": sess.total,
++      "EplCalibPrompt": sess.prompt,
++      "EplCalibHint": sess.hint,
++      "EplCalibError": sess.error,
++      "EplCalibSummary": summary_text,
++    })
++
++  def _write_live(self) -> None:
++    sess = self._session
++    live = {
++      "state": sess.state if sess is not None else "idle",
++      "step": sess.index if sess is not None else 0,
++      "total": sess.total if sess is not None else len(STEPS),
++      "step_id": sess.step_id if sess is not None else "idle",
++      "prompt": sess.prompt if sess is not None else "",
++      "hint": sess.hint if sess is not None else "",
++      "error": sess.error if sess is not None else "",
++      "session": self._session_id if sess is not None else "",
++      "updated_at": round(_wall(), 3),
++    }
++    _write_json(os.path.join(self.calib_root, LIVE_NAME), live)
++
++
++# --------------------------------------------------------------------------- 离线回放
++
++def replay_samples(samples: list) -> dict:
++  """把一段 samples 喂给状态机，返回 summary（PC 端离线回放 / 测试用）。"""
++  sess = CalibSession()
++  for s in samples:
++    sess.update(s)
++    if sess.state != "running":
++      break
++  return sess.summary(samples)
++
++
++def replay_file(path: str) -> dict:
++  samples = []
++  with open(path, "r", encoding="utf-8") as f:
++    for line in f:
++      line = line.strip()
++      if line:
++        samples.append(json.loads(line))
++  return replay_samples(samples)
++
++
++# --------------------------------------------------------------------------- 入口
++
++def _stderr_log(msg: str) -> None:
++  try:
++    sys.stderr.write(f"[epl_calibd] {msg}\n")
++    sys.stderr.flush()
++  except Exception:
++    pass
++
++
++def main(argv=None) -> int:
++  ap = argparse.ArgumentParser(description="EasyPilot 原地标定守护进程")
++  ap.add_argument("--once", action="store_true",
++                  help="打印当前 <easypilot>/calib/live.json 状态后退出（不订阅 carState、不写参数）")
++  ap.add_argument("--replay", default="",
++                  help="离线回放 samples.jsonl：跑一遍状态机并打印 summary JSON")
++  ap.add_argument("--root", default="", help="easypilot 根目录（默认 <realdata 同级>/easypilot）")
++  ap.add_argument("--interval", type=float, default=TICK_INTERVAL_S, help="守护轮询间隔（秒）")
++  args, _unknown = ap.parse_known_args(argv)      # manager 拉起时 argv 可能带别的参数
++
++  if args.replay:
++    print(json.dumps(replay_file(args.replay), ensure_ascii=False, sort_keys=True))
++    return 0
++
++  paths = default_paths()
++  if args.root:
++    paths["epl_root"] = args.root
++    paths["calib_root"] = os.path.join(args.root, CALIB_SUBDIR)
++
++  if args.once:
++    live_path = os.path.join(paths["calib_root"], LIVE_NAME)
++    try:
++      with open(live_path, "r", encoding="utf-8") as f:
++        live = json.load(f)
++    except (OSError, ValueError):
++      live = {"state": "idle", "step": 0, "total": len(STEPS)}
++    print(json.dumps(live, ensure_ascii=False, sort_keys=True))
++    return 0
++
++  try:
++    from openpilot.common.params import Params
++    params = Params()
++  except Exception:
++    _stderr_log("cannot create Params(); only --once / --replay mode is usable here")
++    return 1
++
++  daemon = CalibDaemon(params, paths, log=_stderr_log)
++  _stderr_log(f"started calib_root={daemon.calib_root}")
++  try:
++    while True:
++      try:
++        daemon.tick()
++      except Exception as e:
++        _stderr_log(f"tick failed: {e}")
++      time.sleep(max(0.05, args.interval))
++  except KeyboardInterrupt:
++    pass
++  finally:
++    daemon.close()
++  return 0
++
++
++if __name__ == "__main__":
++  sys.exit(main())
+diff --git a/openpilot/selfdrive/controls/lib/epl_collector.py b/openpilot/selfdrive/controls/lib/epl_collector.py
+index 32b253f..718cf94 100644
+--- a/openpilot/selfdrive/controls/lib/epl_collector.py
++++ b/openpilot/selfdrive/controls/lib/epl_collector.py
+@@ -36,6 +36,7 @@ DEFAULT_KEEP_BOOT = 8
+ DEFAULT_KEEP_LOG_FILES = 30
+ DEFAULT_KEEP_EPL = 60
+ DEFAULT_KEEP_CRASH = 10
++DEFAULT_KEEP_CALIB = 5                     # 原地标定会话（每场几个小文件）最多留几场
+ 
+ PARAM_FILES = ("CarParams", "CarParamsPersistent")
+ """要镜像的参数文件（/data/params/d 下就是同名文件，内容是 capnp 序列化字节）。"""
+@@ -170,7 +171,7 @@ def list_export_files(root: str) -> list:
+ 
+ def dir_stats(root: str) -> dict:
+     """采集目录的摘要计数：文件数、总字节、segment 数、各分类数量。"""
+-    stats = {"files": 0, "bytes": 0, "segments": 0, "boot": 0, "logs": 0, "epl": 0}
++    stats = {"files": 0, "bytes": 0, "segments": 0, "boot": 0, "logs": 0, "epl": 0, "calib": 0}
+     segs = set()
+     for rel, _path, size in list_export_files(root):
+         stats["files"] += 1
+@@ -186,6 +187,8 @@ def dir_stats(root: str) -> dict:
+             stats["logs"] += 1
+         elif head == "epl":
+             stats["epl"] += 1
++        elif head == "calib":
++            stats["calib"] += 1
+     stats["segments"] = len(segs)
+     return stats
+ 
+@@ -226,7 +229,8 @@ class Collector:
+                  crash_root: str = "", params_dir: str = "",
+                  max_bytes: int = DEFAULT_MAX_BYTES, keep_routes: int = DEFAULT_KEEP_ROUTES,
+                  keep_boot: int = DEFAULT_KEEP_BOOT, keep_logs: int = DEFAULT_KEEP_LOG_FILES,
+-                 keep_epl: int = DEFAULT_KEEP_EPL, keep_crash: int = DEFAULT_KEEP_CRASH) -> None:
++                 keep_epl: int = DEFAULT_KEEP_EPL, keep_crash: int = DEFAULT_KEEP_CRASH,
++                 keep_calib: int = DEFAULT_KEEP_CALIB) -> None:
+         self.realdata = realdata
+         self.root = root
+         self.swaglog_root = swaglog_root
+@@ -239,17 +243,19 @@ class Collector:
+         self.keep_logs = keep_logs
+         self.keep_epl = keep_epl
+         self.keep_crash = keep_crash
++        self.keep_calib = keep_calib
+ 
+     # ------------------------------------------------------------ 同步
+ 
+     def sync_once(self) -> dict:
+         """跑一遍全量镜像 + 配额；返回统计（不会因为某个源缺失而抛异常）。"""
+         stats = {"copied": 0, "skipped": 0, "dropped": 0,
+-                 "routes": 0, "boot": 0, "log": 0, "epl": 0, "crash": 0, "params": 0}
++                 "routes": 0, "boot": 0, "log": 0, "epl": 0, "crash": 0, "params": 0, "calib": 0}
+         self._sync_routes(stats)
+         self._sync_boot(stats)
+         self._sync_logs(stats)
+         self._sync_epl(stats)
++        self._sync_calib(stats)
+         self._sync_crash(stats)
+         self._sync_params(stats)
+         stats["dropped"] = self.enforce_quota()
+@@ -306,6 +312,31 @@ class Collector:
+         for name, path in files:
+             self._copy_count(path, os.path.join(self.root, "epl", name), stats, "epl")
+ 
++    def _sync_calib(self, stats: dict) -> None:
++        """原地标定会话目录 `<epl_root>/calib/<session>/` → `<root>/calib/<session>/`。
++
++        只镜像会话目录里的文件（samples.jsonl / summary.json / meta.json）；
++        `<epl_root>/calib/live.json` 是实时状态，由 27190 的 /calib/state 直接读，不镜像。
++        """
++        if not self.epl_root:
++            return
++        src_root = os.path.join(self.epl_root, "calib")
++        sessions = sorted(n for n in _safe_listdir(src_root)
++                          if not n.startswith(".") and os.path.isdir(os.path.join(src_root, n)))
++        if self.keep_calib > 0:
++            sessions = sessions[-self.keep_calib:]
++        for name in sessions:
++            sess_src = os.path.join(src_root, name)
++            for dirpath, dirnames, filenames in os.walk(sess_src):
++                dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
++                for fname in sorted(filenames):
++                    if fname.startswith(".") or fname.endswith(".part"):
++                        continue
++                    src = os.path.join(dirpath, fname)
++                    rel = os.path.relpath(src, sess_src)
++                    dst = os.path.join(self.root, "calib", name, rel)
++                    self._copy_count(src, dst, stats, "calib")
++
+     def _sync_crash(self, stats: dict) -> None:
+         if not self.crash_root:
+             return
+@@ -369,7 +400,8 @@ class Collector:
+             "realdata": self.realdata,
+             "limits": {"max_bytes": self.max_bytes, "keep_routes": self.keep_routes,
+                        "keep_boot": self.keep_boot, "keep_logs": self.keep_logs,
+-                       "keep_epl": self.keep_epl, "keep_crash": self.keep_crash},
++                       "keep_epl": self.keep_epl, "keep_crash": self.keep_crash,
++                       "keep_calib": self.keep_calib},
+             "last_sync": {k: stats[k] for k in ("copied", "skipped", "dropped")},
+         }
+         try:
+diff --git a/openpilot/selfdrive/controls/lib/epl_fileserver.py b/openpilot/selfdrive/controls/lib/epl_fileserver.py
+index 68a3994..1e52dd7 100644
+--- a/openpilot/selfdrive/controls/lib/epl_fileserver.py
++++ b/openpilot/selfdrive/controls/lib/epl_fileserver.py
+@@ -2,9 +2,11 @@
+ 
+ 同一局域网内直连，**不设 token**（服务只监听车机局域网地址，不暴露公网）：
+ 
+-    GET /               → 文件列表页（单文件链接 + all.zip）
++    GET /               → 文件列表页（单文件链接 + all.zip + 原地标定动画入口）
+     GET /f/<relpath>    → 下载单个文件
+     GET /all.zip        → 全部打包（ZIP_STORED：rlog/qlog 本身已是 zst）
++    GET /calib/         → 原地标定的手机提示页（一页 HTML，方向盘/踏板/按键动画）
++    GET /calib/state    → 当前标定状态（读 <root 同级>/calib/live.json，epl_calibd 写）
+ 
+ 只读、只监听给定端口；不提供上传/删除。
+ """
+@@ -60,6 +62,31 @@ def build_zip(root: str, dest: str) -> int:
+     return n
+ 
+ 
++def _load_calib_page():
++    """拿到原地标定提示页的 HTML 构造器。
++
++    openpilot 树里 epl_calib_page.py 和本文件都在 selfdrive/controls/lib/（同目录直接导入）；
++    EasyPilot 仓库里它在 src/features/calibration/，这里按相对路径兜底加载。
++    """
++    try:
++        from .epl_calib_page import calib_page_html
++        return calib_page_html
++    except ImportError:
++        pass
++    try:
++        from epl_calib_page import calib_page_html
++        return calib_page_html
++    except ImportError:
++        pass
++    import importlib.util
++    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
++                        "calibration", "epl_calib_page.py")
++    spec = importlib.util.spec_from_file_location("epl_calib_page", path)
++    mod = importlib.util.module_from_spec(spec)
++    spec.loader.exec_module(mod)
++    return mod.calib_page_html
++
++
+ def _index_html(root: str) -> bytes:
+     files = list_export_files(root)
+     total = sum(size for _, _, size in files)
+@@ -85,7 +112,8 @@ def _index_html(root: str) -> bytes:
+         "border-radius:8px;text-decoration:none}</style></head><body>"
+         "<h2>EasyPilot 数据采集</h2>"
+         "<div class='top'>共 %d 个文件 / %s<br><br>"
+-        "<a class='zip' href='all.zip'>下载全部（zip）</a></div>"
++        "<a class='zip' href='all.zip'>下载全部（zip）</a> "
++        "<a class='zip' href='calib/'>原地标定动画提示</a></div>"
+         "<table>%s</table></body></html>"
+         % (len(files), human_size(total), "".join(rows))
+     )
+@@ -161,6 +189,19 @@ def _make_handler(server) -> type:
+             if parts == ["all.zip"]:
+                 self._send_zip()
+                 return
++            if parts == ["calib"]:
++                self._send_bytes(200, _load_calib_page()())
++                return
++            if parts == ["calib", "state"]:
++                live = os.path.join(os.path.dirname(root), "calib", "live.json")
++                try:
++                    with open(live, "rb") as f:
++                        body = f.read()
++                except OSError:
++                    self._send_404()
++                    return
++                self._send_bytes(200, body, "application/json; charset=utf-8")
++                return
+             if parts[0] == "f" and len(parts) >= 2:
+                 target = resolve_inside(root, "/".join(parts[1:]))
+                 if target is None or not os.path.isfile(target):
+diff --git a/openpilot/selfdrive/ui/layouts/settings/assist.py b/openpilot/selfdrive/ui/layouts/settings/assist.py
+index 0bd17aa..0448a5d 100644
+--- a/openpilot/selfdrive/ui/layouts/settings/assist.py
++++ b/openpilot/selfdrive/ui/layouts/settings/assist.py
+@@ -47,6 +47,9 @@ DESC = {
+   "Collector": tr_noop("数据采集器：把可回放的行车数据（rlog/qlog，不含视频）、启动与运行日志、功能日志"
+                        "复制到一个独立目录，并开一个只读网页供导出。开启后下方显示访问地址与二维码；"
+                        "关闭后停止采集并关掉网页，已采到的数据保留。"),
++  "Calib": tr_noop("原地标定：按提示在原地打方向盘、踩油门/刹车、按按键、打转向灯，记录转向角、扭矩、"
++                   "踏板与按键信号，用于标定参考。标定过程必须挂 P 挡且车辆静止；"
++                   "导出与手机动画提示复用数据采集器的网页（需打开数据采集器）。"),
+ }
+ 
+ 
+@@ -149,10 +152,18 @@ class AssistLayout(Widget):
+     self._collector_size = text_item(tr("已采集"), lambda: self._collector_size_text())
+     self._collector_qr = _CollectorQR(self._collector_url_text)
+ 
++    # 原地标定：按钮文字随状态在「开始标定 / 停止标定」之间切换；步骤与结果都从 Params 读
++    self._calib = button_item(lambda: tr("原地标定"), lambda: self._calib_button_text(),
++                              lambda: tr(DESC["Calib"]), callback=self._on_calib)
++    self._calib_step = text_item(tr("标定步骤"), lambda: self._calib_step_text())
++    self._calib_summary = text_item(tr("标定结果"), lambda: self._calib_summary_text())
++    self._calib_url = text_item(tr("标定动画"), lambda: self._calib_url_text())
++
+     self._scroller = Scroller([self._mads, self._mads_lat_only, self._brake, self._alc,
+                                self._alc_delay, self._log, self._upload, self._status,
+                                self._collector, self._collector_url, self._collector_size,
+-                               self._collector_qr],
++                               self._collector_qr,
++                               self._calib, self._calib_step, self._calib_summary, self._calib_url],
+                               line_separator=True, spacing=0)
+     self._refresh()
+ 
+@@ -239,6 +250,40 @@ class AssistLayout(Widget):
+     mb = st["bytes"] / (1024.0 * 1024.0)
+     return tr("{n} 个文件 / {mb} MB").format(n=st["files"], mb=f"{mb:.1f}")
+ 
++  # ------------------------------------------------------------ 原地标定
++
++  def _calib_state(self) -> str:
++    return self._str_param("EplCalibState", "idle") or "idle"
++
++  def _calib_button_text(self) -> str:
++    return tr("停止标定") if self._calib_state() == "running" else tr("开始标定")
++
++  def _calib_step_text(self) -> str:
++    state = self._calib_state()
++    if state == "running":
++      step = self._int_param("EplCalibStep", 0)
++      total = self._int_param("EplCalibTotal", 0)
++      prompt = self._str_param("EplCalibPrompt")
++      return f"{step + 1}/{total}  {prompt}" if total else prompt
++    if state == "done":
++      return tr("已完成")
++    if state == "aborted":
++      return tr("已中止：") + (self._str_param("EplCalibError") or tr("未知原因"))
++    return tr("未开始")
++
++  def _calib_summary_text(self) -> str:
++    return self._str_param("EplCalibSummary") or "—"
++
++  def _calib_url_text(self) -> str:
++    url = self._collector_url_text()
++    return (url.rstrip("/") + "/calib/") if url else tr("打开数据采集器后可用")
++
++  def _on_calib(self) -> None:
++    cmd = "stop" if self._calib_state() == "running" else "start"
++    self._params.put("EplCalibCmd", cmd)
++    self._params.put("EplCalibRequest", self._int_param("EplCalibRequest") + 1)
++    self._refresh()
++
+   def _pending_text(self) -> str:
+     try:
+       from openpilot.selfdrive.controls.lib.epl_upload import pending_summary
+diff --git a/openpilot/system/manager/process_config.py b/openpilot/system/manager/process_config.py
+index e67de55..82f0fee 100644
+--- a/openpilot/system/manager/process_config.py
++++ b/openpilot/system/manager/process_config.py
+@@ -103,6 +103,7 @@ procs = [
+   PythonProcess("card", "openpilot.selfdrive.car.card", only_onroad),
+   PythonProcess("deleter", "openpilot.system.loggerd.deleter", always_run),
+   PythonProcess("epl_collectord", "openpilot.selfdrive.controls.lib.epl_collectord", always_run),
++  PythonProcess("epl_calibd", "openpilot.selfdrive.controls.lib.epl_calibd", always_run),
+   PythonProcess("epl_model_managerd", "openpilot.selfdrive.controls.lib.epl_model_managerd", always_run),
+   PythonProcess("dmonitoringd", "openpilot.selfdrive.monitoring.dmonitoringd", driverview, enabled=(WEBCAM or not PC)),
+   PythonProcess("qcomgpsd", "openpilot.system.qcomgpsd.qcomgpsd", qcomgps, enabled=COMMA_HARDWARE),
+-- 
+2.34.1
+

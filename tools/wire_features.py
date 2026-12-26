@@ -544,6 +544,62 @@ MODELS_SRC = os.path.join(REPO, "src", "features", "models")
 MODELS_SKIP = "skipped"
 
 
+CALIB_SRC = os.path.join(REPO, "src", "features", "calibration")
+
+
+def copy_calib(tree: str, check_only: bool = False) -> list[str]:
+    """把原地标定三件套（状态机 / 手机提示页 / 守护进程）拷进 selfdrive/controls/lib。"""
+    out = []
+    for name in ("epl_calib.py", "epl_calib_page.py", "epl_calibd.py"):
+        src = os.path.join(CALIB_SRC, name)
+        dst = os.path.join(tree, SUB, "selfdrive", "controls", "lib", name)
+        if os.path.exists(dst) and read(dst) == read(src):
+            out.append(f"up to date   selfdrive/controls/lib/{name}")
+            continue
+        if not check_only:
+            shutil.copyfile(src, dst)
+        out.append(f"copied       selfdrive/controls/lib/{name}")
+    return out
+
+
+def patch_params_keys_calib(path: str, check_only: bool = False) -> str:
+    src = read(path)
+    if "EplCalibCmd" in src:
+        return "already wired"
+    anchor = '    {"EplCollectorPort", {PERSISTENT, INT}},\n'
+    if anchor not in src:
+        raise SystemExit("params_keys.h: EplCollectorPort anchor not found")
+    block = ('    {"EplCalibCmd", {PERSISTENT, STRING}},\n'
+             '    {"EplCalibRequest", {PERSISTENT, INT}},\n'
+             '    {"EplCalibState", {CLEAR_ON_MANAGER_START, STRING}},\n'
+             '    {"EplCalibStep", {CLEAR_ON_MANAGER_START, INT}},\n'
+             '    {"EplCalibTotal", {CLEAR_ON_MANAGER_START, INT}},\n'
+             '    {"EplCalibPrompt", {CLEAR_ON_MANAGER_START, STRING}},\n'
+             '    {"EplCalibHint", {CLEAR_ON_MANAGER_START, STRING}},\n'
+             '    {"EplCalibError", {CLEAR_ON_MANAGER_START, STRING}},\n'
+             '    {"EplCalibSummary", {CLEAR_ON_MANAGER_START, STRING}},\n')
+    out = src.replace(anchor, anchor + block, 1)
+    if not check_only:
+        write(path, out)
+    return "patched"
+
+
+def patch_process_config_calib(path: str, check_only: bool = False) -> str:
+    """在 manager 进程表里挂上 epl_calibd（always_run）：空闲时只轮询命令，不订阅 carState。"""
+    src = read(path)
+    if '"epl_calibd"' in src:
+        return "already wired"
+    m = re.search(r'^(\s*)PythonProcess\("epl_collectord",[^\n]*\n', src, re.M)
+    if m is None:
+        raise SystemExit("process_config.py: epl_collectord Process anchor not found")
+    module = (SUB + "." if SUB else "") + "selfdrive.controls.lib.epl_calibd"
+    line = f'{m.group(1)}PythonProcess("epl_calibd", "{module}", always_run),\n'
+    out = src[:m.end()] + line + src[m.end():]
+    if not check_only:
+        write(path, out)
+    return "patched"
+
+
 def copy_models(tree: str, check_only: bool = False) -> list[str]:
     """把模型选择器三件套 + 侧栏图标拷进 1.0 树（只在 SUB 非空时调用）。"""
     out = []
@@ -1079,9 +1135,12 @@ def main() -> int:
         ((SUB + "/" if SUB else "") + "selfdrive/car/card.py", patch_card(targets["card.py"], args.check)),
         ((SUB + "/" if SUB else "") + "common/params_keys.h (collector)", patch_params_keys_collector(targets["params_keys.h"], args.check)),
         ((SUB + "/" if SUB else "") + "system/manager/process_config.py", patch_process_config(targets["process_config.py"], args.check)),
+        ((SUB + "/" if SUB else "") + "common/params_keys.h (calib)", patch_params_keys_calib(targets["params_keys.h"], args.check)),
+        ((SUB + "/" if SUB else "") + "system/manager/process_config.py (calib)", patch_process_config_calib(targets["process_config.py"], args.check)),
         ((SUB + "/" if SUB else "") + "common/params_keys.h (speed limit)", patch_params_keys_speed_limit(targets["params_keys.h"], args.check)),
     ] + ui_results + model_results
-    copies = copy_mads(tree, args.check) + copy_telemetry(tree, args.check) + copy_collector(tree, args.check)
+    copies = (copy_mads(tree, args.check) + copy_telemetry(tree, args.check)
+              + copy_collector(tree, args.check) + copy_calib(tree, args.check))
     if SUB:
         copies += copy_models(tree, args.check)
     if not args.skip_ui:

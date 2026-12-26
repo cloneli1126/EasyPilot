@@ -47,6 +47,9 @@ DESC = {
   "Collector": tr_noop("数据采集器：把可回放的行车数据（rlog/qlog，不含视频）、启动与运行日志、功能日志"
                        "复制到一个独立目录，并开一个只读网页供导出。开启后下方显示访问地址与二维码；"
                        "关闭后停止采集并关掉网页，已采到的数据保留。"),
+  "Calib": tr_noop("原地标定：按提示在原地打方向盘、踩油门/刹车、按按键、打转向灯，记录转向角、扭矩、"
+                   "踏板与按键信号，用于标定参考。标定过程必须挂 P 挡且车辆静止；"
+                   "导出与手机动画提示复用数据采集器的网页（需打开数据采集器）。"),
 }
 
 
@@ -149,10 +152,18 @@ class AssistLayout(Widget):
     self._collector_size = text_item(tr("已采集"), lambda: self._collector_size_text())
     self._collector_qr = _CollectorQR(self._collector_url_text)
 
+    # 原地标定：按钮文字随状态在「开始标定 / 停止标定」之间切换；步骤与结果都从 Params 读
+    self._calib = button_item(lambda: tr("原地标定"), lambda: self._calib_button_text(),
+                              lambda: tr(DESC["Calib"]), callback=self._on_calib)
+    self._calib_step = text_item(tr("标定步骤"), lambda: self._calib_step_text())
+    self._calib_summary = text_item(tr("标定结果"), lambda: self._calib_summary_text())
+    self._calib_url = text_item(tr("标定动画"), lambda: self._calib_url_text())
+
     self._scroller = Scroller([self._mads, self._mads_lat_only, self._brake, self._alc,
                                self._alc_delay, self._log, self._upload, self._status,
                                self._collector, self._collector_url, self._collector_size,
-                               self._collector_qr],
+                               self._collector_qr,
+                               self._calib, self._calib_step, self._calib_summary, self._calib_url],
                               line_separator=True, spacing=0)
     self._refresh()
 
@@ -238,6 +249,40 @@ class AssistLayout(Widget):
       return ""
     mb = st["bytes"] / (1024.0 * 1024.0)
     return tr("{n} 个文件 / {mb} MB").format(n=st["files"], mb=f"{mb:.1f}")
+
+  # ------------------------------------------------------------ 原地标定
+
+  def _calib_state(self) -> str:
+    return self._str_param("EplCalibState", "idle") or "idle"
+
+  def _calib_button_text(self) -> str:
+    return tr("停止标定") if self._calib_state() == "running" else tr("开始标定")
+
+  def _calib_step_text(self) -> str:
+    state = self._calib_state()
+    if state == "running":
+      step = self._int_param("EplCalibStep", 0)
+      total = self._int_param("EplCalibTotal", 0)
+      prompt = self._str_param("EplCalibPrompt")
+      return f"{step + 1}/{total}  {prompt}" if total else prompt
+    if state == "done":
+      return tr("已完成")
+    if state == "aborted":
+      return tr("已中止：") + (self._str_param("EplCalibError") or tr("未知原因"))
+    return tr("未开始")
+
+  def _calib_summary_text(self) -> str:
+    return self._str_param("EplCalibSummary") or "—"
+
+  def _calib_url_text(self) -> str:
+    url = self._collector_url_text()
+    return (url.rstrip("/") + "/calib/") if url else tr("打开数据采集器后可用")
+
+  def _on_calib(self) -> None:
+    cmd = "stop" if self._calib_state() == "running" else "start"
+    self._params.put("EplCalibCmd", cmd)
+    self._params.put("EplCalibRequest", self._int_param("EplCalibRequest") + 1)
+    self._refresh()
 
   def _pending_text(self) -> str:
     try:

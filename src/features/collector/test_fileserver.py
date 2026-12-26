@@ -6,6 +6,7 @@
 
 import http.client
 import io
+import json
 import os
 import shutil
 import sys
@@ -119,6 +120,30 @@ class TestFileserver(unittest.TestCase):
         self.assertIn("meta.json", names)
         self.assertNotIn("routes/r1/r1--0/x.part", names)
         self.assertEqual(zf.read("epl/a.jsonl"), b'{"x":1}\n')
+
+    def test_index_links_calib_page(self):
+        status, body, _ = self.get("/")
+        self.assertEqual(status, 200)
+        self.assertIn("calib/", body.decode("utf-8"))
+
+    def test_calib_page_and_state(self):
+        status, body, headers = self.get("/calib/")
+        self.assertEqual(status, 200)
+        text = body.decode("utf-8")
+        self.assertIn("<canvas", text)
+        self.assertIn("fetch('state'", text)
+        self.assertIn("text/html", headers.get("content-type", ""))
+
+        # live.json 在 root 同级的 calib/ 下，由 epl_calibd 写；还没有时 404
+        status, _, _ = self.get("/calib/state")
+        self.assertEqual(status, 404)
+
+        _w(os.path.join(self.tmp, "calib", "live.json"),
+           b'{"state":"running","step":2,"step_id":"left90"}')
+        status, body, headers = self.get("/calib/state")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body.decode("utf-8"))["step_id"], "left90")
+        self.assertIn("application/json", headers.get("content-type", ""))
 
     def test_stop_closes_socket(self):
         self.server.stop()
