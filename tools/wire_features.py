@@ -596,6 +596,27 @@ def patch_params_keys_models(path: str, check_only: bool = False) -> str:
     return "patched"
 
 
+def patch_params_keys_speed_limit(path: str, check_only: bool = False) -> str:
+    """限速圆标的 Params 键（byd carstate 写、1.0 HUD 读）。
+
+    类型 INT，单位 km/h，0 = 未知/关闭。CLEAR_ON_MANAGER_START：manager 重启就清掉，
+    不会拿上一次行车的限速来显示。
+    """
+    src = read(path)
+    if '"EplSpeedLimit"' in src:
+        return "already wired"
+    anchor = '    {"EplCollectorPort", {PERSISTENT, INT}},'
+    if anchor not in src:
+        anchor = '    {"BootCount", {PERSISTENT, INT}},'
+    if anchor not in src:
+        raise SystemExit("params_keys.h: BootCount anchor not found")
+    block = '\n    {"EplSpeedLimit", {CLEAR_ON_MANAGER_START, INT}},'
+    out = src.replace(anchor, anchor + block, 1)
+    if not check_only:
+        write(path, out)
+    return "patched"
+
+
 def patch_process_config_models(path: str, check_only: bool = False) -> str:
     """在 manager 进程表里挂上 epl_model_managerd（always_run，空闲时每秒只读几个参数）。"""
     src = read(path)
@@ -1058,6 +1079,7 @@ def main() -> int:
         ((SUB + "/" if SUB else "") + "selfdrive/car/card.py", patch_card(targets["card.py"], args.check)),
         ((SUB + "/" if SUB else "") + "common/params_keys.h (collector)", patch_params_keys_collector(targets["params_keys.h"], args.check)),
         ((SUB + "/" if SUB else "") + "system/manager/process_config.py", patch_process_config(targets["process_config.py"], args.check)),
+        ((SUB + "/" if SUB else "") + "common/params_keys.h (speed limit)", patch_params_keys_speed_limit(targets["params_keys.h"], args.check)),
     ] + ui_results + model_results
     copies = copy_mads(tree, args.check) + copy_telemetry(tree, args.check) + copy_collector(tree, args.check)
     if SUB:

@@ -78,6 +78,7 @@ def main() -> int:
         ([py, os.path.join("tools", "gen_theme.py"), "--check"], "theme tokens 同步"),
         ([py, os.path.join("src", "features", "ui", "test_chip_logic.py")], "角标逻辑"),
         ([py, os.path.join("src", "features", "ui", "test_ui_components.py")], "UI 组件"),
+        ([py, os.path.join("src", "byd-port", "tests", "test_speed_limit.py")], "限速解析"),
         ([py, os.path.join("src", "features", "mads", "test_mads.py")], "MADS 状态机"),
         ([py, os.path.join("src", "features", "mads", "test_bridge.py")], "MADS 映射层"),
         ([py, os.path.join("src", "features", "auto_lane_change", "test_auto_lane_change.py")], "打灯变道"),

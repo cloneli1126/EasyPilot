@@ -97,6 +97,16 @@ def _install_openpilot_stubs():
     constants.CV = CV
     sys.modules["openpilot.common.constants"] = constants
 
+    # 限速圆标的数据源：固定返回 80 km/h，确认 HUD 真的把它画出来
+    params_mod = types.ModuleType("openpilot.common.params")
+
+    class Params:
+        def get(self, key):
+            return b"80" if key == "EplSpeedLimit" else None
+
+    params_mod.Params = Params
+    sys.modules["openpilot.common.params"] = params_mod
+
     application = types.ModuleType("openpilot.system.ui.lib.application")
 
     class FontWeight:
@@ -224,6 +234,11 @@ def run(tree: str) -> int:
         failures.append("没有任何文字绘制（draw_text_ex）")
     if names.count("draw_rectangle_rounded") < 1:
         failures.append("MAX 速度框没画（draw_rectangle_rounded 未调用）")
+    if names.count("draw_circle_v") < 1:
+        failures.append("限速圆标没画（draw_circle_v 未调用）")
+    texts = [str(c[1][1]) for c in rec.calls if c[0] == "draw_text_ex" and len(c[1]) > 1]
+    if "80" not in texts:
+        failures.append("限速圆标文字 80 没画")
 
     # 速度环几何应当落在屏幕内
     center, radius = speed_ring.hud_ring_geometry(rect)

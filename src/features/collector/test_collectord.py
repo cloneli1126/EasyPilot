@@ -169,6 +169,35 @@ class TestMainOnce(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_once_mode_mirrors_crash_and_carparams(self):
+        tmp = tempfile.mkdtemp(prefix="epl_collectord_once_cp_")
+        try:
+            realdata = os.path.join(tmp, "realdata")
+            os.makedirs(realdata)
+            crash = os.path.join(tmp, "crash")
+            params = os.path.join(tmp, "params")
+            _w(os.path.join(crash, "tombstone_0"), b"t")
+            _w(os.path.join(params, "CarParams"), b"cp")
+            out = os.path.join(tmp, "out")
+            buf = io.StringIO()
+            old = sys.stdout
+            sys.stdout = buf
+            try:
+                rc = cd.main(["--once", "--root", out, "--realdata", realdata,
+                              "--swaglog-root", os.path.join(tmp, "log"),
+                              "--epl-root", os.path.join(tmp, "epl"),
+                              "--crash-root", crash, "--params-dir", params])
+            finally:
+                sys.stdout = old
+            self.assertEqual(rc, 0)
+            stats = json.loads(buf.getvalue())
+            self.assertEqual(stats["crash"], 1)
+            self.assertEqual(stats["params"], 1)
+            self.assertTrue(os.path.isfile(os.path.join(out, "crash", "tombstone_0")))
+            self.assertTrue(os.path.isfile(os.path.join(out, "params", "CarParams")))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

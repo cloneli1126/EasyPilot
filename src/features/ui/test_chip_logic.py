@@ -116,6 +116,51 @@ def test_blindspot_hidden_once_lane_change_started():
   assert keys(chips) == ["changing"]
 
 
+# ------------------------------------------------------------------ 已变道 latch
+
+def test_update_latch_sets_on_falling_edge_with_blinker():
+  latched, side = L.update_latch(L.CHANGING, "off", "left", True, False, False, None)
+  assert latched is True and side == "left"
+
+
+def test_update_latch_needs_blinker():
+  assert L.update_latch(L.CHANGING, "off", "left", False, False, False, None) == (False, None)
+
+
+def test_update_latch_holds_while_blinker_on():
+  latched, side = L.update_latch("off", "off", "left", True, False, True, "left")
+  assert latched is True and side == "left"
+
+
+def test_update_latch_clears_when_blinker_off():
+  assert L.update_latch("off", "off", "none", False, False, True, "left") == (False, None)
+
+
+def test_update_latch_ignores_still_changing():
+  assert L.update_latch(L.CHANGING, L.FINISHING, "right", True, False, False, None) == (False, None)
+
+
+def test_update_latch_falls_back_to_blinker_side():
+  latched, side = L.update_latch(L.FINISHING, "off", "none", False, True, False, None)
+  assert latched is True and side == "right"
+
+
+def test_latched_chip_shown_with_blinker():
+  chips = L.compute_chips(base(left_blinker=True, latched=True, latch_dir="left"))
+  assert keys(chips) == ["latched"]
+  assert chips[0]["dir"] == "left"
+
+
+def test_latched_chip_hidden_without_blinker():
+  assert L.compute_chips(base(latched=True, latch_dir="left")) == []
+
+
+def test_latched_chip_yields_to_changing():
+  chips = L.compute_chips(base(left_blinker=True, latched=True, latch_dir="left",
+                               lane_change_state=L.CHANGING, lane_change_direction="left"))
+  assert keys(chips) == ["changing"]
+
+
 # ------------------------------------------------------------------ 上限
 
 def test_at_most_two_chips():

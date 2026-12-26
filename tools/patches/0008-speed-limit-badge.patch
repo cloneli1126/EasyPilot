@@ -1,0 +1,175 @@
+From 4a1782f06b0324ef9a2c49b156b6a66e5d8949b1 Mon Sep 17 00:00:00 2001
+From: EasyPilot <dev@easypilot.local>
+Date: Sat, 26 Dec 2026 19:05:50 +0800
+Subject: [PATCH] =?UTF-8?q?ui:=20=E9=99=90=E9=80=9F=E5=9C=86=E6=A0=87?=
+ =?UTF-8?q?=EF=BC=88EplSpeedLimit=EF=BC=89+=20=E8=A7=92=E6=A0=87=E5=8A=A0?=
+ =?UTF-8?q?=E5=B7=B2=E5=8F=98=E9=81=93=E6=9D=BE=E6=9D=86=E8=A7=A3=E9=94=81?=
+ =?UTF-8?q?=E6=8F=90=E7=A4=BA=EF=BC=9B=E9=87=87=E9=9B=86=E5=99=A8=E8=A1=A5?=
+ =?UTF-8?q?=E5=B4=A9=E6=BA=83=E6=97=A5=E5=BF=97=E4=B8=8E=20CarParams=20?=
+ =?UTF-8?q?=E5=BF=AB=E7=85=A7?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ openpilot/common/params_keys.h                |  1 +
+ openpilot/selfdrive/ui/onroad/hud_renderer.py |  4 +-
+ openpilot/selfdrive/ui/speed_ring.py          | 90 +++++++++++++++++--
+ 3 files changed, 87 insertions(+), 8 deletions(-)
+
+diff --git a/openpilot/common/params_keys.h b/openpilot/common/params_keys.h
+index c34daf3..64a2cd8 100644
+--- a/openpilot/common/params_keys.h
++++ b/openpilot/common/params_keys.h
+@@ -101,6 +101,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
+     {"EplLogUploadNow", {CLEAR_ON_MANAGER_START, BOOL}},
+     {"EplCollectorEnabled", {PERSISTENT, BOOL}},
+     {"EplCollectorPort", {PERSISTENT, INT}},
++    {"EplSpeedLimit", {CLEAR_ON_MANAGER_START, INT}},
+     {"EplModelActive", {PERSISTENT, STRING}},
+     {"EplModelCatalogUrl", {PERSISTENT, STRING}},
+     {"EplModelDownloading", {PERSISTENT, STRING}},
+diff --git a/openpilot/selfdrive/ui/onroad/hud_renderer.py b/openpilot/selfdrive/ui/onroad/hud_renderer.py
+index fbbea64..b641a0c 100644
+--- a/openpilot/selfdrive/ui/onroad/hud_renderer.py
++++ b/openpilot/selfdrive/ui/onroad/hud_renderer.py
+@@ -7,7 +7,7 @@ from openpilot.system.ui.lib.multilang import tr
+ from openpilot.system.ui.lib.text_measure import measure_text_cached
+ from openpilot.system.ui.widgets import Widget
+ from openpilot.selfdrive.ui.onroad.epl_chip import EplChipRenderer
+-from openpilot.selfdrive.ui.speed_ring import SpeedRing, hud_ring_geometry
++from openpilot.selfdrive.ui.speed_ring import SpeedRing, SpeedLimitBadge, hud_ring_geometry
+ 
+ # Constants
+ SET_SPEED_NA = 255
+@@ -69,6 +69,7 @@ class HudRenderer(Widget):
+     self._font_medium: rl.Font = gui_app.font(FontWeight.MEDIUM)
+     self._epl_chip: EplChipRenderer = EplChipRenderer()
+     self._speed_ring: SpeedRing = SpeedRing(max_kmh=180.0 if ui_state.is_metric else 110.0)
++    self._speed_limit_badge: SpeedLimitBadge = SpeedLimitBadge()
+ 
+   def _update_state(self) -> None:
+     """Update HUD state based on car state and controls state."""
+@@ -169,3 +170,4 @@ class HudRenderer(Widget):
+ 
+     unit = tr("KM/H") if ui_state.is_metric else tr("MPH")
+     self._speed_ring.render(center, radius, self._font_bold, self._font_medium, unit=unit, font_size=160)
++    self._speed_limit_badge.render(center, radius, self._font_bold, metric=ui_state.is_metric)
+diff --git a/openpilot/selfdrive/ui/speed_ring.py b/openpilot/selfdrive/ui/speed_ring.py
+index 1259a40..df21808 100644
+--- a/openpilot/selfdrive/ui/speed_ring.py
++++ b/openpilot/selfdrive/ui/speed_ring.py
+@@ -19,15 +19,21 @@
+ from __future__ import annotations
+ 
+ import math
++import time
+ 
+-import raylib_nb as rl
++try:
++  import raylib_nb as rl
++except ImportError:                                # 0.10.x 的 UI 桩/老树只有 pyray
++  import pyray as rl
+ 
+ from openpilot.system.ui.lib.text_measure import measure_text_cached
+ from openpilot.selfdrive.ui.epl_theme import (
++  ACCENT_DANGER,
+   ACCENT_INFO,
+   ACCENT_SUCCESS,
+   FONT_DISPLAY,
+   FONT_MICRO,
++  TEXT_INVERSE,
+   TEXT_PRIMARY,
+   TEXT_TERTIARY,
+ )
+@@ -138,11 +144,81 @@ class SpeedRing:
+                     FONT_MICRO, 0, TEXT_TERTIARY)
+ 
+ 
+-def draw_speed_limit_badge(center: rl.Vector2, radius: float, limit_kmh: int,
+-                           font: rl.Font, ring: rl.Color, fill: rl.Color) -> None:
+-  """限速圆标（设计稿里速度环左上角那个红圈 80）。"""
++SPEED_LIMIT_FILL = rl.Color(255, 255, 255, 240)
++MPH_PER_KPH = 0.621371
++
++
++def speed_limit_display(limit_kph: int, metric: bool = True) -> str:
++  """限速值 -> 圆标文字；<=0 或无效返回空串（不画）。英制按 mph 四舍五入。"""
++  if not limit_kph or limit_kph <= 0:
++    return ""
++  if metric:
++    return str(int(round(limit_kph)))
++  return str(int(round(limit_kph * MPH_PER_KPH)))
++
++
++def speed_limit_badge_geometry(center: rl.Vector2, outer_radius: float) -> tuple[rl.Vector2, float]:
++  """限速圆标的位置与半径：贴在速度环右上角（设计稿 top:-4 right:-10 / 176px 环）。
++
++  比例：圆标半径 0.22R，圆心 (0.90R, -0.83R)。
++  """
++  radius = outer_radius * 0.22
++  pos = rl.Vector2(center.x + outer_radius * 0.90, center.y - outer_radius * 0.83)
++  return pos, radius
++
++
++def draw_speed_limit_badge(center: rl.Vector2, radius: float, text: str, font: rl.Font,
++                           ring: rl.Color, fill: rl.Color,
++                           text_color: rl.Color | None = None) -> None:
++  """限速圆标：白底、红圈、深色数字（设计稿速度环右上角那个 80）。"""
++  if not text:
++    return
++  border = max(3.0, radius * 0.16)
+   rl.draw_circle_v(center, radius, fill)
+-  rl.draw_ring(center, radius - 4, radius, 0, 360, 32, ring)
+-  text = str(limit_kmh)
++  rl.draw_ring(center, radius - border, radius, 0, 360, 32, ring)
+   size = measure_text_cached(font, text, FONT_MICRO)
+-  rl.draw_text_ex(font, text, rl.Vector2(center.x - size.x / 2, center.y - size.y / 2), FONT_MICRO, 0, ring)
++  rl.draw_text_ex(font, text, rl.Vector2(center.x - size.x / 2, center.y - size.y / 2),
++                  FONT_MICRO, 0, text_color if text_color is not None else ring)
++
++
++class SpeedLimitBadge:
++  """限速圆标：从 Params 读 `EplSpeedLimit`（km/h，0=未知），按 period 节流。
++
++  HUD 每帧都会 render，但 Params 读盘有成本，所以内部节流；
++  读不到（键未注册 / 非设备环境）就当未知，不画。
++  """
++
++  KEY = "EplSpeedLimit"
++
++  def __init__(self, period: float = 0.5):
++    self.period = period
++    self.limit_kph = 0
++    self._params = None
++    self._next_read = 0.0
++    self._reads = 0
++
++  def update(self, now: float) -> int:
++    if now < self._next_read:
++      return self.limit_kph
++    self._next_read = now + self.period
++    self._reads += 1
++    try:
++      if self._params is None:
++        from openpilot.common.params import Params
++        self._params = Params()
++      raw = self._params.get(self.KEY)
++      if isinstance(raw, (bytes, bytearray)):
++        raw = raw.decode("utf-8", "replace")
++      self.limit_kph = int(str(raw).strip() or 0) if raw is not None else 0
++    except Exception:
++      self.limit_kph = 0
++    return self.limit_kph
++
++  def render(self, center: rl.Vector2, outer_radius: float, font: rl.Font,
++             metric: bool = True, now: float | None = None) -> None:
++    limit = self.update(time.monotonic() if now is None else now)
++    text = speed_limit_display(limit, metric)
++    if not text:
++      return
++    pos, radius = speed_limit_badge_geometry(center, outer_radius)
++    draw_speed_limit_badge(pos, radius, text, font, ACCENT_DANGER, SPEED_LIMIT_FILL, TEXT_INVERSE)
+-- 
+2.34.1
+

@@ -78,8 +78,9 @@ def main() -> None:
     (OUT / "opendbc/safety/modes").mkdir(parents=True)
 
     py_files = sorted((SRC / "opendbc/car/byd").glob("*.py"))
-    if len(py_files) != 8:
-        raise SystemExit(f"expected 8 byd python files, found {len(py_files)}")
+    # 8 个核心文件（interface/carstate/carcontroller/values/...）+ 纯逻辑小模块（如 speed_limit.py）
+    if len(py_files) < 8:
+        raise SystemExit(f"expected at least 8 byd python files, found {len(py_files)}")
 
     warnings = []
     for f in py_files:

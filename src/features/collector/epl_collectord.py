@@ -68,6 +68,8 @@ def default_paths() -> dict:
     root      = easypilot/collector
     swaglog   = /data/log
     epl_root  = easypilot（epl_telemetry 的 jsonl 就在这里）
+    crash     = /var/crash（tombstoned / apport 的崩溃日志）
+    params    = /data/params/d（CarParams 等参数文件）
     """
     realdata = os.environ.get("EPL_REALDATA", "").strip()
     if not realdata:
@@ -82,7 +84,10 @@ def default_paths() -> dict:
         or os.path.join(os.path.dirname(realdata), "easypilot")
     root = os.environ.get("EPL_COLLECTOR_ROOT", "").strip() or os.path.join(easypilot, "collector")
     swaglog = os.environ.get("EPL_SWAGLOG_ROOT", "").strip() or "/data/log"
-    return {"realdata": realdata, "epl_root": easypilot, "root": root, "swaglog_root": swaglog}
+    crash = os.environ.get("EPL_CRASH_ROOT", "").strip() or "/var/crash"
+    params = os.environ.get("EPL_PARAMS_DIR", "").strip() or "/data/params/d"
+    return {"realdata": realdata, "epl_root": easypilot, "root": root, "swaglog_root": swaglog,
+            "crash_root": crash, "params_dir": params}
 
 
 def _load_hardware():
@@ -117,7 +122,9 @@ class Daemon:
         self.paths = paths or default_paths()
         self.collector = Collector(self.paths["realdata"], self.paths["root"],
                                    swaglog_root=self.paths.get("swaglog_root", ""),
-                                   epl_root=self.paths.get("epl_root", ""))
+                                   epl_root=self.paths.get("epl_root", ""),
+                                   crash_root=self.paths.get("crash_root", ""),
+                                   params_dir=self.paths.get("params_dir", ""))
         self.sync_period = sync_period
         self.server = None
         self._server_key = None
@@ -200,6 +207,8 @@ def main(argv=None) -> int:
     ap.add_argument("--realdata", default="", help="openpilot realdata 目录")
     ap.add_argument("--swaglog-root", default="", help="swaglog 目录（默认 /data/log）")
     ap.add_argument("--epl-root", default="", help="功能日志 jsonl 目录")
+    ap.add_argument("--crash-root", default="", help="崩溃日志目录（默认 /var/crash）")
+    ap.add_argument("--params-dir", default="", help="参数目录，镜像 CarParams（默认 /data/params/d）")
     ap.add_argument("--interval", type=float, default=TICK_INTERVAL_S, help="守护轮询间隔（秒）")
     args, _unknown = ap.parse_known_args(argv)      # manager 拉起时 argv 可能带别的参数
 
@@ -212,10 +221,15 @@ def main(argv=None) -> int:
         paths["swaglog_root"] = args.swaglog_root
     if args.epl_root:
         paths["epl_root"] = args.epl_root
+    if args.crash_root:
+        paths["crash_root"] = args.crash_root
+    if args.params_dir:
+        paths["params_dir"] = args.params_dir
 
     if args.once:
         col = Collector(paths["realdata"], paths["root"], swaglog_root=paths["swaglog_root"],
-                        epl_root=paths["epl_root"])
+                        epl_root=paths["epl_root"], crash_root=paths["crash_root"],
+                        params_dir=paths["params_dir"])
         stats = col.sync_once()
         stats["stats"] = dir_stats(paths["root"])
         print(json.dumps(stats, ensure_ascii=False, sort_keys=True))

@@ -81,6 +81,8 @@ def _install_stubs():
   theme = types.ModuleType("openpilot.selfdrive.ui.epl_theme")
   theme.ACCENT_INFO = _Color(77, 163, 255, 255)
   theme.ACCENT_SUCCESS = _Color(61, 220, 151, 255)
+  theme.ACCENT_DANGER = _Color(255, 90, 95, 255)
+  theme.TEXT_INVERSE = _Color(11, 13, 16, 255)
   theme.TEXT_PRIMARY = _Color(242, 244, 247, 255)
   theme.TEXT_SECONDARY = _Color(242, 244, 247, 184)
   theme.TEXT_TERTIARY = _Color(242, 244, 247, 122)
@@ -272,6 +274,81 @@ def test_hud_ring_scales_with_height():
   _, r540 = SR.hud_ring_geometry(_Rect(0, 0, 1080, 540))
   _, r1080 = SR.hud_ring_geometry(_Rect(0, 0, 2160, 1080))
   assert abs(r1080 - 2 * r540) < 1e-6
+
+
+# ------------------------------------------------------------------ 限速圆标
+
+def test_speed_limit_display_metric():
+  assert SR.speed_limit_display(80, True) == "80"
+  assert SR.speed_limit_display(0, True) == ""
+  assert SR.speed_limit_display(-5, True) == ""
+
+
+def test_speed_limit_display_imperial():
+  assert SR.speed_limit_display(80, False) == "50"
+
+
+def test_speed_limit_badge_sits_top_right_of_ring():
+  center, radius = SR.hud_ring_geometry(_Rect(0, 0, 2160, 1080))
+  pos, br = SR.speed_limit_badge_geometry(center, radius)
+  assert pos.x > center.x and pos.y < center.y
+  assert 0.15 < br / radius < 0.3
+  assert pos.x + br <= 2160 and pos.y - br >= 0
+
+
+def test_speed_limit_badge_reads_param_with_throttle():
+  reads = []
+
+  class FakeParams:
+    def get(self, key):
+      reads.append(key)
+      return b"80"
+
+  mod = types.ModuleType("openpilot.common.params")
+  mod.Params = FakeParams
+  sys.modules["openpilot.common.params"] = mod
+  try:
+    b = SR.SpeedLimitBadge(period=0.5)
+    assert b.update(100.0) == 80
+    assert b.update(100.1) == 80
+    assert len(reads) == 1          # 节流：周期内不重复读
+    b.update(100.6)
+    assert len(reads) == 2
+  finally:
+    sys.modules.pop("openpilot.common.params", None)
+
+
+def test_speed_limit_badge_render_skips_when_unknown():
+  b = SR.SpeedLimitBadge()
+  b.update = lambda now: 0
+  calls = []
+  orig = SR.draw_speed_limit_badge
+  SR.draw_speed_limit_badge = lambda *a, **k: calls.append(a)
+  try:
+    c = types.SimpleNamespace(x=1000, y=900)
+    b.render(c, 100.0, None, now=1.0)
+    assert calls == []
+    b.update = lambda now: 80
+    b.render(c, 100.0, None, now=1.0)
+    assert len(calls) == 1
+    assert calls[0][2] == "80"
+  finally:
+    SR.draw_speed_limit_badge = orig
+
+
+def test_speed_limit_badge_read_error_hides_badge():
+  class BadParams:
+    def get(self, key):
+      raise RuntimeError("no params")
+
+  mod = types.ModuleType("openpilot.common.params")
+  mod.Params = BadParams
+  sys.modules["openpilot.common.params"] = mod
+  try:
+    b = SR.SpeedLimitBadge()
+    assert b.update(100.0) == 0
+  finally:
+    sys.modules.pop("openpilot.common.params", None)
 
 
 # ------------------------------------------------------------------ 分段控件

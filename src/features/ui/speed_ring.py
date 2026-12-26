@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import math
+import time
 
 try:
   import raylib_nb as rl
@@ -27,10 +28,12 @@ except ImportError:                                # 0.10.x 的 UI 桩/老树只
 
 from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.selfdrive.ui.epl_theme import (
+  ACCENT_DANGER,
   ACCENT_INFO,
   ACCENT_SUCCESS,
   FONT_DISPLAY,
   FONT_MICRO,
+  TEXT_INVERSE,
   TEXT_PRIMARY,
   TEXT_TERTIARY,
 )
@@ -141,11 +144,81 @@ class SpeedRing:
                     FONT_MICRO, 0, TEXT_TERTIARY)
 
 
-def draw_speed_limit_badge(center: rl.Vector2, radius: float, limit_kmh: int,
-                           font: rl.Font, ring: rl.Color, fill: rl.Color) -> None:
-  """限速圆标（设计稿里速度环左上角那个红圈 80）。"""
+SPEED_LIMIT_FILL = rl.Color(255, 255, 255, 240)
+MPH_PER_KPH = 0.621371
+
+
+def speed_limit_display(limit_kph: int, metric: bool = True) -> str:
+  """限速值 -> 圆标文字；<=0 或无效返回空串（不画）。英制按 mph 四舍五入。"""
+  if not limit_kph or limit_kph <= 0:
+    return ""
+  if metric:
+    return str(int(round(limit_kph)))
+  return str(int(round(limit_kph * MPH_PER_KPH)))
+
+
+def speed_limit_badge_geometry(center: rl.Vector2, outer_radius: float) -> tuple[rl.Vector2, float]:
+  """限速圆标的位置与半径：贴在速度环右上角（设计稿 top:-4 right:-10 / 176px 环）。
+
+  比例：圆标半径 0.22R，圆心 (0.90R, -0.83R)。
+  """
+  radius = outer_radius * 0.22
+  pos = rl.Vector2(center.x + outer_radius * 0.90, center.y - outer_radius * 0.83)
+  return pos, radius
+
+
+def draw_speed_limit_badge(center: rl.Vector2, radius: float, text: str, font: rl.Font,
+                           ring: rl.Color, fill: rl.Color,
+                           text_color: rl.Color | None = None) -> None:
+  """限速圆标：白底、红圈、深色数字（设计稿速度环右上角那个 80）。"""
+  if not text:
+    return
+  border = max(3.0, radius * 0.16)
   rl.draw_circle_v(center, radius, fill)
-  rl.draw_ring(center, radius - 4, radius, 0, 360, 32, ring)
-  text = str(limit_kmh)
+  rl.draw_ring(center, radius - border, radius, 0, 360, 32, ring)
   size = measure_text_cached(font, text, FONT_MICRO)
-  rl.draw_text_ex(font, text, rl.Vector2(center.x - size.x / 2, center.y - size.y / 2), FONT_MICRO, 0, ring)
+  rl.draw_text_ex(font, text, rl.Vector2(center.x - size.x / 2, center.y - size.y / 2),
+                  FONT_MICRO, 0, text_color if text_color is not None else ring)
+
+
+class SpeedLimitBadge:
+  """限速圆标：从 Params 读 `EplSpeedLimit`（km/h，0=未知），按 period 节流。
+
+  HUD 每帧都会 render，但 Params 读盘有成本，所以内部节流；
+  读不到（键未注册 / 非设备环境）就当未知，不画。
+  """
+
+  KEY = "EplSpeedLimit"
+
+  def __init__(self, period: float = 0.5):
+    self.period = period
+    self.limit_kph = 0
+    self._params = None
+    self._next_read = 0.0
+    self._reads = 0
+
+  def update(self, now: float) -> int:
+    if now < self._next_read:
+      return self.limit_kph
+    self._next_read = now + self.period
+    self._reads += 1
+    try:
+      if self._params is None:
+        from openpilot.common.params import Params
+        self._params = Params()
+      raw = self._params.get(self.KEY)
+      if isinstance(raw, (bytes, bytearray)):
+        raw = raw.decode("utf-8", "replace")
+      self.limit_kph = int(str(raw).strip() or 0) if raw is not None else 0
+    except Exception:
+      self.limit_kph = 0
+    return self.limit_kph
+
+  def render(self, center: rl.Vector2, outer_radius: float, font: rl.Font,
+             metric: bool = True, now: float | None = None) -> None:
+    limit = self.update(time.monotonic() if now is None else now)
+    text = speed_limit_display(limit, metric)
+    if not text:
+      return
+    pos, radius = speed_limit_badge_geometry(center, outer_radius)
+    draw_speed_limit_badge(pos, radius, text, font, ACCENT_DANGER, SPEED_LIMIT_FILL, TEXT_INVERSE)

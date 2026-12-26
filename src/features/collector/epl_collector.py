@@ -7,6 +7,8 @@ epl_fileserver.py）。采集项：
     boot/<id>.zst                             每次启动的 bootlog（realdata/boot）
     log/swaglog*                              运行日志（/data/log，logmessaged 写）
     epl/*.jsonl                               功能日志（epl_telemetry 写）
+    crash/tombstone*, *.crash                 崩溃日志（/var/crash，tombstoned/apport 写）
+    params/CarParams, CarParamsPersistent     车型参数快照（/data/params/d，排障时看车型/扭矩表）
     meta.json                                 快照摘要（时间、计数、限额）
 
 采集方式是**只读镜像**：不改源文件、按 (大小, mtime) 去重、写临时文件后原子替换。
@@ -33,6 +35,10 @@ DEFAULT_KEEP_ROUTES = 8                    # 最多留多少条 route
 DEFAULT_KEEP_BOOT = 8
 DEFAULT_KEEP_LOG_FILES = 30
 DEFAULT_KEEP_EPL = 60
+DEFAULT_KEEP_CRASH = 10
+
+PARAM_FILES = ("CarParams", "CarParamsPersistent")
+"""要镜像的参数文件（/data/params/d 下就是同名文件，内容是 capnp 序列化字节）。"""
 
 TETHER_FALLBACK_IP = "192.168.43.1"
 """设备回退地址：USB/热点网络共享时车机的固定 IP（与 1.0 wifi_manager 一致）。"""
@@ -214,32 +220,38 @@ def collector_url(port: int = DEFAULT_PORT, ip: str = "") -> str:
 # --------------------------------------------------------------------------- 采集器
 
 class Collector:
-    """把一个采集快照（routes + boot + swaglog + epl）镜像到 `root`。"""
+    """把一个采集快照（routes + boot + swaglog + epl + crash + params）镜像到 `root`。"""
 
     def __init__(self, realdata: str, root: str, swaglog_root: str = "", epl_root: str = "",
+                 crash_root: str = "", params_dir: str = "",
                  max_bytes: int = DEFAULT_MAX_BYTES, keep_routes: int = DEFAULT_KEEP_ROUTES,
                  keep_boot: int = DEFAULT_KEEP_BOOT, keep_logs: int = DEFAULT_KEEP_LOG_FILES,
-                 keep_epl: int = DEFAULT_KEEP_EPL) -> None:
+                 keep_epl: int = DEFAULT_KEEP_EPL, keep_crash: int = DEFAULT_KEEP_CRASH) -> None:
         self.realdata = realdata
         self.root = root
         self.swaglog_root = swaglog_root
         self.epl_root = epl_root
+        self.crash_root = crash_root
+        self.params_dir = params_dir
         self.max_bytes = max_bytes
         self.keep_routes = keep_routes
         self.keep_boot = keep_boot
         self.keep_logs = keep_logs
         self.keep_epl = keep_epl
+        self.keep_crash = keep_crash
 
     # ------------------------------------------------------------ 同步
 
     def sync_once(self) -> dict:
         """跑一遍全量镜像 + 配额；返回统计（不会因为某个源缺失而抛异常）。"""
         stats = {"copied": 0, "skipped": 0, "dropped": 0,
-                 "routes": 0, "boot": 0, "log": 0, "epl": 0}
+                 "routes": 0, "boot": 0, "log": 0, "epl": 0, "crash": 0, "params": 0}
         self._sync_routes(stats)
         self._sync_boot(stats)
         self._sync_logs(stats)
         self._sync_epl(stats)
+        self._sync_crash(stats)
+        self._sync_params(stats)
         stats["dropped"] = self.enforce_quota()
         self._write_meta(stats)
         now = dir_stats(self.root)
@@ -294,6 +306,29 @@ class Collector:
         for name, path in files:
             self._copy_count(path, os.path.join(self.root, "epl", name), stats, "epl")
 
+    def _sync_crash(self, stats: dict) -> None:
+        if not self.crash_root:
+            return
+        files = []
+        for name in _safe_listdir(self.crash_root):
+            if name.startswith("tombstone") or name.endswith(".crash"):
+                path = os.path.join(self.crash_root, name)
+                if os.path.isfile(path):
+                    files.append((name, path))
+        files.sort(key=lambda t: (_file_stat(t[1]) or (0, 0.0))[1])
+        if self.keep_crash > 0:
+            files = files[-self.keep_crash:]
+        for name, path in files:
+            self._copy_count(path, os.path.join(self.root, "crash", name), stats, "crash")
+
+    def _sync_params(self, stats: dict) -> None:
+        if not self.params_dir:
+            return
+        for key in PARAM_FILES:
+            src = os.path.join(self.params_dir, key)
+            if os.path.isfile(src):
+                self._copy_count(src, os.path.join(self.root, "params", key), stats, "params")
+
     # ------------------------------------------------------------ 配额
 
     def _segments_oldest_first(self) -> list:
@@ -334,7 +369,7 @@ class Collector:
             "realdata": self.realdata,
             "limits": {"max_bytes": self.max_bytes, "keep_routes": self.keep_routes,
                        "keep_boot": self.keep_boot, "keep_logs": self.keep_logs,
-                       "keep_epl": self.keep_epl},
+                       "keep_epl": self.keep_epl, "keep_crash": self.keep_crash},
             "last_sync": {k: stats[k] for k in ("copied", "skipped", "dropped")},
         }
         try:

@@ -31,10 +31,14 @@ class _Fixture(unittest.TestCase):
         self.swaglog = os.path.join(self.tmp, "logroot")
         self.epl = os.path.join(self.tmp, "easypilot")
         self.out = os.path.join(self.epl, "collector")
+        self.crash = os.path.join(self.tmp, "crash")
+        self.params = os.path.join(self.tmp, "params")
 
         os.makedirs(self.realdata)
         os.makedirs(self.swaglog)
         os.makedirs(self.epl)
+        os.makedirs(self.crash)
+        os.makedirs(self.params)
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -63,9 +67,16 @@ class _Fixture(unittest.TestCase):
     def make_epl(self, name, data=b"{}\n"):
         return _w(os.path.join(self.epl, name), data)
 
+    def make_crash(self, name, data=b"crash"):
+        return _w(os.path.join(self.crash, name), data)
+
+    def make_param(self, key, data=b"capnp-bytes"):
+        return _w(os.path.join(self.params, key), data)
+
     def make_collector(self, **kw):
         return ec.Collector(self.realdata, self.out, swaglog_root=self.swaglog,
-                            epl_root=self.epl, **kw)
+                            epl_root=self.epl, crash_root=self.crash,
+                            params_dir=self.params, **kw)
 
 
 class TestSync(_Fixture):
@@ -147,6 +158,54 @@ class TestSync(_Fixture):
         stats = self.make_collector().sync_once()
         self.assertEqual(stats["copied"], 0)
         self.assertTrue(os.path.isfile(os.path.join(self.out, "meta.json")))
+
+
+class TestCrashAndParams(_Fixture):
+    def test_copies_tombstone_and_apport_crash_only(self):
+        self.make_crash("tombstone_0", b"t")
+        self.make_crash("abc.crash", b"c")
+        self.make_crash("not_a_crash.txt", b"n")
+        stats = self.make_collector().sync_once()
+        crash_dir = os.path.join(self.out, "crash")
+        self.assertEqual(sorted(os.listdir(crash_dir)), ["abc.crash", "tombstone_0"])
+        self.assertEqual(stats["crash"], 2)
+
+    def test_keep_crash_keeps_newest_by_mtime(self):
+        for i in range(4):
+            p = self.make_crash(f"tombstone_{i}", b"x" * (i + 1))
+            os.utime(p, (1000 + i, 1000 + i))
+        self.make_collector(keep_crash=2).sync_once()
+        self.assertEqual(sorted(os.listdir(os.path.join(self.out, "crash"))),
+                         ["tombstone_2", "tombstone_3"])
+
+    def test_copies_carparams_snapshot_only(self):
+        self.make_param("CarParams", b"cp")
+        self.make_param("CarParamsPersistent", b"cpp")
+        self.make_param("SomeOtherKey", b"nope")
+        stats = self.make_collector().sync_once()
+        params_dir = os.path.join(self.out, "params")
+        self.assertEqual(sorted(os.listdir(params_dir)), ["CarParams", "CarParamsPersistent"])
+        self.assertEqual(stats["params"], 2)
+
+    def test_disabled_roots_copy_nothing(self):
+        self.make_crash("tombstone_0")
+        self.make_param("CarParams")
+        c = ec.Collector(self.realdata, self.out, crash_root="", params_dir="")
+        stats = c.sync_once()
+        self.assertEqual(stats["crash"], 0)
+        self.assertEqual(stats["params"], 0)
+        self.assertFalse(os.path.exists(os.path.join(self.out, "crash")))
+        self.assertFalse(os.path.exists(os.path.join(self.out, "params")))
+
+    def test_second_sync_skips_unchanged_crash(self):
+        self.make_crash("tombstone_0")
+        self.make_param("CarParams")
+        c = self.make_collector()
+        first = c.sync_once()
+        self.assertEqual(first["crash"], 1)
+        self.assertEqual(first["params"], 1)
+        second = c.sync_once()
+        self.assertEqual(second["copied"], 0)
 
 
 class TestQuota(_Fixture):

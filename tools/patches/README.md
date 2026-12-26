@@ -12,6 +12,7 @@
 | `0005-settings-sidebar.patch` | 侧栏品牌文字（EasyPilot / BYD TANG DM-i）+ 底部版本 footer（版本/分支/safety）+ 选中高亮与文字对比度微调，导航行高 96→88 |
 | `0006-settings-nav-icons.patch` | 侧栏导航图标（`icons/epl_nav_*.png`，选中 accent-info #4DA3FF）+ 文字改左对齐（65→56） |
 | `0007-models.patch` | 模型选择器：Models 面板（`settings/models.py`、`PanelType.MODELS=7`、`NAV_BTN_HEIGHT` 88→76）、`modeld` 按 `EplModelActive` 加载自定义模型（`helpers.py`/`modeld.py`）、`epl_model_managerd` 守护进程、`EplModel*` 参数、新增 `epl_models.py` / `epl_model_manager.py` / `epl_model_managerd.py` / `icons/epl_nav_models.png` |
+| `0008-speed-limit-badge.patch` | 限速圆标：`hud_renderer` 速度环右上角画 `SpeedLimitBadge`（读 `EplSpeedLimit`），`speed_ring.py` 加 `SpeedLimitBadge` / `speed_limit_display` / `speed_limit_badge_geometry`，`params_keys.h` 注册 `EplSpeedLimit`。**注意**：数据源（`byd/carstate.py` 解析 `ACC_MPC_STATE` 限速牌识别 + `byd/speed_limit.py`）在 `opendbc_repo` 里单独提交（`ec33909`），不在本补丁内 |
 
 补丁都包含新增文件，所以 `git am` 之后组件源码就位。
 
@@ -27,6 +28,8 @@ git am < EasyPilot/tools/patches/0002-list-view-segmented.patch
 
 补丁基线是 v1.0（`8773a6b`）之后、EasyPilot 自己的本地提交序列。
 如果上游已合入我们的改动，`git am` 会报冲突——这时以树里的实际代码为准，别再硬应用。
+补丁不包含 `opendbc_repo` 子模块指针（`git am` 重放会跳过它）；opendbc 侧的改动在
+`opendbc_repo` 仓库自己的提交里（如 `ec33909` 限速解析），重放后按需 cherry-pick。
 
 ## 验证
 
