@@ -85,11 +85,15 @@ def main() -> int:
         ([py, os.path.join("src", "features", "collector", "test_collector.py")], "数据采集器内核"),
         ([py, os.path.join("src", "features", "collector", "test_fileserver.py")], "采集器导出服务"),
         ([py, os.path.join("src", "features", "collector", "test_collectord.py")], "采集器守护进程"),
+        ([py, os.path.join("src", "features", "models", "test_models.py")], "模型列表解析"),
+        ([py, os.path.join("src", "features", "models", "test_model_manager.py")], "模型管理器"),
+        ([py, os.path.join("src", "features", "models", "test_model_managerd.py")], "模型管理守护"),
+        ([py, os.path.join("server", "test_models.py")], "模型发布/路由"),
         ([py, os.path.join("server", "test_e2e.py")], "日志上传端到端"),
     ]
 
-    if kind == "0.10":
-        # wire_features 打的是 0.10.x 的 desire_helper / controlsd 补丁
+    if kind in ("0.10", "1.0"):
+        # wire_features 打的是两棵树各自的 desire_helper / controlsd / 设置页补丁
         checks.insert(1, ([py, os.path.join("tools", "wire_features.py"), args.tree, "--check"], "官方树补丁在位"))
     if kind is not None:
         # 这条对 0.10.x 与 1.0 都成立：它加载树里被补丁过的 desire_helper
@@ -102,6 +106,7 @@ def main() -> int:
             elif kind == "1.0":
                 checks.append(([py, os.path.join("tools", "hud_smoke.py"), "--tree", args.tree], "HUD 冒烟"))
                 checks.append(([py, os.path.join("tools", "scroller_group_test.py"), "--tree", args.tree], "分组布局"))
+                checks.append(([py, os.path.join("tools", "models_ui_smoke.py"), "--tree", args.tree], "模型面板冒烟"))
 
     failed = []
     for cmd, label in checks:

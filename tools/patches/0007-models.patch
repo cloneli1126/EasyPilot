@@ -1,0 +1,1484 @@
+From 23db8d614f4d4f7a5f62ec720a82dee32ab1e1f9 Mon Sep 17 00:00:00 2001
+From: EasyPilot <dev@easypilot.local>
+Date: Sat, 26 Dec 2026 11:25:30 +0800
+Subject: [PATCH] =?UTF-8?q?epl:=20=E6=A8=A1=E5=9E=8B=E9=80=89=E6=8B=A9?=
+ =?UTF-8?q?=E5=99=A8=EF=BC=88Models=20=E9=9D=A2=E6=9D=BF=20+=20modeld=20?=
+ =?UTF-8?q?=E8=87=AA=E5=AE=9A=E4=B9=89=E6=A8=A1=E5=9E=8B=E5=8A=A0=E8=BD=BD?=
+ =?UTF-8?q?=20+=20epl=5Fmodel=5Fmanagerd=EF=BC=89?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ openpilot/common/params_keys.h                |   8 +
+ .../selfdrive/assets/icons/epl_nav_models.png |   3 +
+ .../controls/lib/epl_model_manager.py         | 506 ++++++++++++++++++
+ .../controls/lib/epl_model_managerd.py        | 105 ++++
+ .../selfdrive/controls/lib/epl_models.py      | 358 +++++++++++++
+ openpilot/selfdrive/modeld/helpers.py         |  29 +
+ openpilot/selfdrive/modeld/modeld.py          |   4 +-
+ .../selfdrive/ui/layouts/settings/models.py   | 308 +++++++++++
+ .../selfdrive/ui/layouts/settings/settings.py |   6 +-
+ openpilot/system/manager/process_config.py    |   1 +
+ 10 files changed, 1325 insertions(+), 3 deletions(-)
+ create mode 100644 openpilot/selfdrive/assets/icons/epl_nav_models.png
+ create mode 100644 openpilot/selfdrive/controls/lib/epl_model_manager.py
+ create mode 100644 openpilot/selfdrive/controls/lib/epl_model_managerd.py
+ create mode 100644 openpilot/selfdrive/controls/lib/epl_models.py
+ create mode 100644 openpilot/selfdrive/ui/layouts/settings/models.py
+
+diff --git a/openpilot/common/params_keys.h b/openpilot/common/params_keys.h
+index e734a82..c34daf3 100644
+--- a/openpilot/common/params_keys.h
++++ b/openpilot/common/params_keys.h
+@@ -101,6 +101,14 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
+     {"EplLogUploadNow", {CLEAR_ON_MANAGER_START, BOOL}},
+     {"EplCollectorEnabled", {PERSISTENT, BOOL}},
+     {"EplCollectorPort", {PERSISTENT, INT}},
++    {"EplModelActive", {PERSISTENT, STRING}},
++    {"EplModelCatalogUrl", {PERSISTENT, STRING}},
++    {"EplModelDownloading", {PERSISTENT, STRING}},
++    {"EplModelError", {PERSISTENT, STRING}},
++    {"EplModelProgress", {PERSISTENT, INT}},
++    {"EplModelRefresh", {PERSISTENT, INT}},
++    {"EplModelRequest", {PERSISTENT, INT}},
++    {"EplModelWant", {PERSISTENT, STRING}},
+     {"NetworkMetered", {PERSISTENT, BOOL}},
+     {"ObdMultiplexingChanged", {CLEAR_ON_MANAGER_START | CLEAR_ON_ONROAD_TRANSITION | CLEAR_ON_OFFROAD_TRANSITION, BOOL}},
+     {"ObdMultiplexingEnabled", {CLEAR_ON_MANAGER_START | CLEAR_ON_ONROAD_TRANSITION | CLEAR_ON_OFFROAD_TRANSITION, BOOL}},
+diff --git a/openpilot/selfdrive/assets/icons/epl_nav_models.png b/openpilot/selfdrive/assets/icons/epl_nav_models.png
+new file mode 100644
+index 0000000..c8d70c3
+--- /dev/null
++++ b/openpilot/selfdrive/assets/icons/epl_nav_models.png
+@@ -0,0 +1,3 @@
++version https://git-lfs.github.com/spec/v1
++oid sha256:6d91459d8b8cf0b72cf939854a55be2be96dda410f7451e2618fb07a8bb2979b
++size 886
+diff --git a/openpilot/selfdrive/controls/lib/epl_model_manager.py b/openpilot/selfdrive/controls/lib/epl_model_manager.py
+new file mode 100644
+index 0000000..11bc82a
+--- /dev/null
++++ b/openpilot/selfdrive/controls/lib/epl_model_manager.py
+@@ -0,0 +1,506 @@
++"""EasyPilot 模型管理器：刷新列表、下载校验、切换生效（纯标准库，Params 注入）。
++
++职责全在这里，守护进程 epl_model_managerd.py 只负责循环调用 tick()；
++设置页只读写下面这几个 Params（params_keys.h 已注册）：
++
++  EplModelCatalogUrl  STRING  列表地址，留空用内置大本营地址
++  EplModelRefresh     INT     UI「刷新」时自增；变了就重新拉列表
++  EplModelWant        STRING  UI 选中的模型 id（stock = 官方内置）
++  EplModelRequest     INT     UI「应用」时自增；变了就处理一次（失败不自动重试）
++  EplModelActive      STRING  已生效的模型 id（modeld 读这个）
++  EplModelDownloading STRING  正在下载的模型 id（空 = 空闲）
++  EplModelProgress    INT     0-100（卡在哪个文件都按总字节算）
++  EplModelError       STRING  最近一次错误（空 = 正常）
++
++设计取舍：
++  * 下载先落 `<root>/.cache/<id>/<file>.part`，支持 HTTP Range 续传；
++    所有文件 sha256 通过后才原子换到 `<root>/<id>/`，半截模型永远不会被 modeld 看到。
++  * 请求是"序号驱动"的：失败后不会每个 tick 自动重试（否则网络断了会刷屏），
++    用户再点一次就再试一次；半截 .part 还在，能从断点接着下。
++  * 下载中用户换了别的模型：progress 回调里检查 Request/Want，立刻中止当前下载。
++"""
++
++from __future__ import annotations
++
++import json
++import os
++import shutil
++import socket
++import ssl
++import time
++import urllib.error
++import urllib.request
++
++try:
++    from .epl_models import (
++        CACHE_DIR_NAME, CATALOG_CACHE_NAME, DEFAULT_CATALOG_URL, MAIN_PKL, SCHEMA,
++        STATE_NAME, STOCK_ID, CatalogError, ModelEntry, build_manifest, cache_dir,
++        decode_str, default_root, is_installed, load_catalog_cache, load_cached_catalog,
++        model_dir, parse_catalog, read_json, safe_model_id, sha256_file, verify_file,
++        write_json_atomic,
++    )
++except ImportError:  # 平铺进 selfdrive/controls/lib 之后的导入方式
++    from epl_models import (
++        CACHE_DIR_NAME, CATALOG_CACHE_NAME, DEFAULT_CATALOG_URL, MAIN_PKL, SCHEMA,
++        STATE_NAME, STOCK_ID, CatalogError, ModelEntry, build_manifest, cache_dir,
++        decode_str, default_root, is_installed, load_catalog_cache, load_cached_catalog,
++        model_dir, parse_catalog, read_json, safe_model_id, sha256_file, verify_file,
++        write_json_atomic,
++    )
++
++UA = "EasyPilot-models/1"
++CATALOG_MAX_BYTES = 1024 * 1024
++CATALOG_RETRY_S = 60.0            # 列表刷新失败后至少隔这么久再自动重试
++CATALOG_MAX_AGE_S = 24 * 3600.0   # 缓存超过 1 天自动刷新一次
++DOWNLOAD_ATTEMPTS = 2
++DOWNLOAD_TIMEOUT_S = 20.0
++DEFAULT_CHUNK = 64 * 1024
++PROGRESS_MIN_INTERVAL_S = 0.2
++CANCEL_CHECK_INTERVAL_S = 0.25
++
++ERR_REFRESH = "列表刷新失败"
++ERR_SAVE_CATALOG = "保存模型列表失败"
++ERR_DOWNLOAD = "下载失败"
++
++
++class DownloadCancelled(Exception):
++    """用户换了别的模型 / 又点了恢复内置。"""
++
++
++class DownloadError(Exception):
++    """单个文件的下载或校验失败。"""
++
++
++# --------------------------------------------------------------------------- Params 读写
++
++def read_str(params, key: str) -> str:
++    try:
++        return decode_str(params.get(key))
++    except Exception:
++        return ""
++
++
++def read_int(params, key: str, default: int = 0) -> int:
++    try:
++        v = params.get(key)
++    except Exception:
++        return default
++    if v is None:
++        return default
++    if isinstance(v, (bytes, bytearray)):
++        v = v.decode("ascii", "ignore")
++    try:
++        return int(v)
++    except (TypeError, ValueError):
++        return default
++
++
++def put_str(params, key: str, value: str) -> None:
++    try:
++        params.put(key, str(value))
++    except Exception:
++        pass
++
++
++def put_int(params, key: str, value: int) -> None:
++    try:
++        params.put(key, int(value))
++    except Exception:
++        try:
++            params.put(key, str(int(value)))
++        except Exception:
++            pass
++
++
++# --------------------------------------------------------------------------- HTTPS / 请求
++
++def default_ca_candidates() -> list[str]:
++    return [
++        os.path.join(os.path.dirname(os.path.abspath(__file__)), "ca", "root.crt"),
++        "/data/easypilot/ca/root.crt",
++    ]
++
++
++def resolve_ca(params) -> str:
++    """复用日志上传的 EplLogUploadCa（路径或内联 PEM），留空时找内置 CA 文件。"""
++    ca = read_str(params, "EplLogUploadCa")
++    if ca:
++        return ca
++    for path in default_ca_candidates():
++        if os.path.isfile(path):
++            return path
++    return ""
++
++
++def build_ssl_context(ca: str = "") -> ssl.SSLContext:
++    if not ca:
++        return ssl.create_default_context()
++    if "-----BEGIN CERTIFICATE-----" in ca:
++        return ssl.create_default_context(cadata=ca)
++    if os.path.isfile(ca):
++        return ssl.create_default_context(cafile=ca)
++    # 给了路径但文件不在：别静默退回系统 CA，否则自签服务器只会报一个看不懂的 verify failed
++    raise FileNotFoundError(f"CA 文件不存在: {ca}")
++
++
++def open_url(url: str, timeout: float = DOWNLOAD_TIMEOUT_S, ca: str = "", headers: dict | None = None):
++    h = {"User-Agent": UA, "Accept-Encoding": "identity"}
++    if headers:
++        h.update(headers)
++    req = urllib.request.Request(url, headers=h)
++    kwargs = {"timeout": timeout}
++    if url.lower().startswith("https://"):
++        kwargs["context"] = build_ssl_context(ca)
++    return urllib.request.urlopen(req, **kwargs)
++
++
++def friendly_error(exc: BaseException) -> str:
++    if isinstance(exc, urllib.error.HTTPError):
++        return f"HTTP {exc.code}"
++    if isinstance(exc, urllib.error.URLError):
++        return f"网络不可达（{exc.reason}）"
++    if isinstance(exc, (socket.timeout, TimeoutError)):
++        return "请求超时"
++    if isinstance(exc, (CatalogError, DownloadError, FileNotFoundError)):
++        return str(exc)
++    text = str(exc).strip()
++    return text if text else exc.__class__.__name__
++
++
++def fetch_catalog(url: str, ca: str = "", timeout: float = DOWNLOAD_TIMEOUT_S) -> dict:
++    with open_url(url, timeout=timeout, ca=ca, headers={"Accept": "application/json"}) as resp:
++        data = resp.read(CATALOG_MAX_BYTES + 1)
++    if len(data) > CATALOG_MAX_BYTES:
++        raise CatalogError("模型列表超过 1 MB")
++    try:
++        obj = json.loads(data.decode("utf-8"))
++    except (ValueError, UnicodeDecodeError) as exc:
++        raise CatalogError(f"模型列表不是合法 JSON：{exc}") from exc
++    if not isinstance(obj, dict):
++        raise CatalogError("模型列表顶层必须是对象")
++    return obj
++
++
++def download_to_part(url: str, part_path: str, expected_sha: str, expected_size: int,
++                     ca: str = "", timeout: float = DOWNLOAD_TIMEOUT_S,
++                     chunk_size: int = DEFAULT_CHUNK, progress_cb=None, cancel_check=None) -> str:
++    """把 url 下载到 part_path（已存在则尝试 Range 续传），校验大小和 sha256。
++
++    成功返回 part_path；失败抛 DownloadError / DownloadCancelled / 底层异常。
++    """
++    expected_size = int(expected_size)
++    os.makedirs(os.path.dirname(part_path) or ".", exist_ok=True)
++
++    have = os.path.getsize(part_path) if os.path.isfile(part_path) else 0
++    if have > expected_size:
++        os.remove(part_path)
++        have = 0
++    if cancel_check and cancel_check():
++        raise DownloadCancelled()
++
++    headers = {"Range": f"bytes={have}-"} if have > 0 else None
++    with open_url(url, timeout=timeout, ca=ca, headers=headers) as resp:
++        status = getattr(resp, "status", None) or getattr(resp, "code", 200) or 200
++        if have > 0 and status == 206:
++            mode = "ab"
++        else:
++            # 服务器不支持 Range（返回 200）就从头来
++            have = 0
++            mode = "wb"
++        last_cancel = 0.0
++        with open(part_path, mode) as f:
++            while True:
++                block = resp.read(chunk_size)
++                if not block:
++                    break
++                f.write(block)
++                have += len(block)
++                if have > expected_size:
++                    f.close()
++                    try:
++                        os.remove(part_path)
++                    except OSError:
++                        pass
++                    raise DownloadError("服务器返回的数据比预期大")
++                if progress_cb:
++                    progress_cb(have)
++                if cancel_check:
++                    now = time.monotonic()
++                    if now - last_cancel >= CANCEL_CHECK_INTERVAL_S or last_cancel == 0.0:
++                        last_cancel = now
++                        if cancel_check():
++                            raise DownloadCancelled()
++
++    actual = os.path.getsize(part_path) if os.path.isfile(part_path) else 0
++    if actual != expected_size:
++        raise DownloadError(f"文件大小不符：{actual}/{expected_size}")
++    if sha256_file(part_path).lower() != expected_sha.lower():
++        # 坏文件不留着续传，否则下次会把坏前缀接着用
++        try:
++            os.remove(part_path)
++        except OSError:
++            pass
++        raise DownloadError("SHA256 校验失败")
++    return part_path
++
++
++# --------------------------------------------------------------------------- 管理器
++
++class ModelManager:
++    def __init__(self, params, root: str = "", now_fn=None,
++                 timeout: float = DOWNLOAD_TIMEOUT_S, chunk_size: int = DEFAULT_CHUNK,
++                 sleep_fn=time.sleep):
++        self.params = params
++        self.root = root or default_root()
++        self.now = now_fn or time.time
++        self.timeout = timeout
++        self.chunk_size = max(1024, int(chunk_size))
++        self.sleep = sleep_fn
++
++    # ------------------------------------------------------------ 参数/状态
++
++    def _ca(self) -> str:
++        return resolve_ca(self.params)
++
++    def catalog_url(self) -> str:
++        return read_str(self.params, "EplModelCatalogUrl").strip() or DEFAULT_CATALOG_URL
++
++    def _state_path(self) -> str:
++        return os.path.join(self.root, STATE_NAME)
++
++    def _load_state(self) -> dict:
++        st = read_json(self._state_path())
++        return st if isinstance(st, dict) else {}
++
++    def _save_state(self, st: dict) -> None:
++        try:
++            write_json_atomic(self._state_path(), st)
++        except OSError:
++            pass
++
++    def _set_error(self, message: str) -> None:
++        put_str(self.params, "EplModelError", message)
++
++    def entries(self) -> list[ModelEntry]:
++        return load_cached_catalog(self.root)
++
++    def find_entry(self, model_id: str) -> ModelEntry | None:
++        for entry in self.entries():
++            if entry.id == model_id:
++                return entry
++        return None
++
++    # ------------------------------------------------------------ 列表
++
++    def refresh_catalog(self) -> bool:
++        url = self.catalog_url()
++        try:
++            data = fetch_catalog(url, ca=self._ca(), timeout=self.timeout)
++            parse_catalog(data, url)   # 校验不通过就不写缓存
++        except Exception as exc:  # noqa: BLE001 - 一切失败都转成用户能看懂的 EplModelError
++            self._set_error(f"{ERR_REFRESH}：{friendly_error(exc)}")
++            return False
++
++        cache = {
++            "schema": SCHEMA,
++            "catalog_url": url,
++            "fetched_at": int(self.now()),
++            "data": data,
++        }
++        try:
++            write_json_atomic(os.path.join(self.root, CATALOG_CACHE_NAME), cache)
++        except OSError as exc:
++            self._set_error(f"{ERR_SAVE_CATALOG}：{exc}")
++            return False
++
++        cur = read_str(self.params, "EplModelError")
++        if cur.startswith(ERR_REFRESH) or cur.startswith(ERR_SAVE_CATALOG):
++            self._set_error("")
++        return True
++
++    # ------------------------------------------------------------ 应用/下载
++
++    def apply_model(self, want_id, cancel_check=None) -> bool:
++        want = decode_str(want_id) or STOCK_ID
++        if want == STOCK_ID:
++            put_str(self.params, "EplModelActive", STOCK_ID)
++            put_str(self.params, "EplModelDownloading", "")
++            put_int(self.params, "EplModelProgress", 0)
++            self._set_error("")
++            return True
++
++        if not safe_model_id(want):
++            self._set_error(f"模型 id 不合法：{want}")
++            return False
++
++        entry = self.find_entry(want)
++        if entry is None:
++            self._set_error(f"列表里没有模型：{want}")
++            put_str(self.params, "EplModelDownloading", "")
++            put_int(self.params, "EplModelProgress", 0)
++            return False
++
++        if is_installed(self.root, entry):
++            put_str(self.params, "EplModelActive", want)
++            put_str(self.params, "EplModelDownloading", "")
++            put_int(self.params, "EplModelProgress", 0)
++            self._set_error("")
++            return True
++
++        return self._download_and_install(entry, cancel_check)
++
++    def _download_and_install(self, entry: ModelEntry, cancel_check=None) -> bool:
++        put_str(self.params, "EplModelDownloading", entry.id)
++        put_int(self.params, "EplModelProgress", 0)
++        self._set_error("")
++
++        work = cache_dir(self.root, entry.id)
++        os.makedirs(work, exist_ok=True)
++        expected_names = {f.name for f in entry.files}
++        total = max(1, entry.total_size)
++        done_before = [0]
++        last_progress = [-1]
++        last_write = [0.0]
++
++        def on_progress(have: int) -> None:
++            done = done_before[0] + have
++            pct = min(99, int(done * 100 / total))
++            now = time.monotonic()
++            if pct != last_progress[0] and now - last_write[0] >= PROGRESS_MIN_INTERVAL_S:
++                last_progress[0] = pct
++                last_write[0] = now
++                put_int(self.params, "EplModelProgress", pct)
++
++        try:
++            for f in entry.files:
++                part = os.path.join(work, f.name + ".part")
++                ready = os.path.join(work, f.name)
++                if os.path.isfile(ready) and verify_file(ready, f.sha256, f.size):
++                    done_before[0] += f.size
++                    on_progress(0)
++                    continue
++
++                last_exc: BaseException | None = None
++                for attempt in range(DOWNLOAD_ATTEMPTS):
++                    try:
++                        download_to_part(
++                            f.url, part, f.sha256, f.size, ca=self._ca(),
++                            timeout=self.timeout, chunk_size=self.chunk_size,
++                            progress_cb=on_progress, cancel_check=cancel_check,
++                        )
++                        os.replace(part, ready)
++                        last_exc = None
++                        break
++                    except DownloadCancelled:
++                        raise
++                    except Exception as exc:  # noqa: BLE001 - 记录最后一次失败原因
++                        last_exc = exc
++                        if attempt + 1 < DOWNLOAD_ATTEMPTS:
++                            self.sleep(1.0)
++                if last_exc is not None:
++                    raise DownloadError(friendly_error(last_exc))
++
++                done_before[0] += f.size
++                on_progress(0)
++
++            # 清掉缓存目录里不属于当前列表的多余文件（例如上次版本多出来的 pkl）
++            for name in os.listdir(work):
++                if name.endswith(".part") or name in expected_names:
++                    continue
++                if name != "manifest.json":
++                    try:
++                        os.remove(os.path.join(work, name))
++                    except OSError:
++                        pass
++
++            manifest = build_manifest(entry, int(self.now()))
++            write_json_atomic(os.path.join(work, "manifest.json"), manifest)
++
++            final_dir = model_dir(self.root, entry.id)
++            old_dir = final_dir + ".old"
++            if os.path.isdir(old_dir):
++                shutil.rmtree(old_dir, ignore_errors=True)
++            if os.path.isdir(final_dir):
++                os.replace(final_dir, old_dir)
++                try:
++                    os.replace(work, final_dir)
++                except OSError:
++                    os.replace(old_dir, final_dir)
++                    raise
++                shutil.rmtree(old_dir, ignore_errors=True)
++            else:
++                os.replace(work, final_dir)
++
++            if not is_installed(self.root, entry):
++                raise DownloadError("安装后校验失败")
++
++            put_str(self.params, "EplModelActive", entry.id)
++            put_str(self.params, "EplModelDownloading", "")
++            put_int(self.params, "EplModelProgress", 100)
++            self._set_error("")
++            return True
++        except DownloadCancelled:
++            # 用户换了别的模型：不报错，.part 留着下一次续传
++            put_str(self.params, "EplModelDownloading", "")
++            put_int(self.params, "EplModelProgress", 0)
++            return False
++        except Exception as exc:  # noqa: BLE001
++            put_str(self.params, "EplModelDownloading", "")
++            put_int(self.params, "EplModelProgress", 0)
++            self._set_error(f"{ERR_DOWNLOAD}：{friendly_error(exc)}")
++            return False
++
++    # ------------------------------------------------------------ 守护进程每拍
++
++    def tick(self) -> dict:
++        """处理一次刷新/一次应用请求；返回 {refreshed, applied, error}。"""
++        out = {"refreshed": False, "applied": None, "error": ""}
++        st = self._load_state()
++        now = float(self.now())
++
++        if not read_str(self.params, "EplModelActive"):
++            put_str(self.params, "EplModelActive", STOCK_ID)
++
++        # 1) 模型列表：UI 刷新序号变了 / 缓存没拉过 / 地址变了 / 超过一天
++        refresh_seq = read_int(self.params, "EplModelRefresh", 0)
++        cache = load_catalog_cache(self.root)
++        cache_missing = cache is None
++        cache_url = decode_str((cache or {}).get("catalog_url"))
++        fetched_at = float((cache or {}).get("fetched_at", 0) or 0)
++        url = self.catalog_url()
++        # url_changed 同时看"缓存里成功拉过的地址"和"上次尝试的地址"：
++        # 地址 A 失败后改回缓存里的地址 B，也要立刻重试，不能等 60 秒
++        last_try_url = decode_str(st.get("last_try_url"))
++        url_changed = ((not cache_missing) and cache_url != url) or last_try_url != url
++        stale = (not cache_missing) and (now - fetched_at > CATALOG_MAX_AGE_S)
++        seq_changed = refresh_seq != int(st.get("last_refresh_seq", 0) or 0)
++        need_refresh = seq_changed or cache_missing or url_changed or stale
++
++        if need_refresh:
++            last_try = float(st.get("last_refresh_try", 0) or 0)
++            if seq_changed or url_changed or now - last_try >= CATALOG_RETRY_S:
++                ok = self.refresh_catalog()
++                out["refreshed"] = ok
++                st["last_refresh_try"] = now
++                st["last_try_url"] = url
++                if ok:
++                    st["last_refresh_seq"] = refresh_seq
++                self._save_state(st)
++
++        # 2) 模型请求：序号变了才处理一次
++        req = read_int(self.params, "EplModelRequest", 0)
++        last_req = int(st.get("last_request_seq", 0) or 0)
++        if req > 0 and req != last_req:
++            want = read_str(self.params, "EplModelWant") or STOCK_ID
++
++            def cancel_check() -> bool:
++                return (read_int(self.params, "EplModelRequest", 0) != req or
++                        (read_str(self.params, "EplModelWant") or STOCK_ID) != want)
++
++            ok = self.apply_model(want, cancel_check=cancel_check)
++            out["applied"] = want if ok else None
++            st["last_request_seq"] = req
++            self._save_state(st)
++
++        out["error"] = read_str(self.params, "EplModelError")
++        return out
+diff --git a/openpilot/selfdrive/controls/lib/epl_model_managerd.py b/openpilot/selfdrive/controls/lib/epl_model_managerd.py
+new file mode 100644
+index 0000000..84ff7e6
+--- /dev/null
++++ b/openpilot/selfdrive/controls/lib/epl_model_managerd.py
+@@ -0,0 +1,105 @@
++"""EasyPilot 模型管理器守护进程（manager 进程名 epl_model_managerd，always_run）。
++
++每 1 s 调一次 ModelManager.tick()：
++  - EplModelRefresh 变化（或缓存缺失/过期/地址变化）→ 拉模型列表，原子写 <root>/catalog.json
++  - EplModelRequest 变化 → 按 EplModelWant 下载校验并切换 EplModelActive
++  - 长下载过程中如果用户又点了别的模型，当前下载会中止（.part 留着，下次续传）
++
++命令行（排查/测试）：
++  python3 -m openpilot.selfdrive.controls.lib.epl_model_managerd          # 守护循环
++  python3 -m openpilot.selfdrive.controls.lib.epl_model_managerd --once   # 跑一拍并打印 JSON
++  python3 -m openpilot.selfdrive.controls.lib.epl_model_managerd --once --root D:/tmp/models
++"""
++
++from __future__ import annotations
++
++import argparse
++import json
++import sys
++import time
++
++try:
++    from .epl_models import default_root, load_cached_catalog
++    from .epl_model_manager import ModelManager, read_int, read_str
++except ImportError:  # 平铺进 selfdrive/controls/lib 之后的导入方式
++    from epl_models import default_root, load_cached_catalog
++    from epl_model_manager import ModelManager, read_int, read_str
++
++TICK_INTERVAL_S = 1.0
++
++
++def open_params():
++    from openpilot.common.params import Params
++    return Params()
++
++
++def make_manager(params, root: str = "") -> ModelManager:
++    return ModelManager(params, root=root or default_root())
++
++
++def summary(params, root: str) -> dict:
++    """当前状态摘要（--once 和排查用；不含大字段）。"""
++    try:
++        entries = load_cached_catalog(root)
++    except Exception:
++        entries = []
++    return {
++        "active": read_str(params, "EplModelActive") or "stock",
++        "want": read_str(params, "EplModelWant") or "stock",
++        "downloading": read_str(params, "EplModelDownloading"),
++        "progress": read_int(params, "EplModelProgress", 0),
++        "error": read_str(params, "EplModelError"),
++        "models": [e.id for e in entries],
++        "root": root,
++    }
++
++
++def loop(manager, ticks: int = 0, interval: float = TICK_INTERVAL_S,
++         sleep_fn=time.sleep, log_fn=print) -> int:
++    """守护循环；ticks>0 时跑够就停（测试用）。返回实际跑的拍数。"""
++    done = 0
++    while ticks <= 0 or done < ticks:
++        try:
++            manager.tick()
++        except KeyboardInterrupt:
++            break
++        except Exception as exc:  # noqa: BLE001 - 守护进程不能因单拍异常退出
++            try:
++                log_fn(f"epl_model_managerd: {exc!r}")
++            except Exception:
++                pass
++        done += 1
++        if ticks > 0 and done >= ticks:
++            break
++        try:
++            sleep_fn(max(0.05, float(interval)))
++        except KeyboardInterrupt:
++            break
++    return done
++
++
++def main(argv=None) -> int:
++    ap = argparse.ArgumentParser(
++        description="EasyPilot 模型管理器守护进程（manager 进程内 always_run）",
++    )
++    ap.add_argument("--once", action="store_true", help="只跑一拍，打印 JSON 状态后退出")
++    ap.add_argument("--root", default="", help="模型根目录（默认 EPL_MODELS_ROOT 或 /data/media/0/easypilot/models）")
++    ap.add_argument("--interval", type=float, default=TICK_INTERVAL_S, help="循环间隔秒（默认 1.0）")
++    ap.add_argument("--ticks", type=int, default=0, help="最多跑 N 拍后退出（0 = 一直跑）")
++    args = ap.parse_args(argv)
++
++    params = open_params()
++    root = args.root or default_root()
++    manager = make_manager(params, root)
++
++    if args.once:
++        out = manager.tick()
++        print(json.dumps({"tick": out, "state": summary(params, root)}, ensure_ascii=False))
++        return 0
++
++    loop(manager, ticks=args.ticks, interval=args.interval)
++    return 0
++
++
++if __name__ == "__main__":
++    sys.exit(main())
+diff --git a/openpilot/selfdrive/controls/lib/epl_models.py b/openpilot/selfdrive/controls/lib/epl_models.py
+new file mode 100644
+index 0000000..fbce7e8
+--- /dev/null
++++ b/openpilot/selfdrive/controls/lib/epl_models.py
+@@ -0,0 +1,358 @@
++"""EasyPilot 模型选择器的纯逻辑层（只依赖标准库，不 import openpilot）。
++
++负责三件事：
++  1. 解析/校验服务器下发的模型列表（catalog.json）——schema 见 docs/25；
++  2. 校验本地安装：模型目录里的 manifest.json + 文件大小（sha256 在安装时已经算过）；
++  3. 给 modeld / 设置页提供路径与状态判断。
++
++模型列表里的相对 URL 一律相对于 catalog.json 的位置解析，所以整个发布目录
++（models.json + models/<id>/*.pkl）可以整体搬到任何 URL 前缀下。
++"""
++
++from __future__ import annotations
++
++import hashlib
++import json
++import os
++import re
++from dataclasses import dataclass, field
++from urllib.parse import urljoin
++
++DEFAULT_CATALOG_URL = "https://119.29.232.132:8787/epl/models.json"
++PIPELINE = "openpilot-1.0"
++STOCK_ID = "stock"                     # 官方内置模型的保留 id
++MAIN_PKL = "driving_tinygrad.pkl"      # 1.0 modeld 的主模型文件名
++
++SCHEMA = 1
++MAX_MODELS = 64
++MAX_FILES_PER_MODEL = 16
++MAX_FILE_BYTES = 2 * 1024 ** 3         # 单文件 2 GB
++MAX_TOTAL_BYTES = 4 * 1024 ** 3        # 单个模型 4 GB
++MAX_NAME_LEN = 80
++MAX_VERSION_LEN = 40
++MAX_DESC_LEN = 500
++CATALOG_CACHE_NAME = "catalog.json"
++STATE_NAME = "state.json"
++CACHE_DIR_NAME = ".cache"
++
++ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
++FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$")
++SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
++
++
++class CatalogError(ValueError):
++  """模型列表格式不合法。"""
++
++
++@dataclass(frozen=True)
++class ModelFile:
++    name: str
++    url: str
++    sha256: str
++    size: int
++
++
++@dataclass(frozen=True)
++class ModelEntry:
++    id: str
++    name: str
++    description: str = ""
++    version: str = ""
++    files: tuple[ModelFile, ...] = field(default_factory=tuple)
++
++    @property
++    def total_size(self) -> int:
++        return sum(f.size for f in self.files)
++
++
++# --------------------------------------------------------------------------- 工具
++
++def decode_str(value) -> str:
++    """Params 的 get() 在不同版本可能给 str / bytes / int / None，统一成 str。"""
++    if value is None:
++        return ""
++    if isinstance(value, (bytes, bytearray)):
++        return value.decode("utf-8", "replace").strip()
++    return str(value).strip()
++
++
++def safe_model_id(model_id) -> bool:
++    model_id = decode_str(model_id)
++    return bool(ID_RE.match(model_id)) and model_id != STOCK_ID
++
++
++def default_root() -> str:
++    """设备上是 /data/media/0/easypilot/models；PC/测试可用 EPL_MODELS_ROOT 覆盖。"""
++    env = os.environ.get("EPL_MODELS_ROOT", "").strip()
++    if env:
++        return env
++    try:
++        from openpilot.system.hardware import HARDWARE
++        realdata = HARDWARE.log_root().rstrip("/")
++        return os.path.join(os.path.dirname(realdata), "easypilot", "models")
++    except Exception:
++        return "/data/media/0/easypilot/models"
++
++
++def human_size(n: int) -> str:
++    n = max(0, int(n or 0))
++    if n < 1024:
++        return f"{n} B"
++    for unit in ("KB", "MB", "GB", "TB"):
++        n_f = n / 1024.0
++        if n_f < 1024.0 or unit == "TB":
++            return f"{n_f:.1f} {unit}"
++        n = int(n_f)
++    return f"{n} B"
++
++
++def format_progress_pct(pct) -> str:
++    try:
++        p = int(pct)
++    except (TypeError, ValueError):
++        p = 0
++    return f"{max(0, min(100, p))}%"
++
++
++# --------------------------------------------------------------------------- catalog
++
++def _parse_entry(raw, idx: int, base_url: str, seen_ids: set) -> ModelEntry:
++    if not isinstance(raw, dict):
++        raise CatalogError(f"models[{idx}] 必须是对象")
++
++    model_id = decode_str(raw.get("id"))
++    if not ID_RE.match(model_id):
++        raise CatalogError(f"models[{idx}].id 不合法: {model_id!r}")
++    if model_id == STOCK_ID:
++        raise CatalogError(f"models[{idx}].id 不能使用保留名 {STOCK_ID}")
++    if model_id in seen_ids:
++        raise CatalogError(f"models[{idx}].id 重复: {model_id}")
++    seen_ids.add(model_id)
++
++    name = decode_str(raw.get("name"))
++    if not name or len(name) > MAX_NAME_LEN:
++        raise CatalogError(f"模型 {model_id} 的 name 为空或超过 {MAX_NAME_LEN} 字")
++    version = decode_str(raw.get("version"))
++    if len(version) > MAX_VERSION_LEN:
++        raise CatalogError(f"模型 {model_id} 的 version 超过 {MAX_VERSION_LEN} 字")
++    description = raw.get("description", "")
++    if not isinstance(description, str):
++        raise CatalogError(f"模型 {model_id} 的 description 必须是字符串")
++    description = description.strip()
++    if len(description) > MAX_DESC_LEN:
++        raise CatalogError(f"模型 {model_id} 的 description 超过 {MAX_DESC_LEN} 字")
++
++    raw_files = raw.get("files")
++    if not isinstance(raw_files, list) or not raw_files:
++        raise CatalogError(f"模型 {model_id} 没有 files")
++    if len(raw_files) > MAX_FILES_PER_MODEL:
++        raise CatalogError(f"模型 {model_id} 的文件超过 {MAX_FILES_PER_MODEL} 个")
++
++    files: list[ModelFile] = []
++    seen_files: set[str] = set()
++    total = 0
++    for fidx, rf in enumerate(raw_files):
++        if not isinstance(rf, dict):
++            raise CatalogError(f"模型 {model_id} 的 files[{fidx}] 必须是对象")
++        fname = decode_str(rf.get("name"))
++        if not FILE_RE.match(fname):
++            raise CatalogError(f"模型 {model_id} 的文件名不合法: {fname!r}")
++        if fname in seen_files:
++            raise CatalogError(f"模型 {model_id} 的文件名重复: {fname}")
++        seen_files.add(fname)
++
++        raw_url = decode_str(rf.get("url"))
++        if not raw_url:
++            raise CatalogError(f"模型 {model_id} 的文件 {fname} 缺少 url")
++        resolved = urljoin(base_url, raw_url)
++        if not resolved.lower().startswith(("http://", "https://")):
++            raise CatalogError(f"模型 {model_id} 的文件 {fname} 不是 http(s) URL: {raw_url!r}")
++
++        sha = decode_str(rf.get("sha256")).lower()
++        if not SHA256_RE.match(sha):
++            raise CatalogError(f"模型 {model_id} 的文件 {fname} 的 sha256 不合法")
++        size = rf.get("size")
++        if isinstance(size, bool) or not isinstance(size, int) or size <= 0:
++            raise CatalogError(f"模型 {model_id} 的文件 {fname} 的 size 必须是正整数")
++        if size > MAX_FILE_BYTES:
++            raise CatalogError(f"模型 {model_id} 的文件 {fname} 超过 {human_size(MAX_FILE_BYTES)}")
++        total += size
++        files.append(ModelFile(name=fname, url=resolved, sha256=sha, size=size))
++
++    if total > MAX_TOTAL_BYTES:
++        raise CatalogError(f"模型 {model_id} 总大小超过 {human_size(MAX_TOTAL_BYTES)}")
++    if MAIN_PKL not in seen_files:
++        raise CatalogError(f"模型 {model_id} 缺少主模型文件 {MAIN_PKL}")
++
++    return ModelEntry(id=model_id, name=name, description=description,
++                      version=version, files=tuple(files))
++
++
++def parse_catalog(data, base_url: str = DEFAULT_CATALOG_URL) -> list[ModelEntry]:
++    """解析 catalog JSON；任何不合法都抛 CatalogError（不让坏条目混进 UI）。"""
++    if not isinstance(data, dict):
++        raise CatalogError("模型列表顶层必须是对象")
++    schema = data.get("schema", SCHEMA)
++    if schema != SCHEMA:
++        raise CatalogError(f"不支持的模型列表版本: {schema!r}")
++    pipeline = data.get("pipeline", PIPELINE)
++    if pipeline != PIPELINE:
++        raise CatalogError(f"模型列表不是 {PIPELINE} 管线: {pipeline!r}")
++    raw_models = data.get("models")
++    if not isinstance(raw_models, list) or not raw_models:
++        raise CatalogError("models 必须是非空数组")
++    if len(raw_models) > MAX_MODELS:
++        raise CatalogError(f"models 条目超过 {MAX_MODELS} 个")
++
++    seen: set[str] = set()
++    return [_parse_entry(raw, i, base_url, seen) for i, raw in enumerate(raw_models)]
++
++
++def load_catalog_cache(root: str) -> dict | None:
++    """读取 <root>/catalog.json 缓存包：{catalog_url, fetched_at, data}。"""
++    cache = read_json(os.path.join(root, CATALOG_CACHE_NAME))
++    if not isinstance(cache, dict) or not isinstance(cache.get("data"), dict):
++        return None
++    return cache
++
++
++def load_cached_catalog(root: str) -> list[ModelEntry]:
++    """给 UI 用的宽松读法：缓存缺失/损坏/格式不对都返回空列表。"""
++    cache = load_catalog_cache(root)
++    if cache is None:
++        return []
++    try:
++        return parse_catalog(cache["data"], decode_str(cache.get("catalog_url")) or DEFAULT_CATALOG_URL)
++    except CatalogError:
++        return []
++
++
++# --------------------------------------------------------------------------- 本地文件
++
++def model_dir(root: str, model_id: str) -> str:
++    if not safe_model_id(model_id):
++        raise ValueError(f"非法的模型 id: {model_id!r}")
++    return os.path.join(root, decode_str(model_id))
++
++
++def cache_dir(root: str, model_id: str) -> str:
++    if not safe_model_id(model_id):
++        raise ValueError(f"非法的模型 id: {model_id!r}")
++    return os.path.join(root, CACHE_DIR_NAME, decode_str(model_id))
++
++
++def manifest_path(root: str, model_id: str) -> str:
++    return os.path.join(model_dir(root, model_id), "manifest.json")
++
++
++def read_json(path: str):
++    try:
++        with open(path, "r", encoding="utf-8") as f:
++            return json.load(f)
++    except (OSError, ValueError):
++        return None
++
++
++def write_json_atomic(path: str, obj) -> None:
++    """写临时文件 → fsync → os.replace；掉电时不会留下半个 JSON。"""
++    parent = os.path.dirname(path) or "."
++    os.makedirs(parent, exist_ok=True)
++    tmp = f"{path}.tmp.{os.getpid()}"
++    with open(tmp, "w", encoding="utf-8") as f:
++        json.dump(obj, f, ensure_ascii=False, indent=2, sort_keys=True)
++        f.write("\n")
++        f.flush()
++        os.fsync(f.fileno())
++    os.replace(tmp, path)
++
++
++def sha256_file(path: str, chunk: int = 1024 * 1024) -> str:
++    h = hashlib.sha256()
++    with open(path, "rb") as f:
++        while True:
++            block = f.read(chunk)
++            if not block:
++                break
++            h.update(block)
++    return h.hexdigest()
++
++
++def verify_file(path: str, sha256: str, size: int) -> bool:
++    try:
++        if not os.path.isfile(path) or os.path.getsize(path) != int(size):
++            return False
++        return sha256_file(path) == decode_str(sha256).lower()
++    except OSError:
++        return False
++
++
++def build_manifest(entry: ModelEntry, installed_at: int) -> dict:
++    return {
++        "schema": SCHEMA,
++        "id": entry.id,
++        "name": entry.name,
++        "version": entry.version,
++        "installed_at": int(installed_at),
++        "files": [{"name": f.name, "sha256": f.sha256, "size": f.size} for f in entry.files],
++    }
++
++
++def read_manifest(root: str, model_id: str) -> dict | None:
++    try:
++        m = read_json(manifest_path(root, model_id))
++    except (ValueError, OSError):
++        return None
++    return m if isinstance(m, dict) else None
++
++
++def is_installed(root: str, entry: ModelEntry) -> bool:
++    """manifest 与列表条目一致（文件名/sha256/size 全对）且文件都在、大小对。
++
++    sha256 在下载时校验过，这里不重复烧 CPU；如果文件被手动替换成同样大小，
++    下次重新点安装会因为 manifest 的 sha 对不上列表而重新下载校验。
++    """
++    manifest = read_manifest(root, entry.id)
++    if not manifest or manifest.get("id") != entry.id:
++        return False
++    mfiles = manifest.get("files")
++    if not isinstance(mfiles, list) or len(mfiles) != len(entry.files):
++        return False
++    by_name = {}
++    for mf in mfiles:
++        if not isinstance(mf, dict):
++            return False
++        by_name[decode_str(mf.get("name"))] = mf
++    directory = model_dir(root, entry.id)
++    for f in entry.files:
++        mf = by_name.get(f.name)
++        if mf is None:
++            return False
++        if decode_str(mf.get("sha256")).lower() != f.sha256.lower():
++            return False
++        if mf.get("size") != f.size:
++            return False
++        path = os.path.join(directory, f.name)
++        try:
++            if not os.path.isfile(path) or os.path.getsize(path) != f.size:
++                return False
++        except OSError:
++            return False
++    return True
++
++
++def resolve_active_dir(active_id, root: str | None = None) -> str | None:
++    """EplModelActive → 自定义模型目录；内置/非法/目录缺失/主文件缺失都返回 None。
++
++    modeld 的 helpers 会调用它：返回 None 时走树里自带的官方模型。
++    """
++    model_id = decode_str(active_id)
++    if not model_id or model_id == STOCK_ID or not ID_RE.match(model_id):
++        return None
++    base = root or default_root()
++    d = os.path.join(base, model_id)
++    try:
++        if os.path.isdir(d) and os.path.isfile(os.path.join(d, MAIN_PKL)):
++            return d
++    except OSError:
++        return None
++    return None
+diff --git a/openpilot/selfdrive/modeld/helpers.py b/openpilot/selfdrive/modeld/helpers.py
+index 0c2b6d7..5feeec9 100644
+--- a/openpilot/selfdrive/modeld/helpers.py
++++ b/openpilot/selfdrive/modeld/helpers.py
+@@ -8,10 +8,39 @@ from openpilot.common.hardware.usb import CHESTNUT_USB_PRODUCT, USB_DEVICES_PATH
+ MODELS_DIR = Path(__file__).resolve().parent / 'models'
+ 
+ 
++def epl_active_model_dir():
++  # EPL custom model: EplModelActive 指向已安装的自定义模型时优先用它；
++  # 参数缺失 / 目录或主文件不在 / 任何异常都回落官方模型，绝不让 modeld 起不来
++  try:
++    from openpilot.common.params import Params
++    from openpilot.selfdrive.controls.lib.epl_models import resolve_active_dir
++    return resolve_active_dir(Params().get("EplModelActive"))
++  except Exception:
++    return None
++
++
+ def modeld_pkl_path(chestnut: bool):
+   prefix = 'big_' if chestnut else ''
++  model_dir = epl_active_model_dir()
++  if model_dir is not None:
++    path = Path(model_dir) / f'{prefix}driving_tinygrad.pkl'
++    if path.is_file():
++      return path
+   return MODELS_DIR / f'{prefix}driving_tinygrad.pkl'
+ 
++
++def modeld_warp_path(cam_w: int, cam_h: int, chestnut: bool):
++  # warp 只跟相机几何有关：自定义模型目录里有就用它的，没有就用官方同分辨率的
++  prefix = 'big_' if chestnut else ''
++  model_dir = epl_active_model_dir()
++  if model_dir is not None:
++    d = Path(model_dir)
++    if (d / f'{prefix}driving_tinygrad.pkl').is_file():
++      warp = d / f'{prefix}driving_warp_{cam_w}x{cam_h}_tinygrad.pkl'
++      if warp.is_file():
++        return warp
++  return MODELS_DIR / f'{prefix}driving_warp_{cam_w}x{cam_h}_tinygrad.pkl'
++
+ def load_oob(path, chestnut=False):
+   from tinygrad import Context
+   device = 'USB+AMD:LLVM' if chestnut else 'QCOM' if AGNOS else 'METAL' if sys.platform == 'darwin' else 'CPU:LLVM'
+diff --git a/openpilot/selfdrive/modeld/modeld.py b/openpilot/selfdrive/modeld/modeld.py
+index e473a6b..668c17d 100755
+--- a/openpilot/selfdrive/modeld/modeld.py
++++ b/openpilot/selfdrive/modeld/modeld.py
+@@ -43,7 +43,7 @@ from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan,
+ from openpilot.selfdrive.modeld.parse_model_outputs import Parser
+ from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, PublishState
+ from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
+-from openpilot.selfdrive.modeld.helpers import MODELS_DIR, chestnut_present, chestnut_compiled, modeld_pkl_path, load_oob, wait_for_chestnut
++from openpilot.selfdrive.modeld.helpers import MODELS_DIR, chestnut_present, chestnut_compiled, modeld_pkl_path, modeld_warp_path, load_oob, wait_for_chestnut
+ 
+ SEND_RAW_PRED = os.getenv('SEND_RAW_PRED')
+ 
+@@ -165,7 +165,7 @@ class ModelState:
+     stride, y_height, uv_height, _ = get_nv12_info(cam_w, cam_h)
+     self.frame_copy_size = stride * (y_height + uv_height)
+     self.pack_inputs()
+-    with open(MODELS_DIR / f'{"big_" if chestnut else ""}driving_warp_{cam_w}x{cam_h}_tinygrad.pkl', 'rb') as f:
++    with open(modeld_warp_path(cam_w, cam_h, chestnut), 'rb') as f:
+       self.run_warp = pickle.load(f)['run']
+     self.run_warp.captured._linear = lower_and_compile(self.run_warp.captured._linear)
+     self.run_model = jits['run']
+diff --git a/openpilot/selfdrive/ui/layouts/settings/models.py b/openpilot/selfdrive/ui/layouts/settings/models.py
+new file mode 100644
+index 0000000..d5d501a
+--- /dev/null
++++ b/openpilot/selfdrive/ui/layouts/settings/models.py
+@@ -0,0 +1,308 @@
++"""EasyPilot 设置 →「Models」面板。
++
++模型列表来自服务器上的静态 JSON（默认大本营 /epl/models.json，可用 EplModelCatalogUrl 参数覆盖）；
++下载 / 校验 / 切换全在 epl_model_managerd 里做，界面只读写 Params 并展示状态。
++
++选中的模型在 modeld 下一次进入行车状态时生效：modeld 是 only_onroad 进程，
++行车中切换不会打断当前已加载的模型。
++"""
++
++import os
++import time
++
++try:
++  import raylib_nb as rl
++except ImportError:                                # 0.10.x 的 UI 桩/老树只有 pyray（这里只用到 Rectangle）
++  import pyray as rl
++
++from openpilot.common.params import Params
++from openpilot.system.ui.widgets import Widget
++from openpilot.system.ui.widgets.list_view import button_item, text_item
++from openpilot.system.ui.widgets.scroller_tici import Scroller
++from openpilot.system.ui.lib.multilang import tr, tr_noop
++from openpilot.selfdrive.ui.ui_state import ui_state
++
++STOCK_ID = "stock"
++MAX_ROWS = 12
++
++DESC = {
++  "Models": tr_noop("选择模型后会在后台下载并校验 SHA256，完成后自动切换。"
++                    "模型在 modeld 下一次进入行车状态时加载；行车中切换不会打断当前模型。"),
++  "Refresh": tr_noop("从服务器重新拉取模型列表（默认 https://119.29.232.132:8787/epl/models.json，"
++                     "可用参数 EplModelCatalogUrl 覆盖）。"),
++  "Stock": tr_noop("切回 openpilot 自带的官方模型；已下载的模型文件会保留，方便再切回来。"),
++}
++
++
++def _epl_models():
++  """源树里模块在 src/features/models/，装进树后在 controls/lib/；都按树内路径统一导入。"""
++  from openpilot.selfdrive.controls.lib import epl_models as em
++  return em
++
++
++class ModelsLayout(Widget):
++  def __init__(self):
++    super().__init__()
++    self._params = Params()
++    self._frame = 0
++    self._note = ""
++    self._entries = []
++    self._installed = {}
++    self._catalog_mtime = -1.0
++    self._installed_at = 0.0
++    self._prev_downloading = ""
++    self._active = STOCK_ID
++    self._downloading = ""
++    self._error = ""
++    self._progress = 0
++
++    try:
++      self._root_path = _epl_models().default_root()
++    except Exception:
++      self._root_path = ""
++
++    self._current = text_item(lambda: tr("当前模型"), lambda: self._current_text(), lambda: tr(DESC["Models"]))
++    self._status = text_item(lambda: tr("状态"), lambda: self._status_text())
++    # 注意别叫 self._refresh：会盖掉下面的 _refresh() 方法
++    self._refresh_btn = button_item(lambda: tr("模型列表"), lambda: tr("刷新"),
++                                    lambda: tr(DESC["Refresh"]), callback=self._on_refresh)
++    self._stock = button_item(lambda: tr("官方内置模型"), lambda: self._stock_button(),
++                              lambda: tr(DESC["Stock"]), callback=self._on_stock,
++                              enabled=lambda: self._active not in ("", STOCK_ID))
++
++    self._rows = []
++    for i in range(MAX_ROWS):
++      row = button_item(
++        lambda i=i: self._row_title(i),
++        lambda i=i: self._row_button(i),
++        lambda i=i: self._row_desc(i),
++        callback=lambda i=i: self._on_row(i),
++        enabled=lambda i=i: self._row_enabled(i),
++      )
++      row.set_visible(False)
++      self._rows.append(row)
++
++    # 分组卡片：第一组 = 当前模型/状态/刷新；第二组 = 可用模型…/官方内置（stock 是组尾的 break）
++    self._scroller = Scroller(
++      [self._current, self._status, self._refresh_btn] + self._rows + [self._stock],
++      line_separator=True, spacing=0,
++      group_breaks=[self._refresh_btn, self._stock],
++    )
++    self._refresh()
++
++  # ------------------------------------------------------------ 参数读写
++
++  def _int_param(self, key: str, default: int = 0) -> int:
++    try:
++      v = self._params.get(key)
++      return default if v is None else int(v.decode("utf-8") if isinstance(v, bytes) else v)
++    except Exception:
++      return default
++
++  def _str_param(self, key: str, default: str = "") -> str:
++    try:
++      v = self._params.get(key)
++    except Exception:
++      return default
++    if v is None:
++      return default
++    if isinstance(v, (bytes, bytearray)):
++      return v.decode("utf-8", "replace").strip()
++    return str(v).strip()
++
++  # ------------------------------------------------------------ 列表缓存
++
++  def _catalog_mtime_now(self) -> float:
++    if not self._root_path:
++      return 0.0
++    try:
++      return os.path.getmtime(os.path.join(self._root_path, "catalog.json"))
++    except OSError:
++      return 0.0
++
++  def _reload_if_changed(self) -> None:
++    mtime = self._catalog_mtime_now()
++    if mtime == self._catalog_mtime:
++      return
++    self._catalog_mtime = mtime
++    self._note = ""
++    try:
++      self._entries = _epl_models().load_cached_catalog(self._root_path)
++    except Exception:
++      self._entries = []
++    self._installed = {}
++    self._installed_at = 0.0
++
++  def _entry(self, i: int):
++    if 0 <= i < len(self._entries) and i < MAX_ROWS:
++      return self._entries[i]
++    return None
++
++  def _name_of(self, model_id: str) -> str:
++    for e in self._entries:
++      if e.id == model_id:
++        return e.name
++    return model_id
++
++  # ------------------------------------------------------------ 文案
++
++  def _current_text(self) -> str:
++    active = self._active
++    if not active or active == STOCK_ID:
++      return tr("官方内置")
++    try:
++      if _epl_models().resolve_active_dir(active, self._root_path) is None:
++        return tr("{id}（文件缺失，当前使用官方内置）").format(id=active)
++    except Exception:
++      pass
++    return self._name_of(active)
++
++  def _status_text(self) -> str:
++    if self._error:
++      return self._error
++    # 下载进度比「正在刷新列表…」的提示更新鲜，优先显示
++    if self._downloading:
++      return tr("正在下载 {name}：{pct}").format(
++        name=self._name_of(self._downloading), pct=_pct(self._progress))
++    if self._note:
++      return self._note
++    try:
++      cache = _epl_models().load_catalog_cache(self._root_path)
++    except Exception:
++      cache = None
++    if cache is None:
++      return tr("尚无模型列表，点「刷新」获取")
++    fetched = int(cache.get("fetched_at", 0) or 0)
++    when = time.strftime("%m-%d %H:%M", time.localtime(fetched)) if fetched else ""
++    text = tr("已获取 {n} 个模型（{t}）").format(n=len(self._entries), t=when)
++    if len(self._entries) > MAX_ROWS:
++      text += tr("，仅显示前 {n} 个").format(n=MAX_ROWS)
++    return text
++
++  def _stock_button(self) -> str:
++    if self._active in ("", STOCK_ID):
++      return tr("当前")
++    return tr("切换")
++
++  def _row_title(self, i: int) -> str:
++    e = self._entry(i)
++    if e is None:
++      return ""
++    return f"{e.name} ({e.version})" if e.version else e.name
++
++  def _row_button(self, i: int) -> str:
++    e = self._entry(i)
++    if e is None:
++      return ""
++    if self._active == e.id:
++      return tr("当前")
++    if self._downloading == e.id:
++      return _pct(self._progress)
++    if self._installed.get(e.id):
++      return tr("切换")
++    return tr("下载")
++
++  def _row_desc(self, i: int) -> str:
++    e = self._entry(i)
++    if e is None:
++      return ""
++    try:
++      size = _epl_models().human_size(e.total_size)
++    except Exception:
++      size = ""
++    if e.description and size:
++      return f"{e.description} · {size}"
++    if e.description:
++      return e.description
++    return tr("大小 {s}").format(s=size) if size else ""
++
++  def _row_enabled(self, i: int) -> bool:
++    e = self._entry(i)
++    if e is None:
++      return False
++    if self._active == e.id or self._downloading == e.id:
++      return False
++    return True
++
++  # ------------------------------------------------------------ 刷新
++
++  def _refresh(self) -> None:
++    self._active = self._str_param("EplModelActive") or STOCK_ID
++    self._downloading = self._str_param("EplModelDownloading")
++    self._error = self._str_param("EplModelError")
++    self._progress = self._int_param("EplModelProgress")
++    self._reload_if_changed()
++
++    now = time.monotonic()
++    dirty = (self._downloading != self._prev_downloading) or (now - self._installed_at >= 3.0)
++    if dirty:
++      self._prev_downloading = self._downloading
++      self._installed_at = now
++      self._installed = {}
++      try:
++        em = _epl_models()
++        for e in self._entries[:MAX_ROWS]:
++          self._installed[e.id] = em.is_installed(self._root_path, e)
++      except Exception:
++        self._installed = {}
++
++    for i, row in enumerate(self._rows):
++      row.set_visible(i < len(self._entries) and i < MAX_ROWS)
++
++  # ------------------------------------------------------------ 回调
++
++  def _select(self, model_id: str) -> None:
++    try:
++      # 先写 Want 再 +1 Request：守护进程看到序号变化时读到的就是新目标
++      self._params.put("EplModelWant", model_id)
++      self._params.put("EplModelRequest", self._int_param("EplModelRequest") + 1)
++    except Exception:
++      pass
++    self._refresh()
++
++  def _on_row(self, i: int) -> None:
++    e = self._entry(i)
++    if e is None or not self._row_enabled(i):
++      return
++    self._select(e.id)
++
++  def _on_stock(self) -> None:
++    if self._active in ("", STOCK_ID):
++      return
++    self._select(STOCK_ID)
++
++  def _on_refresh(self) -> None:
++    try:
++      self._params.put("EplModelRefresh", self._int_param("EplModelRefresh") + 1)
++    except Exception:
++      pass
++    self._note = tr("正在刷新模型列表…")
++    self._error = ""
++    self._refresh()
++
++  # ------------------------------------------------------------ Widget
++
++  def _update_state(self) -> None:
++    # 参数读盘不便宜：每 60 帧（约 1 s）刷新一次就够
++    self._frame += 1
++    if self._frame % 60 == 0:
++      self._refresh()
++
++  def show_event(self) -> None:
++    ui_state.update_params()
++    self._refresh()
++    self._scroller.show_event()
++
++  def hide_event(self) -> None:
++    self._scroller.hide_event()
++
++  def _render(self, rect) -> None:
++    self._scroller.render(rect)
++
++
++def _pct(pct) -> str:
++  try:
++    p = int(pct)
++  except (TypeError, ValueError):
++    p = 0
++  return f"{max(0, min(100, p))}%"
+diff --git a/openpilot/selfdrive/ui/layouts/settings/settings.py b/openpilot/selfdrive/ui/layouts/settings/settings.py
+index 8c57e77..6d25fbf 100644
+--- a/openpilot/selfdrive/ui/layouts/settings/settings.py
++++ b/openpilot/selfdrive/ui/layouts/settings/settings.py
+@@ -6,6 +6,7 @@ from openpilot.common.git import get_short_branch
+ from openpilot.common.version import get_version
+ from openpilot.selfdrive.ui.layouts.settings.developer import DeveloperLayout
+ from openpilot.selfdrive.ui.layouts.settings.assist import AssistLayout
++from openpilot.selfdrive.ui.layouts.settings.models import ModelsLayout
+ from openpilot.selfdrive.ui.layouts.settings.device import DeviceLayout
+ from openpilot.selfdrive.ui.layouts.settings.firehose import FirehoseLayout
+ from openpilot.selfdrive.ui.layouts.settings.software import SoftwareLayout
+@@ -21,7 +22,7 @@ from openpilot.system.ui.widgets.network import NetworkUI
+ SIDEBAR_WIDTH = 500
+ CLOSE_BTN_SIZE = 200
+ CLOSE_ICON_SIZE = 70
+-NAV_BTN_HEIGHT = 88
++NAV_BTN_HEIGHT = 76
+ PANEL_MARGIN = 50
+ LOGO_SIZE = 84
+ BRAND_NAME = "EasyPilot"
+@@ -62,6 +63,7 @@ class PanelType(IntEnum):
+   FIREHOSE = 4
+   DEVELOPER = 5
+   ASSIST = 6
++  MODELS = 7
+ 
+ 
+ NAV_ICON_SIZE = 40
+@@ -69,6 +71,7 @@ NAV_TEXT_SIZE = 56
+ NAV_ICON_FILES = {
+   PanelType.DEVICE: "icons/epl_nav_device.png",
+   PanelType.ASSIST: "icons/epl_nav_assist.png",
++  PanelType.MODELS: "icons/epl_nav_models.png",
+   PanelType.TOGGLES: "icons/epl_nav_toggles.png",
+   PanelType.NETWORK: "icons/epl_nav_network.png",
+   PanelType.SOFTWARE: "icons/epl_nav_software.png",
+@@ -100,6 +103,7 @@ class SettingsLayout(Widget):
+       PanelType.NETWORK: PanelInfo(tr_noop("Network"), NetworkUI(wifi_manager)),
+       PanelType.TOGGLES: PanelInfo(tr_noop("Toggles"), TogglesLayout()),
+       PanelType.ASSIST: PanelInfo(tr_noop("Assist"), AssistLayout()),
++      PanelType.MODELS: PanelInfo(tr_noop("Models"), ModelsLayout()),
+       PanelType.SOFTWARE: PanelInfo(tr_noop("Software"), SoftwareLayout()),
+       PanelType.FIREHOSE: PanelInfo(tr_noop("Firehose"), FirehoseLayout()),
+       PanelType.DEVELOPER: PanelInfo(tr_noop("Developer"), DeveloperLayout()),
+diff --git a/openpilot/system/manager/process_config.py b/openpilot/system/manager/process_config.py
+index 938cc61..e67de55 100644
+--- a/openpilot/system/manager/process_config.py
++++ b/openpilot/system/manager/process_config.py
+@@ -103,6 +103,7 @@ procs = [
+   PythonProcess("card", "openpilot.selfdrive.car.card", only_onroad),
+   PythonProcess("deleter", "openpilot.system.loggerd.deleter", always_run),
+   PythonProcess("epl_collectord", "openpilot.selfdrive.controls.lib.epl_collectord", always_run),
++  PythonProcess("epl_model_managerd", "openpilot.selfdrive.controls.lib.epl_model_managerd", always_run),
+   PythonProcess("dmonitoringd", "openpilot.selfdrive.monitoring.dmonitoringd", driverview, enabled=(WEBCAM or not PC)),
+   PythonProcess("qcomgpsd", "openpilot.system.qcomgpsd.qcomgpsd", qcomgps, enabled=COMMA_HARDWARE),
+   PythonProcess("pandad", "openpilot.selfdrive.pandad.pandad", always_run),
+-- 
+2.34.1
+

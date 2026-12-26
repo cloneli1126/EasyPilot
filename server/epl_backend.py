@@ -27,12 +27,19 @@
     GET  /<prefix>/_raw/<device>/<name>   原始字节
     GET  /<prefix>/                        文件列表页
 
+模型发布（公开只读，设备下载模型不需要 token；见 docs/25）：
+
+    GET  /<prefix>/models.json            模型列表（<models_dir>/models.json）
+    GET  /<prefix>/models/<id>/<file>     模型文件，支持单段 Range 断点续传
+
 存储：
 
     <dir>/<device>/<name>            正式文件
     <dir>/<device>/<name>.part       上传中的分块
     <dir>/_state/tokens.json         dongle_id -> token（原子写）
     <dir>/<device>/_quota.json       用量缓存（可选，缺了会重算）
+    <models_dir>/models.json         模型列表（默认 <dir>/_models）
+    <models_dir>/models/<id>/<file>  模型文件
 
 配额/保留：--quota-mb 每设备上限（默认 4096），--retention-days 保留天数（默认 30）。
 超配额按 mtime 从旧到新删；启动和每次写完都会跑一遍。
@@ -71,7 +78,12 @@ CONFIG = {
   "quota_bytes": 4 * 1024 ** 3,
   "retention_days": 30,
   "max_body": 512 * 1024 * 1024,
+  # 模型发布目录：<models_dir>/models.json + <models_dir>/models/<id>/<file>。
+  # 留空 = <dir>/_models（下划线开头，不会被当成设备目录）。
+  "models_dir": "",
 }
+
+MODEL_PART_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$")
 
 
 # ---------------------------------------------------------------- 小工具
@@ -84,6 +96,56 @@ def safe_part(name: str) -> str:
 def store_path(rel_path: str) -> str:
   parts = [safe_part(p) for p in rel_path.split("/") if p and p not in (".", "..")]
   return os.path.join(CONFIG["dir"], *parts)
+
+
+def models_root() -> str:
+  return CONFIG["models_dir"] or os.path.join(CONFIG["dir"], "_models")
+
+
+def model_file_path(rel: str) -> str | None:
+  """把 `models/<id>/<file>` 映射到磁盘路径；任何不合法形状/越界都返回 None。
+
+  只接受恰好两段、每段都过 MODEL_PART_RE 的相对路径，所以 `..`、斜杠、空段
+  和隐藏文件（`.` 开头）都进不来；最后再用 realpath 兜一层符号链接。
+  """
+  parts = rel.strip("/").split("/")
+  if len(parts) != 2 or not all(MODEL_PART_RE.match(p) for p in parts):
+    return None
+  base = os.path.realpath(os.path.join(models_root(), "models"))
+  path = os.path.realpath(os.path.join(base, parts[0], parts[1]))
+  try:
+    if os.path.commonpath([base, path]) != base or path == base:
+      return None
+  except ValueError:
+    return None
+  return path
+
+
+def parse_range(header: str, size: int):
+  """解析单段 `Range: bytes=...`，返回闭区间 (start, end)；不合法/越界返回 None。"""
+  if not header or not header.lower().startswith("bytes="):
+    return None
+  spec = header[6:].strip()
+  if "," in spec or "-" not in spec:
+    return None
+  first, _, last = spec.partition("-")
+  first, last = first.strip(), last.strip()
+  try:
+    if first == "":
+      # bytes=-N：最后 N 个字节
+      if not last:
+        return None
+      n = int(last)
+      if n <= 0 or size <= 0:
+        return None
+      return max(0, size - n), size - 1
+    start = int(first)
+    end = size - 1 if last == "" else int(last)
+  except ValueError:
+    return None
+  if start < 0 or end < start or start >= size:
+    return None
+  return start, min(end, size - 1)
 
 
 def _tokens_file() -> str:
@@ -429,6 +491,11 @@ class Handler(BaseHTTPRequestHandler):
     if rel == "_me":
       dongle = self._device_of_token(self._bearer())
       return self._json(200 if dongle else 401, {"device": dongle} if dongle else {"error": "bad token"})
+    # 模型发布目录是公开只读的：设备下载模型不带 token
+    if rel == "models.json":
+      return self._serve_models_catalog()
+    if rel.startswith("models/"):
+      return self._serve_model_file(rel[len("models/"):])
     return self._not_found()
 
   # -------------------------------------------------------------- 实现
@@ -571,6 +638,66 @@ class Handler(BaseHTTPRequestHandler):
     return self._json(200, {"files": files, "device": want,
                             "quota_bytes": CONFIG["quota_bytes"],
                             "retention_days": CONFIG["retention_days"]})
+
+  # -------------------------------------------------------------- 模型发布
+
+  def _serve_models_catalog(self) -> None:
+    path = os.path.join(models_root(), "models.json")
+    if not os.path.isfile(path):
+      return self._not_found("no models catalog")
+    self._serve_file(path, "application/json; charset=utf-8", allow_range=False)
+
+  def _serve_model_file(self, rel: str) -> None:
+    path = model_file_path(rel)
+    if path is None:
+      return self._not_found("no such model file")
+    if not os.path.isfile(path):
+      return self._not_found("no such model file")
+    self._serve_file(path, "application/octet-stream", allow_range=True)
+
+  def _serve_file(self, path: str, ctype: str, allow_range: bool = True) -> None:
+    """发文件，支持单段 Range（设备断点续传用 `Range: bytes=N-`）。"""
+    try:
+      size = os.path.getsize(path)
+    except OSError:
+      return self._not_found("no such file")
+
+    start, end, status = 0, max(0, size - 1), 200
+    rng = (self.headers.get("Range") or "").strip()
+    if allow_range and rng.lower().startswith("bytes="):
+      parsed = parse_range(rng, size)
+      if parsed is None:
+        self.send_response(416)
+        self.send_header("Content-Range", f"bytes */{size}")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+        return
+      start, end = parsed
+      status = 206
+
+    length = max(0, end - start + 1) if size > 0 else 0
+    self.send_response(status)
+    self.send_header("Content-Type", ctype)
+    if allow_range:
+      self.send_header("Accept-Ranges", "bytes")
+    if status == 206:
+      self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+    self.send_header("Content-Length", str(length))
+    self.end_headers()
+    if length <= 0:
+      return
+    try:
+      with open(path, "rb") as f:
+        f.seek(start)
+        remaining = length
+        while remaining > 0:
+          block = f.read(min(64 * 1024, remaining))
+          if not block:
+            break
+          self.wfile.write(block)
+          remaining -= len(block)
+    except (BrokenPipeError, ConnectionResetError):
+      pass
 
   def _serve(self, raw: bool, rel: str) -> None:
     rel = rel.strip("/")
@@ -981,6 +1108,8 @@ def main() -> None:
   ap.add_argument("--quota-mb", type=int, default=4096, help="每设备配额（MB）")
   ap.add_argument("--retention-days", type=int, default=30, help="保留天数")
   ap.add_argument("--max-body-mb", type=int, default=512, help="单次请求体上限（MB）")
+  ap.add_argument("--models-dir", default="",
+                  help="模型发布目录（models.json + models/<id>/*.pkl）；留空=<dir>/_models")
   args = ap.parse_args()
 
   CONFIG.update({
@@ -991,6 +1120,7 @@ def main() -> None:
     "quota_bytes": args.quota_mb * 1024 * 1024,
     "retention_days": args.retention_days,
     "max_body": args.max_body_mb * 1024 * 1024,
+    "models_dir": args.models_dir,
   })
   os.makedirs(os.path.join(CONFIG["dir"], STATE_DIR), exist_ok=True)
   ensure_auth()
@@ -1002,6 +1132,8 @@ def main() -> None:
   print(f"listening on http://{args.host}:{args.port}{CONFIG['prefix'] or '/'} -> "
         f"{os.path.abspath(CONFIG['dir'])} [{mode}, 配额 {args.quota_mb}MB, "
         f"保留 {args.retention_days} 天, 后台账号 {admin}]")
+  print(f"models: {os.path.abspath(models_root())} "
+        f"({'有' if os.path.isfile(os.path.join(models_root(), 'models.json')) else '无'} models.json)")
   try:
     srv.serve_forever()
   except KeyboardInterrupt:

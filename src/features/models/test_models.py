@@ -1,0 +1,220 @@
+#!/usr/bin/env python3
+"""模型列表解析 / 本地安装校验 / 路径解析的纯逻辑测试。
+
+跑法：python src/features/models/test_models.py
+"""
+
+import hashlib
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+
+import epl_models as me  # noqa: E402
+
+BASE = "https://example.test/epl/models.json"
+SHA_A = hashlib.sha256(b"aaa").hexdigest()
+SHA_B = hashlib.sha256(b"bb").hexdigest()
+
+
+def raw_catalog(models=None, **top):
+    cat = {
+        "schema": 1,
+        "pipeline": "openpilot-1.0",
+        "models": models if models is not None else [
+            {
+                "id": "m1",
+                "name": "一号模型",
+                "description": "说明",
+                "version": "2026-12",
+                "files": [
+                    {"name": "driving_tinygrad.pkl", "url": "models/m1/driving_tinygrad.pkl",
+                     "sha256": SHA_A, "size": 3},
+                    {"name": "driving_warp_1928x1208_tinygrad.pkl",
+                     "url": "models/m1/driving_warp_1928x1208_tinygrad.pkl",
+                     "sha256": SHA_B, "size": 2},
+                ],
+            },
+        ],
+    }
+    cat.update(top)
+    return cat
+
+
+class CatalogParseTest(unittest.TestCase):
+    def test_valid_and_resolves_relative_url(self):
+        entries = me.parse_catalog(raw_catalog(), BASE)
+        self.assertEqual(len(entries), 1)
+        e = entries[0]
+        self.assertEqual(e.id, "m1")
+        self.assertEqual(e.name, "一号模型")
+        self.assertEqual(e.version, "2026-12")
+        self.assertEqual(e.total_size, 5)
+        self.assertEqual(e.files[0].name, me.MAIN_PKL)
+        self.assertEqual(e.files[0].url, "https://example.test/epl/models/m1/driving_tinygrad.pkl")
+        self.assertEqual(e.files[0].sha256, SHA_A)
+
+    def test_absolute_file_url_kept(self):
+        cat = raw_catalog()
+        cat["models"][0]["files"][0]["url"] = "https://cdn.test/x.pkl"
+        e = me.parse_catalog(cat, BASE)[0]
+        self.assertEqual(e.files[0].url, "https://cdn.test/x.pkl")
+
+    def test_rejects_bad_shapes(self):
+        cases = [
+            ("not dict", []),
+            ("wrong schema", raw_catalog(schema=2)),
+            ("wrong pipeline", raw_catalog(pipeline="openpilot-0.10")),
+            ("empty models", raw_catalog(models=[])),
+            ("too many models", raw_catalog(models=[raw_catalog()["models"][0]] * (me.MAX_MODELS + 1))),
+        ]
+        for label, data in cases:
+            with self.subTest(label), self.assertRaises(me.CatalogError):
+                me.parse_catalog(data, BASE)
+
+    def test_rejects_bad_entry(self):
+        def mutate(fn):
+            cat = raw_catalog()
+            fn(cat["models"][0])
+            return cat
+
+        cases = [
+            ("bad id", mutate(lambda m: m.update(id="../evil"))),
+            ("stock id reserved", mutate(lambda m: m.update(id="stock"))),
+            ("empty name", mutate(lambda m: m.update(name=""))),
+            ("missing files", mutate(lambda m: m.update(files=[]))),
+            ("missing main pkl", mutate(lambda m: m.update(files=[
+                {"name": "other.pkl", "url": "x", "sha256": SHA_A, "size": 3}]))),
+            ("bad file name", mutate(lambda m: m["files"][0].update(name="../driving_tinygrad.pkl"))),
+            ("bad sha", mutate(lambda m: m["files"][0].update(sha256="xyz"))),
+            ("bool size", mutate(lambda m: m["files"][0].update(size=True))),
+            ("zero size", mutate(lambda m: m["files"][0].update(size=0))),
+            ("ftp url", mutate(lambda m: m["files"][0].update(url="ftp://x/y.pkl"))),
+        ]
+        for label, data in cases:
+            with self.subTest(label), self.assertRaises(me.CatalogError):
+                me.parse_catalog(data, BASE)
+
+    def test_duplicate_ids_and_files(self):
+        cat = raw_catalog()
+        cat["models"].append(json.loads(json.dumps(cat["models"][0])))
+        with self.assertRaises(me.CatalogError):
+            me.parse_catalog(cat, BASE)
+
+        cat = raw_catalog()
+        cat["models"][0]["files"].append(dict(cat["models"][0]["files"][0]))
+        with self.assertRaises(me.CatalogError):
+            me.parse_catalog(cat, BASE)
+
+
+class LocalStateTest(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="epl_models_test_")
+        self.entry = me.parse_catalog(raw_catalog(), BASE)[0]
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def test_install_manifest_and_verify(self):
+        d = me.model_dir(self.root, self.entry.id)
+        os.makedirs(d)
+        for f, data in zip(self.entry.files, (b"aaa", b"bb")):
+            with open(os.path.join(d, f.name), "wb") as fh:
+                fh.write(data)
+        self.assertFalse(me.is_installed(self.root, self.entry))
+        me.write_json_atomic(me.manifest_path(self.root, self.entry.id),
+                             me.build_manifest(self.entry, 123))
+        self.assertTrue(me.is_installed(self.root, self.entry))
+
+        # 文件被改短 → 不再算已安装
+        with open(os.path.join(d, self.entry.files[0].name), "wb") as fh:
+            fh.write(b"aa")
+        self.assertFalse(me.is_installed(self.root, self.entry))
+
+    def test_manifest_sha_mismatch_not_installed(self):
+        d = me.model_dir(self.root, self.entry.id)
+        os.makedirs(d)
+        for f, data in zip(self.entry.files, (b"aaa", b"bb")):
+            with open(os.path.join(d, f.name), "wb") as fh:
+                fh.write(data)
+        m = me.build_manifest(self.entry, 1)
+        m["files"][0]["sha256"] = "0" * 64
+        me.write_json_atomic(me.manifest_path(self.root, self.entry.id), m)
+        self.assertFalse(me.is_installed(self.root, self.entry))
+
+    def test_verify_file(self):
+        p = os.path.join(self.root, "x.bin")
+        with open(p, "wb") as fh:
+            fh.write(b"aaa")
+        self.assertTrue(me.verify_file(p, SHA_A, 3))
+        self.assertFalse(me.verify_file(p, SHA_A, 4))
+        self.assertFalse(me.verify_file(p, SHA_B, 3))
+        self.assertFalse(me.verify_file(p + ".missing", SHA_A, 3))
+
+    def test_cached_catalog_lenient(self):
+        self.assertEqual(me.load_cached_catalog(self.root), [])
+        me.write_json_atomic(os.path.join(self.root, me.CATALOG_CACHE_NAME),
+                             {"schema": 1, "catalog_url": BASE, "fetched_at": 1,
+                              "data": raw_catalog()})
+        entries = me.load_cached_catalog(self.root)
+        self.assertEqual([e.id for e in entries], ["m1"])
+
+        me.write_json_atomic(os.path.join(self.root, me.CATALOG_CACHE_NAME),
+                             {"schema": 1, "catalog_url": BASE, "data": {"models": "bad"}})
+        self.assertEqual(me.load_cached_catalog(self.root), [])
+
+        with open(os.path.join(self.root, me.CATALOG_CACHE_NAME), "w", encoding="utf-8") as fh:
+            fh.write("{not json")
+        self.assertEqual(me.load_cached_catalog(self.root), [])
+
+    def test_atomic_write_leaves_no_tmp(self):
+        p = os.path.join(self.root, "deep", "state.json")
+        me.write_json_atomic(p, {"a": 1})
+        self.assertEqual(me.read_json(p), {"a": 1})
+        self.assertEqual(os.listdir(os.path.dirname(p)), ["state.json"])
+
+    def test_resolve_active_dir(self):
+        self.assertIsNone(me.resolve_active_dir("", self.root))
+        self.assertIsNone(me.resolve_active_dir("stock", self.root))
+        self.assertIsNone(me.resolve_active_dir("../x", self.root))
+        self.assertIsNone(me.resolve_active_dir("m1", self.root))
+        d = me.model_dir(self.root, "m1")
+        os.makedirs(d)
+        self.assertIsNone(me.resolve_active_dir("m1", self.root))  # 缺主模型文件
+        with open(os.path.join(d, me.MAIN_PKL), "wb") as fh:
+            fh.write(b"x")
+        self.assertEqual(me.resolve_active_dir("m1", self.root), d)
+        self.assertEqual(me.resolve_active_dir(b"m1", self.root), d)
+
+    def test_default_root_env(self):
+        old = os.environ.get("EPL_MODELS_ROOT")
+        try:
+            os.environ["EPL_MODELS_ROOT"] = "/tmp/x-models"
+            self.assertEqual(me.default_root(), "/tmp/x-models")
+        finally:
+            if old is None:
+                os.environ.pop("EPL_MODELS_ROOT", None)
+            else:
+                os.environ["EPL_MODELS_ROOT"] = old
+
+    def test_model_dir_rejects_traversal(self):
+        for bad in ("..", "../x", "stock", "", "a/b"):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                me.model_dir(self.root, bad)
+
+    def test_small_formatters(self):
+        self.assertEqual(me.human_size(0), "0 B")
+        self.assertEqual(me.human_size(1536), "1.5 KB")
+        self.assertEqual(me.human_size(5 * 1024 * 1024), "5.0 MB")
+        self.assertEqual(me.format_progress_pct(150), "100%")
+        self.assertEqual(me.format_progress_pct("bad"), "0%")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

@@ -1,0 +1,455 @@
+#!/usr/bin/env python3
+"""模型管理器测试：真实本机 HTTP 服务器 + 假 Params 走完刷新/下载/校验/切换。"""
+
+import hashlib
+import json
+import os
+import shutil
+import sys
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest import mock
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+
+import epl_models as me  # noqa: E402
+import epl_model_manager as mm  # noqa: E402
+from epl_model_manager import ModelManager  # noqa: E402
+
+MAIN = me.MAIN_PKL
+WARP = "driving_warp_1928x1208_tinygrad.pkl"
+
+
+class _Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.0"
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def _send(self, code, body, headers=None):
+        self.send_response(code)
+        headers = headers or {}
+        headers.setdefault("Content-Type", "application/octet-stream")
+        headers["Content-Length"] = str(len(body))
+        for k, v in headers.items():
+            self.send_header(k, v)
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def do_GET(self):
+        srv = self.server
+        with srv.lock:
+            srv.requests.append((self.path, {k.lower(): v for k, v in self.headers.items()}))
+            catalog = srv.catalog
+            files = srv.files
+            ignore_range = srv.ignore_range
+        path = self.path.split("?", 1)[0]
+
+        if path == "/epl/models.json":
+            if catalog is None:
+                self._send(404, b"not found", {"Content-Type": "text/plain"})
+                return
+            data = json.dumps(catalog).encode("utf-8")
+            self._send(200, data, {"Content-Type": "application/json"})
+            return
+
+        if path.startswith("/epl/models/"):
+            rel = path[len("/epl/models/"):]
+            data = files.get(rel)
+            if data is None:
+                self._send(404, b"not found", {"Content-Type": "text/plain"})
+                return
+            rng = self.headers.get("Range")
+            start = 0
+            if rng and rng.startswith("bytes=") and not ignore_range:
+                try:
+                    start = int(rng[6:].split("-", 1)[0])
+                except ValueError:
+                    start = 0
+            if 0 < start < len(data):
+                body = data[start:]
+                self._send(206, body, {
+                    "Content-Range": f"bytes {start}-{len(data) - 1}/{len(data)}",
+                    "Accept-Ranges": "bytes",
+                })
+            else:
+                self._send(200, data, {"Accept-Ranges": "bytes"})
+            return
+
+        self._send(404, b"not found", {"Content-Type": "text/plain"})
+
+
+class FakeParams:
+    def __init__(self, **kw):
+        self.data = dict(kw)
+        self.history = []
+
+    def get(self, key, *args, **kwargs):
+        return self.data.get(key)
+
+    def put(self, key, value, *args, **kwargs):
+        self.data[key] = value
+        self.history.append((key, value))
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _read_bytes(path: str) -> bytes:
+    with open(path, "rb") as fh:
+        return fh.read()
+
+
+class ModelManagerTestBase(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="epl_mgr_test_")
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.server = None
+
+    def start_server(self, catalog=None, files=None, port=0):
+        srv = ThreadingHTTPServer(("127.0.0.1", port), _Handler)
+        srv.catalog = catalog
+        srv.files = files or {}
+        srv.requests = []
+        srv.ignore_range = False
+        srv.lock = threading.Lock()
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        self.server = srv
+        return srv
+
+    def build_catalog(self, models):
+        """models: {id: {"name":..., "files": {name: bytes}, ...}} → (catalog, files_map)。"""
+        out_models = []
+        files = {}
+        for mid, spec in models.items():
+            file_list = []
+            for name, data in spec["files"].items():
+                files[f"{mid}/{name}"] = data
+                file_list.append({
+                    "name": name,
+                    "url": f"models/{mid}/{name}",
+                    "sha256": sha(data),
+                    "size": len(data),
+                })
+            out_models.append({
+                "id": mid,
+                "name": spec.get("name", mid),
+                "description": spec.get("description", ""),
+                "version": spec.get("version", ""),
+                "files": file_list,
+            })
+        catalog = {"schema": 1, "pipeline": "openpilot-1.0", "models": out_models}
+        return catalog, files
+
+    def file_requests(self):
+        return [r for r in self.server.requests if r[0].startswith("/epl/models/")]
+
+    def new_manager(self, params, **kw):
+        if self.server is not None and not params.data.get("EplModelCatalogUrl"):
+            params.data["EplModelCatalogUrl"] = f"http://127.0.0.1:{self.server.server_port}/epl/models.json"
+        kw.setdefault("timeout", 3.0)
+        kw.setdefault("chunk_size", 4096)
+        kw.setdefault("sleep_fn", lambda s: None)
+        return ModelManager(params, self.root, **kw)
+
+
+class FlowTest(ModelManagerTestBase):
+    def test_refresh_download_activate_and_stock(self):
+        main_data = b"A" * 20000
+        warp_data = b"B" * 5000
+        cat, files = self.build_catalog({"m1": {"name": "一号模型", "version": "v1",
+                                               "files": {MAIN: main_data, WARP: warp_data}}})
+        self.start_server(cat, files)
+        params = FakeParams()
+        mgr = self.new_manager(params)
+
+        with mock.patch.object(mm, "PROGRESS_MIN_INTERVAL_S", 0.0):
+            out = mgr.tick()
+        self.assertTrue(out["refreshed"])
+        self.assertEqual(out["error"], "")
+        self.assertEqual(params.data.get("EplModelActive"), "stock")
+        self.assertEqual([e.id for e in mgr.entries()], ["m1"])
+        self.assertEqual(self.file_requests(), [])
+
+        params.put("EplModelWant", "m1")
+        params.put("EplModelRequest", 1)
+        with mock.patch.object(mm, "PROGRESS_MIN_INTERVAL_S", 0.0):
+            out = mgr.tick()
+        self.assertEqual(out["applied"], "m1")
+        self.assertEqual(params.data.get("EplModelActive"), "m1")
+        self.assertEqual(params.data.get("EplModelDownloading"), "")
+        self.assertEqual(params.data.get("EplModelProgress"), 100)
+        self.assertEqual(params.data.get("EplModelError"), "")
+        entry = mgr.find_entry("m1")
+        self.assertTrue(me.is_installed(self.root, entry))
+        d = me.model_dir(self.root, "m1")
+        self.assertEqual(_read_bytes(os.path.join(d, MAIN)), main_data)
+        self.assertEqual(_read_bytes(os.path.join(d, WARP)), warp_data)
+        self.assertFalse(os.path.exists(me.cache_dir(self.root, "m1")))
+        # 曾经写过中间进度
+        pcts = [v for k, v in params.history if k == "EplModelProgress" and 0 < v < 100]
+        self.assertTrue(pcts, "没有观察到 0<p<100 的中间进度")
+        self.assertGreaterEqual(len(self.file_requests()), 2)
+
+        # 切回官方内置：不发请求、清空下载状态
+        before = len(self.server.requests)
+        params.put("EplModelWant", "stock")
+        params.put("EplModelRequest", 2)
+        out = mgr.tick()
+        self.assertEqual(out["applied"], "stock")
+        self.assertEqual(params.data.get("EplModelActive"), "stock")
+        self.assertEqual(params.data.get("EplModelProgress"), 0)
+        self.assertEqual(len(self.server.requests), before)
+
+        # 再切回 m1：已安装 → 直接生效，不再下载
+        params.put("EplModelWant", "m1")
+        params.put("EplModelRequest", 3)
+        out = mgr.tick()
+        self.assertEqual(out["applied"], "m1")
+        self.assertEqual(params.data.get("EplModelActive"), "m1")
+        self.assertEqual(len(self.server.requests), before)
+
+    def test_sha_mismatch_fails_and_not_auto_retried(self):
+        cat, files = self.build_catalog({"m1": {"files": {MAIN: b"C" * 8000}}})
+        cat["models"][0]["files"][0]["sha256"] = "0" * 64
+        self.start_server(cat, files)
+        params = FakeParams()
+        mgr = self.new_manager(params)
+        self.assertTrue(mgr.tick()["refreshed"])
+
+        params.put("EplModelWant", "m1")
+        params.put("EplModelRequest", 1)
+        out = mgr.tick()
+        self.assertIsNone(out["applied"])
+        self.assertEqual(params.data.get("EplModelActive"), "stock")
+        self.assertEqual(params.data.get("EplModelDownloading"), "")
+        self.assertEqual(params.data.get("EplModelProgress"), 0)
+        self.assertTrue(params.data.get("EplModelError", "").startswith("下载失败"))
+        self.assertFalse(os.path.isdir(me.model_dir(self.root, "m1")))
+        # 校验失败的 .part 被删掉
+        self.assertFalse(os.path.isfile(os.path.join(me.cache_dir(self.root, "m1"), MAIN + ".part")))
+        # 两次尝试（DOWNLOAD_ATTEMPTS）
+        self.assertEqual(len(self.file_requests()), mm.DOWNLOAD_ATTEMPTS)
+
+        # 同一序号不再自动重试
+        n = len(self.server.requests)
+        out = mgr.tick()
+        self.assertIsNone(out["applied"])
+        self.assertEqual(len(self.server.requests), n)
+        self.assertTrue(params.data.get("EplModelError", "").startswith("下载失败"))
+
+        # 用户再点一次（序号 +1）才会重试
+        params.put("EplModelRequest", 2)
+        out = mgr.tick()
+        self.assertIsNone(out["applied"])
+        self.assertEqual(len(self.file_requests()), mm.DOWNLOAD_ATTEMPTS * 2)
+
+    def test_resume_from_existing_part(self):
+        data = bytes(range(256)) * 100  # 25600
+        cat, files = self.build_catalog({"m1": {"files": {MAIN: data}}})
+        self.start_server(cat, files)
+        params = FakeParams()
+        mgr = self.new_manager(params)
+        self.assertTrue(mgr.tick()["refreshed"])
+
+        cache = me.cache_dir(self.root, "m1")
+        os.makedirs(cache)
+        part = os.path.join(cache, MAIN + ".part")
+        with open(part, "wb") as fh:
+            fh.write(data[:6000])
+
+        params.put("EplModelWant", "m1")
+        params.put("EplModelRequest", 1)
+        out = mgr.tick()
+        self.assertEqual(out["applied"], "m1")
+        reqs = self.file_requests()
+        main_reqs = [h for p, h in reqs if p.endswith("/" + MAIN)]
+        self.assertTrue(main_reqs)
+        self.assertEqual(main_reqs[0].get("range"), "bytes=6000-")
+        self.assertEqual(_read_bytes(os.path.join(me.model_dir(self.root, "m1"), MAIN)), data)
+
+    def test_server_ignoring_range_restarts_file(self):
+        data = b"D" * 12000
+        cat, files = self.build_catalog({"m1": {"files": {MAIN: data}}})
+        self.start_server(cat, files)
+        self.server.ignore_range = True
+        params = FakeParams()
+        mgr = self.new_manager(params)
+        self.assertTrue(mgr.tick()["refreshed"])
+        cache = me.cache_dir(self.root, "m1")
+        os.makedirs(cache)
+        with open(os.path.join(cache, MAIN + ".part"), "wb") as fh:
+            fh.write(data[:5000])
+
+        params.put("EplModelWant", "m1")
+        params.put("EplModelRequest", 1)
+        self.assertEqual(mgr.tick()["applied"], "m1")
+        self.assertEqual(_read_bytes(os.path.join(me.model_dir(self.root, "m1"), MAIN)), data)
+
+    def test_cancel_keeps_part_and_does_not_error(self):
+        data = b"E" * 10000
+        cat, files = self.build_catalog({"m1": {"files": {MAIN: data}}})
+        self.start_server(cat, files)
+        params = FakeParams()
+        mgr = self.new_manager(params)
+        self.assertTrue(mgr.tick()["refreshed"])
+        cache = me.cache_dir(self.root, "m1")
+        os.makedirs(cache)
+        part = os.path.join(cache, MAIN + ".part")
+        with open(part, "wb") as fh:
+            fh.write(data[:3000])
+
+        ok = mgr.apply_model("m1", cancel_check=lambda: True)
+        self.assertFalse(ok)
+        self.assertEqual(params.data.get("EplModelDownloading"), "")
+        self.assertEqual(params.data.get("EplModelProgress"), 0)
+        self.assertEqual(params.data.get("EplModelError"), "")
+        self.assertEqual(self.file_requests(), [])
+        self.assertEqual(os.path.getsize(part), 3000)
+        self.assertFalse(os.path.isdir(me.model_dir(self.root, "m1")))
+
+    def test_catalog_update_of_same_id_forces_redownload(self):
+        d1 = b"F" * 6000
+        cat, files = self.build_catalog({"m1": {"name": "旧版", "files": {MAIN: d1}}})
+        self.start_server(cat, files)
+        params = FakeParams()
+        mgr = self.new_manager(params)
+        self.assertTrue(mgr.tick()["refreshed"])
+        params.put("EplModelWant", "m1")
+        params.put("EplModelRequest", 1)
+        self.assertEqual(mgr.tick()["applied"], "m1")
+        old_manifest = me.read_manifest(self.root, "m1")
+
+        d2 = b"G" * 7000
+        cat, files = self.build_catalog({"m1": {"name": "新版", "files": {MAIN: d2}}})
+        with self.server.lock:
+            self.server.catalog = cat
+            self.server.files = files
+
+        # 同一 id 但 sha/size 变了：is_installed 为 False → 重新下载
+        entry = mgr.find_entry("m1")
+        # 先刷新缓存里的列表（模拟重新拉列表）
+        self.assertTrue(mgr.refresh_catalog())
+        entry = mgr.find_entry("m1")
+        self.assertFalse(me.is_installed(self.root, entry))
+        ok = mgr.apply_model("m1")
+        self.assertTrue(ok)
+        self.assertTrue(me.is_installed(self.root, entry))
+        self.assertEqual(_read_bytes(os.path.join(me.model_dir(self.root, "m1"), MAIN)), d2)
+        new_manifest = me.read_manifest(self.root, "m1")
+        self.assertNotEqual(old_manifest["files"][0]["sha256"], new_manifest["files"][0]["sha256"])
+
+    def test_unknown_and_invalid_model(self):
+        cat, files = self.build_catalog({"m1": {"files": {MAIN: b"H" * 2000}}})
+        self.start_server(cat, files)
+        params = FakeParams()
+        mgr = self.new_manager(params)
+        self.assertTrue(mgr.tick()["refreshed"])
+
+        self.assertFalse(mgr.apply_model("nope"))
+        self.assertIn("列表里没有模型", params.data.get("EplModelError", ""))
+        self.assertFalse(mgr.apply_model("../evil"))
+        self.assertIn("不合法", params.data.get("EplModelError", ""))
+        self.assertEqual(params.data.get("EplModelDownloading"), "")
+        self.assertEqual(params.data.get("EplModelProgress"), 0)
+
+
+class RefreshTest(ModelManagerTestBase):
+    def test_404_and_retry_timer(self):
+        self.start_server(None, {})
+        params = FakeParams()
+        clock = [1000.0]
+        mgr = self.new_manager(params, now_fn=lambda: clock[0])
+
+        out = mgr.tick()
+        self.assertFalse(out["refreshed"])
+        self.assertIn("列表刷新失败", out["error"])
+        self.assertIn("404", out["error"])
+        self.assertEqual(params.data.get("EplModelActive"), "stock")
+        self.assertEqual(len(self.server.requests), 1)
+
+        # 60 秒内不自动重试
+        clock[0] += 30
+        self.assertFalse(mgr.tick()["refreshed"])
+        self.assertEqual(len(self.server.requests), 1)
+
+        # 修好服务器，过了 60 秒自动重试成功并清掉自己的错误
+        cat, files = self.build_catalog({"m1": {"files": {MAIN: b"I" * 1500}}})
+        with self.server.lock:
+            self.server.catalog = cat
+            self.server.files = files
+        clock[0] += 31
+        out = mgr.tick()
+        self.assertTrue(out["refreshed"])
+        self.assertEqual(out["error"], "")
+        self.assertEqual(len(self.server.requests), 2)
+
+    def test_url_change_refreshes_immediately(self):
+        cat, files = self.build_catalog({"m1": {"files": {MAIN: b"J" * 1500}}})
+        self.start_server(cat, files)
+        params = FakeParams()
+        clock = [1000.0]
+        mgr = self.new_manager(params, now_fn=lambda: clock[0])
+        self.assertTrue(mgr.tick()["refreshed"])
+
+        # 指向不存在的路径 → 立刻失败
+        params.put("EplModelCatalogUrl", f"http://127.0.0.1:{self.server.server_port}/nope.json")
+        out = mgr.tick()
+        self.assertFalse(out["refreshed"])
+        self.assertIn("列表刷新失败", out["error"])
+        # 旧缓存还在，UI 仍能显示旧列表
+        self.assertEqual([e.id for e in mgr.entries()], ["m1"])
+
+        # 改回有效地址 → 不等 60 秒，立刻刷新并清错
+        params.put("EplModelCatalogUrl", f"http://127.0.0.1:{self.server.server_port}/epl/models.json")
+        out = mgr.tick()
+        self.assertTrue(out["refreshed"])
+        self.assertEqual(out["error"], "")
+
+    def test_bad_catalog_not_cached(self):
+        self.start_server({"pipeline": "openpilot-0.10", "models": []}, {})
+        params = FakeParams()
+        mgr = self.new_manager(params)
+        out = mgr.tick()
+        self.assertFalse(out["refreshed"])
+        self.assertIn("列表刷新失败", out["error"])
+        self.assertFalse(os.path.isfile(os.path.join(self.root, me.CATALOG_CACHE_NAME)))
+        self.assertEqual(mgr.entries(), [])
+
+    def test_error_from_download_not_cleared_by_background_refresh(self):
+        main_data = b"K" * 5000
+        cat, files = self.build_catalog({"m1": {"files": {MAIN: main_data}}})
+        cat["models"][0]["files"][0]["sha256"] = "1" * 64
+        self.start_server(cat, files)
+        params = FakeParams()
+        clock = [1000.0]
+        mgr = self.new_manager(params, now_fn=lambda: clock[0])
+        self.assertTrue(mgr.tick()["refreshed"])
+        params.put("EplModelWant", "m1")
+        params.put("EplModelRequest", 1)
+        mgr.tick()
+        self.assertTrue(params.data.get("EplModelError", "").startswith("下载失败"))
+
+        # 一天后自动刷新列表成功：下载错误不能被列表刷新顺手清掉
+        cat["models"][0]["files"][0]["sha256"] = sha(main_data)
+        with self.server.lock:
+            self.server.catalog = cat
+        clock[0] += mm.CATALOG_MAX_AGE_S + 1
+        out = mgr.tick()
+        self.assertTrue(out["refreshed"])
+        self.assertTrue(params.data.get("EplModelError", "").startswith("下载失败"))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

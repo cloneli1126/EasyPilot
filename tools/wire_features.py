@@ -540,6 +540,197 @@ def patch_process_config(path: str, check_only: bool = False) -> str:
     return "patched"
 
 
+MODELS_SRC = os.path.join(REPO, "src", "features", "models")
+MODELS_SKIP = "skipped"
+
+
+def copy_models(tree: str, check_only: bool = False) -> list[str]:
+    """把模型选择器三件套 + 侧栏图标拷进 1.0 树（只在 SUB 非空时调用）。"""
+    out = []
+    for name in ("epl_models.py", "epl_model_manager.py", "epl_model_managerd.py"):
+        src = os.path.join(MODELS_SRC, name)
+        dst = os.path.join(tree, SUB, "selfdrive", "controls", "lib", name)
+        if os.path.exists(dst) and read(dst) == read(src):
+            out.append(f"up to date   selfdrive/controls/lib/{name}")
+            continue
+        if not check_only:
+            shutil.copyfile(src, dst)
+        out.append(f"copied       selfdrive/controls/lib/{name}")
+    icon_src = os.path.join(REPO, "design", "icons", "epl_nav_models.png")
+    icon_dst = os.path.join(tree, SUB, "selfdrive", "assets", "icons", "epl_nav_models.png")
+    if os.path.exists(icon_dst):
+        with io.open(icon_src, "rb") as fa, io.open(icon_dst, "rb") as fb:
+            same = fa.read() == fb.read()
+        if same:
+            out.append("up to date   selfdrive/assets/icons/epl_nav_models.png")
+            return out
+    if not check_only:
+        os.makedirs(os.path.dirname(icon_dst), exist_ok=True)
+        shutil.copyfile(icon_src, icon_dst)
+    out.append("copied       selfdrive/assets/icons/epl_nav_models.png")
+    return out
+
+
+def patch_params_keys_models(path: str, check_only: bool = False) -> str:
+    src = read(path)
+    if '"EplModelActive"' in src and '"EplModelRequest"' in src:
+        return "already wired"
+    anchor = '    {"EplCollectorPort", {PERSISTENT, INT}},'
+    if anchor not in src:
+        anchor = '    {"BootCount", {PERSISTENT, INT}},'
+    if anchor not in src:
+        raise SystemExit("params_keys.h: BootCount anchor not found")
+    block = (
+        '\n    {"EplModelActive", {PERSISTENT, STRING}},'
+        '\n    {"EplModelCatalogUrl", {PERSISTENT, STRING}},'
+        '\n    {"EplModelDownloading", {PERSISTENT, STRING}},'
+        '\n    {"EplModelError", {PERSISTENT, STRING}},'
+        '\n    {"EplModelProgress", {PERSISTENT, INT}},'
+        '\n    {"EplModelRefresh", {PERSISTENT, INT}},'
+        '\n    {"EplModelRequest", {PERSISTENT, INT}},'
+        '\n    {"EplModelWant", {PERSISTENT, STRING}},'
+    )
+    out = src.replace(anchor, anchor + block, 1)
+    if not check_only:
+        write(path, out)
+    return "patched"
+
+
+def patch_process_config_models(path: str, check_only: bool = False) -> str:
+    """在 manager 进程表里挂上 epl_model_managerd（always_run，空闲时每秒只读几个参数）。"""
+    src = read(path)
+    if '"epl_model_managerd"' in src:
+        return "already wired"
+    m = re.search(r'^(\s*)PythonProcess\("epl_collectord",[^\n]*\n', src, re.M)
+    if m is None:
+        m = re.search(r'^(\s*)PythonProcess\("deleter",[^\n]*\n', src, re.M)
+    if m is None:
+        raise SystemExit("process_config.py: deleter/epl_collectord Process anchor not found")
+    module = (SUB + "." if SUB else "") + "selfdrive.controls.lib.epl_model_managerd"
+    line = f'{m.group(1)}PythonProcess("epl_model_managerd", "{module}", always_run),\n'
+    out = src[:m.end()] + line + src[m.end():]
+    if not check_only:
+        write(path, out)
+    return "patched"
+
+
+def patch_modeld_models(tree: str, check_only: bool = False) -> list[str]:
+    """1.0 modeld：按 EplModelActive 优先加载自定义模型目录里的 pkl。
+
+    两处改动：
+      * helpers.py：modeld_pkl_path 先看自定义模型目录；新增 modeld_warp_path
+      * modeld.py：warp pkl 的打开路径改成 modeld_warp_path(cam_w, cam_h, chestnut)
+    自定义目录缺文件 / 参数异常一律回落到树里自带的官方模型。
+    """
+    results = []
+    helpers = tpath(tree, "selfdrive", "modeld", "helpers.py")
+    hsrc = read(helpers)
+    if "EPL custom model" in hsrc:
+        results.append(("selfdrive/modeld/helpers.py", "already wired"))
+    else:
+        anchor = ("def modeld_pkl_path(chestnut: bool):\n"
+                  "  prefix = 'big_' if chestnut else ''\n"
+                  "  return MODELS_DIR / f'{prefix}driving_tinygrad.pkl'\n")
+        if anchor not in hsrc:
+            raise SystemExit("modeld/helpers.py: modeld_pkl_path anchor not found")
+        repl = (
+            "def epl_active_model_dir():\n"
+            "  # EPL custom model: EplModelActive 指向已安装的自定义模型时优先用它；\n"
+            "  # 参数缺失 / 目录或主文件不在 / 任何异常都回落官方模型，绝不让 modeld 起不来\n"
+            "  try:\n"
+            "    from openpilot.common.params import Params\n"
+            "    from openpilot.selfdrive.controls.lib.epl_models import resolve_active_dir\n"
+            "    return resolve_active_dir(Params().get(\"EplModelActive\"))\n"
+            "  except Exception:\n"
+            "    return None\n"
+            "\n"
+            "\n"
+            "def modeld_pkl_path(chestnut: bool):\n"
+            "  prefix = 'big_' if chestnut else ''\n"
+            "  model_dir = epl_active_model_dir()\n"
+            "  if model_dir is not None:\n"
+            "    path = Path(model_dir) / f'{prefix}driving_tinygrad.pkl'\n"
+            "    if path.is_file():\n"
+            "      return path\n"
+            "  return MODELS_DIR / f'{prefix}driving_tinygrad.pkl'\n"
+            "\n"
+            "\n"
+            "def modeld_warp_path(cam_w: int, cam_h: int, chestnut: bool):\n"
+            "  # warp 只跟相机几何有关：自定义模型目录里有就用它的，没有就用官方同分辨率的\n"
+            "  prefix = 'big_' if chestnut else ''\n"
+            "  model_dir = epl_active_model_dir()\n"
+            "  if model_dir is not None:\n"
+            "    d = Path(model_dir)\n"
+            "    if (d / f'{prefix}driving_tinygrad.pkl').is_file():\n"
+            "      warp = d / f'{prefix}driving_warp_{cam_w}x{cam_h}_tinygrad.pkl'\n"
+            "      if warp.is_file():\n"
+            "        return warp\n"
+            "  return MODELS_DIR / f'{prefix}driving_warp_{cam_w}x{cam_h}_tinygrad.pkl'\n"
+        )
+        hout = hsrc.replace(anchor, repl, 1)
+        if not check_only:
+            write(helpers, hout)
+        results.append(("selfdrive/modeld/helpers.py", "patched"))
+
+    modeld = tpath(tree, "selfdrive", "modeld", "modeld.py")
+    msrc = read(modeld)
+    if "modeld_warp_path" in msrc:
+        results.append(("selfdrive/modeld/modeld.py", "already wired"))
+    else:
+        old_import = ("from openpilot.selfdrive.modeld.helpers import MODELS_DIR, chestnut_present, "
+                      "chestnut_compiled, modeld_pkl_path, load_oob, wait_for_chestnut")
+        new_import = ("from openpilot.selfdrive.modeld.helpers import MODELS_DIR, chestnut_present, "
+                      "chestnut_compiled, modeld_pkl_path, modeld_warp_path, load_oob, wait_for_chestnut")
+        if old_import not in msrc:
+            raise SystemExit("modeld.py: helpers import anchor not found")
+        mout = msrc.replace(old_import, new_import, 1)
+        old_open = ("    with open(MODELS_DIR / f'{\"big_\" if chestnut else \"\"}driving_warp_"
+                    "{cam_w}x{cam_h}_tinygrad.pkl', 'rb') as f:")
+        new_open = "    with open(modeld_warp_path(cam_w, cam_h, chestnut), 'rb') as f:"
+        if old_open not in mout:
+            raise SystemExit("modeld.py: warp open anchor not found")
+        mout = mout.replace(old_open, new_open, 1)
+        if not check_only:
+            write(modeld, mout)
+        results.append(("selfdrive/modeld/modeld.py", "patched"))
+    return results
+
+
+def patch_settings_models_panel(path: str, check_only: bool = False) -> str:
+    """在设置页侧栏加一个「Models」面板（仅 1.0）。"""
+    src = read(path)
+    if "ModelsLayout" in src:
+        return "already wired"
+
+    out = src
+    anchor = "from openpilot.selfdrive.ui.layouts.settings.assist import AssistLayout"
+    if anchor not in out:
+        raise SystemExit("settings.py: AssistLayout import anchor not found")
+    out = out.replace(anchor, anchor + "\nfrom openpilot.selfdrive.ui.layouts.settings.models import ModelsLayout", 1)
+
+    anchor = "  ASSIST = 6"
+    if anchor not in out:
+        raise SystemExit("settings.py: ASSIST PanelType anchor not found")
+    out = out.replace(anchor, anchor + "\n  MODELS = 7", 1)
+
+    anchor = '  PanelType.ASSIST: "icons/epl_nav_assist.png",'
+    if anchor not in out:
+        raise SystemExit("settings.py: ASSIST nav icon anchor not found")
+    out = out.replace(anchor, anchor + '\n  PanelType.MODELS: "icons/epl_nav_models.png",', 1)
+
+    anchor = '      PanelType.ASSIST: PanelInfo(tr_noop("Assist"), AssistLayout()),'
+    if anchor not in out:
+        raise SystemExit("settings.py: ASSIST panel anchor not found")
+    out = out.replace(anchor, anchor + '\n      PanelType.MODELS: PanelInfo(tr_noop("Models"), ModelsLayout()),', 1)
+
+    # 多一个侧栏按钮：行高 88 → 76，8 项才放得下（368 + 8*76 = 976 < 侧栏底部 991）
+    out = re.sub(r'^NAV_BTN_HEIGHT = \d+$', 'NAV_BTN_HEIGHT = 76', out, count=1, flags=re.M)
+
+    if not check_only:
+        write(path, out)
+    return "patched"
+
+
 UI_SRC = os.path.join(REPO, "src", "features", "ui")
 
 
@@ -551,6 +742,8 @@ def copy_ui(tree: str, check_only: bool = False) -> list[str]:
         ("chip_logic.py", os.path.join("selfdrive", "ui", "onroad", "chip_logic.py")),
         ("epl_theme.py", os.path.join("selfdrive", "ui", "epl_theme.py")),
     ]
+    if SUB:
+        pairs.append(("models.py", os.path.join("selfdrive", "ui", "layouts", "settings", "models.py")))
     lines = []
     for name, rel in pairs:
         src = os.path.join(UI_SRC, name)
@@ -821,6 +1014,9 @@ def main() -> int:
     if not args.skip_ui:
         targets["settings.py"] = tpath(tree, "selfdrive", "ui", "layouts", "settings", "settings.py")
         targets["hud_renderer.py"] = tpath(tree, "selfdrive", "ui", "onroad", "hud_renderer.py")
+    if SUB:  # 模型选择器只接 1.0 管线
+        targets["modeld_helpers.py"] = tpath(tree, "selfdrive", "modeld", "helpers.py")
+        targets["modeld.py"] = tpath(tree, "selfdrive", "modeld", "modeld.py")
     for name, p in targets.items():
         if not os.path.exists(p):
             raise SystemExit(f"missing {name}: {p}\nnot an openpilot tree?")
@@ -838,6 +1034,18 @@ def main() -> int:
             ("selfdrive/ui/onroad/hud_renderer.py", patch_hud(targets["hud_renderer.py"], args.check)),
             ("selfdrive/ui/onroad/hud_renderer.py", patch_hud_theme(targets["hud_renderer.py"], args.check)),
         ]
+        if SUB:
+            ui_results.append(("selfdrive/ui/layouts/settings/settings.py (models)",
+                               patch_settings_models_panel(targets["settings.py"], args.check)))
+
+    model_results = []
+    if SUB:
+        model_results = [
+            ("common/params_keys.h (models)", patch_params_keys_models(targets["params_keys.h"], args.check)),
+            ("system/manager/process_config.py (models)", patch_process_config_models(targets["process_config.py"], args.check)),
+        ] + patch_modeld_models(tree, args.check)
+    else:
+        model_results = [("model selector (1.0 pipeline only)", MODELS_SKIP)]
 
     results = [
         ((SUB + "/" if SUB else "") + "selfdrive/controls/lib/auto_lane_change.py", copy_module(tree, args.check)),
@@ -850,8 +1058,10 @@ def main() -> int:
         ((SUB + "/" if SUB else "") + "selfdrive/car/card.py", patch_card(targets["card.py"], args.check)),
         ((SUB + "/" if SUB else "") + "common/params_keys.h (collector)", patch_params_keys_collector(targets["params_keys.h"], args.check)),
         ((SUB + "/" if SUB else "") + "system/manager/process_config.py", patch_process_config(targets["process_config.py"], args.check)),
-    ] + ui_results
+    ] + ui_results + model_results
     copies = copy_mads(tree, args.check) + copy_telemetry(tree, args.check) + copy_collector(tree, args.check)
+    if SUB:
+        copies += copy_models(tree, args.check)
     if not args.skip_ui:
         copies += copy_ui(tree, args.check)
     for line in copies:
@@ -860,7 +1070,7 @@ def main() -> int:
     bad = 0
     for name, status in results:
         print(f"  {status:<12} {name}")
-        if args.check and status not in ("already wired", "already glass", "already themed", "up to date"):
+        if args.check and status not in ("already wired", "already glass", "already themed", "up to date", MODELS_SKIP):
             bad += 1
     if args.check:
         print("wired" if bad == 0 else "NOT wired")

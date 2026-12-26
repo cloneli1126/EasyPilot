@@ -1,0 +1,462 @@
+"""用桩把 1.0 设置页「Models」面板构造 + 交互 + 渲染一帧走一遍。
+
+本机没有 raylib、没有屏幕，真跑 UI 不可能；但 Params 键写错、属性名撞方法名
+（比如按钮叫 self._refresh 盖掉 _refresh()）、控件方法不存在这类问题只在运行期
+暴露。这里把 raylib_nb / list_view / Scroller / Params 换成轻量桩，真实加载
+树里的 `models.py` 与 `epl_models.py`，把刷新 / 选中 / 切回内置 / 状态文案都走一遍。
+
+用法：
+  python tools/models_ui_smoke.py [--tree TREE路径]
+
+不做的事：不验证像素、不验证布局尺寸、不碰真 Params（内存假 Params）。
+"""
+
+import argparse
+import hashlib
+import importlib.util
+import json
+import os
+import shutil
+import sys
+import tempfile
+import types
+
+DEFAULT_TREE = r"H:\Openpilot\official\openpilot-1.0"
+
+
+class Rect:
+    def __init__(self, x=0, y=0, w=0, h=0):
+        self.x, self.y, self.width, self.height = float(x), float(y), float(w), float(h)
+
+
+class Vec2:
+    def __init__(self, x=0, y=0):
+        self.x, self.y = float(x), float(y)
+
+
+class Color:
+    def __init__(self, r=0, g=0, b=0, a=255):
+        self.r, self.g, self.b, self.a = r, g, b, a
+
+
+class Texture:
+    width = height = 64
+    id = 1
+
+
+def _install_raylib():
+    rl = types.ModuleType("raylib_nb")
+    rl.Rectangle = Rect
+    rl.Vector2 = Vec2
+    rl.Color = Color
+    for name in ("draw_rectangle_rounded", "draw_rectangle_rounded_lines_ex", "draw_text_ex",
+                 "draw_line", "draw_rectangle", "draw_texture_pro", "draw_texture_ex",
+                 "begin_scissor_mode", "end_scissor_mode", "draw_ring", "draw_circle_v",
+                 "draw_circle", "draw_rectangle_gradient_v"):
+        setattr(rl, name, lambda *a, **k: None)
+    rl.measure_text_ex = lambda font, text, size, spacing=0: Vec2(len(str(text)) * size * 0.5, size)
+    rl.get_frame_time = lambda: 1.0 / 60.0
+    rl.get_time = lambda: 0.0
+    rl.WHITE = Color(255, 255, 255)
+    rl.BLACK = Color(0, 0, 0)
+    rl.GRAY = Color(128, 128, 128)
+    rl.BLANK = Color(0, 0, 0, 0)
+    sys.modules["raylib_nb"] = rl
+    sys.modules["pyray"] = rl
+    return rl
+
+
+def _pkg(name):
+    mod = types.ModuleType(name)
+    mod.__path__ = []
+    sys.modules[name] = mod
+    return mod
+
+
+class FakeParams:
+    """模仿真实 Params：get() 返回 bytes（INT 也是），put() 收 str/int。"""
+
+    def __init__(self):
+        self.data = {}
+        self.puts = []
+
+    def get(self, key, *a, **k):
+        if key not in self.data:
+            return None
+        v = self.data[key]
+        if isinstance(v, (bytes, bytearray)):
+            return bytes(v)
+        if isinstance(v, bool):
+            return b"1" if v else b"0"
+        return str(v).encode("utf-8")
+
+    def put(self, key, value, *a, **k):
+        self.data[key] = value
+        self.puts.append((key, value))
+
+    def get_bool(self, key, *a, **k):
+        return str(self.data.get(key, "")).strip().lower() in ("1", "true", "yes")
+
+    def put_bool(self, key, value, *a, **k):
+        self.put(key, 1 if value else 0)
+
+
+class FakeAction:
+    def __init__(self, text=None, enabled=True):
+        self._text = text
+        self._enabled = enabled
+        self._state = False
+
+    @property
+    def text(self):
+        return self._text() if callable(self._text) else (self._text or "")
+
+    @property
+    def enabled(self):
+        return self._enabled() if callable(self._enabled) else bool(self._enabled)
+
+    def set_enabled(self, enabled):
+        self._enabled = enabled
+
+    def set_state(self, state):
+        self._state = bool(state)
+
+
+class FakeListItem:
+    def __init__(self, title=None, description=None, action_item=None, callback=None, enabled=True):
+        self._title = title
+        self._description = description
+        self.action_item = action_item or FakeAction()
+        self.callback = callback
+        self._visible = True
+        self._rect = Rect(0, 0, 900, 180)
+
+    @property
+    def title(self):
+        return self._title() if callable(self._title) else (self._title or "")
+
+    @property
+    def description(self):
+        return self._description() if callable(self._description) else (self._description or "")
+
+    @property
+    def rect(self):
+        return self._rect
+
+    @property
+    def is_visible(self):
+        return self._visible
+
+    def set_visible(self, visible):
+        self._visible = visible
+
+    def set_rect(self, rect):
+        self._rect = rect
+
+    def render(self, rect=None):
+        return None
+
+
+class FakeScroller:
+    def __init__(self, items, **kwargs):
+        self.items = list(items)
+        self.kwargs = kwargs
+        self.rendered = 0
+        self.shown = 0
+        self.hidden = 0
+
+    def show_event(self):
+        self.shown += 1
+
+    def hide_event(self):
+        self.hidden += 1
+
+    def render(self, rect=None):
+        self.rendered += 1
+
+
+def _install_stubs():
+    for name in ("openpilot", "openpilot.common", "openpilot.selfdrive",
+                 "openpilot.selfdrive.controls", "openpilot.selfdrive.controls.lib",
+                 "openpilot.selfdrive.ui", "openpilot.selfdrive.ui.layouts",
+                 "openpilot.selfdrive.ui.layouts.settings", "openpilot.system",
+                 "openpilot.system.ui", "openpilot.system.ui.lib",
+                 "openpilot.system.ui.widgets"):
+        _pkg(name)
+
+    params_mod = types.ModuleType("openpilot.common.params")
+    params_mod.Params = FakeParams
+    sys.modules["openpilot.common.params"] = params_mod
+
+    widgets = sys.modules["openpilot.system.ui.widgets"]
+
+    class Widget:
+        def __init__(self):
+            self._rect = Rect(0, 0, 0, 0)
+            self._visible = True
+
+        @property
+        def rect(self):
+            return self._rect
+
+        def set_rect(self, rect):
+            self._rect = rect
+
+        @property
+        def is_visible(self):
+            return self._visible
+
+        def set_visible(self, visible):
+            self._visible = visible
+
+        def render(self, rect=None):
+            self._update_state()
+            return self._render(rect if rect is not None else self._rect)
+
+        def _update_state(self):
+            pass
+
+        def _render(self, rect):
+            pass
+
+    widgets.Widget = Widget
+
+    list_view = types.ModuleType("openpilot.system.ui.widgets.list_view")
+
+    def button_item(title, button_text, description=None, callback=None, enabled=True):
+        return FakeListItem(title=title, description=description,
+                            action_item=FakeAction(button_text, enabled),
+                            callback=callback, enabled=enabled)
+
+    def text_item(title, value, description=None, callback=None, enabled=True):
+        return FakeListItem(title=title, description=description,
+                            action_item=FakeAction(value, enabled),
+                            callback=callback, enabled=enabled)
+
+    list_view.button_item = button_item
+    list_view.text_item = text_item
+    sys.modules["openpilot.system.ui.widgets.list_view"] = list_view
+
+    scroller = types.ModuleType("openpilot.system.ui.widgets.scroller_tici")
+    scroller.Scroller = FakeScroller
+    sys.modules["openpilot.system.ui.widgets.scroller_tici"] = scroller
+
+    ml = types.ModuleType("openpilot.system.ui.lib.multilang")
+    ml.tr = lambda s: s
+    ml.tr_noop = lambda s: s
+    sys.modules["openpilot.system.ui.lib.multilang"] = ml
+
+    ui_state_mod = types.ModuleType("openpilot.selfdrive.ui.ui_state")
+    ui_state_mod.ui_state = types.SimpleNamespace(update_params=lambda: None)
+    sys.modules["openpilot.selfdrive.ui.ui_state"] = ui_state_mod
+
+
+def _load(modname, path):
+    spec = importlib.util.spec_from_file_location(modname, path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[modname] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _write_json(path, obj):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(obj, f, ensure_ascii=False)
+
+
+def _prepare_root(root: str):
+    """准备一份 catalog 缓存 + 已安装的 m1，未安装的 m2。"""
+    m1_main = b"aaa"
+    m2_main = b"bbbb"
+    m2_warp = b"ww"
+    data = {
+        "schema": 1,
+        "pipeline": "openpilot-1.0",
+        "models": [
+            {
+                "id": "m1", "name": "一号模型", "version": "2026-12", "description": "稳定版",
+                "files": [
+                    {"name": "driving_tinygrad.pkl", "url": "models/m1/driving_tinygrad.pkl",
+                     "sha256": _sha(m1_main), "size": len(m1_main)},
+                ],
+            },
+            {
+                "id": "m2", "name": "二号模型", "version": "", "description": "激进版",
+                "files": [
+                    {"name": "driving_tinygrad.pkl", "url": "models/m2/driving_tinygrad.pkl",
+                     "sha256": _sha(m2_main), "size": len(m2_main)},
+                    {"name": "driving_warp_1928x1208_tinygrad.pkl",
+                     "url": "models/m2/driving_warp_1928x1208_tinygrad.pkl",
+                     "sha256": _sha(m2_warp), "size": len(m2_warp)},
+                ],
+            },
+        ],
+    }
+    _write_json(os.path.join(root, "catalog.json"), {
+        "catalog_url": "https://example.test/epl/models.json",
+        "fetched_at": 1700000000,
+        "data": data,
+    })
+    os.makedirs(os.path.join(root, "m1"), exist_ok=True)
+    with open(os.path.join(root, "m1", "driving_tinygrad.pkl"), "wb") as f:
+        f.write(m1_main)
+    _write_json(os.path.join(root, "m1", "manifest.json"), {
+        "schema": 1, "id": "m1", "name": "一号模型", "version": "2026-12", "installed_at": 123,
+        "files": [{"name": "driving_tinygrad.pkl", "sha256": _sha(m1_main), "size": len(m1_main)}],
+    })
+
+
+def run(tree: str) -> int:
+    ui_dir = os.path.join(tree, "openpilot", "selfdrive", "ui")
+    lib_dir = os.path.join(tree, "openpilot", "selfdrive", "controls", "lib")
+    models_path = os.path.join(ui_dir, "layouts", "settings", "models.py")
+    epl_models_path = os.path.join(lib_dir, "epl_models.py")
+    for path in (models_path, epl_models_path):
+        if not os.path.isfile(path):
+            print(f"FAIL 找不到文件: {path}")
+            return 1
+
+    root = tempfile.mkdtemp(prefix="epl_models_ui_")
+    old_env = os.environ.get("EPL_MODELS_ROOT")
+    os.environ["EPL_MODELS_ROOT"] = root
+    failures = []
+    try:
+        _install_raylib()
+        _install_stubs()
+        _prepare_root(root)
+
+        em = _load("openpilot.selfdrive.controls.lib.epl_models", epl_models_path)
+        lib_pkg = sys.modules["openpilot.selfdrive.controls.lib"]
+        lib_pkg.epl_models = em
+
+        mod = _load("openpilot.selfdrive.ui.layouts.settings.models", models_path)
+
+        # 1. 构造（会调用 _refresh()）：若按钮属性盖掉了同名方法，这里就 TypeError
+        layout = mod.ModelsLayout()
+        if not callable(getattr(layout, "_refresh", None)):
+            failures.append("_refresh 不是可调用方法（被同名按钮属性覆盖了？）")
+        params = layout._params
+        if len(layout._entries) != 2:
+            failures.append(f"catalog 加载到 {len(layout._entries)} 个模型，期望 2")
+        if layout._rows[0].is_visible is not True or layout._rows[1].is_visible is not True:
+            failures.append("前两行模型应可见")
+        if layout._rows[2].is_visible is not False:
+            failures.append("第 3 行（无数据）应隐藏")
+
+        # 2. 文案 / 按钮状态
+        if layout._current_text() != "官方内置":
+            failures.append(f"未选模型时当前模型文案为 {layout._current_text()!r}")
+        if layout._row_title(0) != "一号模型 (2026-12)":
+            failures.append(f"行标题不对: {layout._row_title(0)!r}")
+        if layout._row_button(0) != "切换":
+            failures.append(f"已安装的 m1 按钮应为 切换，实际 {layout._row_button(0)!r}")
+        if layout._row_button(1) != "下载":
+            failures.append(f"未安装的 m2 按钮应为 下载，实际 {layout._row_button(1)!r}")
+        if "稳定版" not in layout._row_desc(0):
+            failures.append(f"行描述缺 description: {layout._row_desc(0)!r}")
+        if layout._stock_button() != "当前":
+            failures.append(f"内置模型按钮文案不对: {layout._stock_button()!r}")
+
+        # 3. 刷新按钮 → EplModelRefresh +1
+        before = params.data.get("EplModelRefresh", 0)
+        layout._on_refresh()
+        if params.data.get("EplModelRefresh") != before + 1:
+            failures.append(f"点刷新后 EplModelRefresh={params.data.get('EplModelRefresh')!r}")
+        if not layout._note:
+            failures.append("点刷新后没有提示文案")
+
+        # 4. 点 m2 行 → 先写 Want 再 +1 Request
+        layout._on_row(1)
+        if params.data.get("EplModelWant") != "m2":
+            failures.append(f"点 m2 后 EplModelWant={params.data.get('EplModelWant')!r}")
+        if params.data.get("EplModelRequest") != 1:
+            failures.append(f"点 m2 后 EplModelRequest={params.data.get('EplModelRequest')!r}")
+
+        # 5. 下载中 / 已激活状态
+        params.data["EplModelActive"] = "m1"
+        params.data["EplModelDownloading"] = "m2"
+        params.data["EplModelProgress"] = 42
+        layout._refresh()
+        if layout._current_text() != "一号模型":
+            failures.append(f"激活 m1 后当前模型文案: {layout._current_text()!r}")
+        if "正在下载" not in layout._status_text() or "42%" not in layout._status_text():
+            failures.append(f"下载中文案不对: {layout._status_text()!r}")
+        if layout._row_button(0) != "当前" or layout._row_enabled(0):
+            failures.append("当前模型行应为「当前」且不可点")
+        if layout._row_button(1) != "42%" or layout._row_enabled(1):
+            failures.append("下载中的行应显示百分比且不可点")
+        if layout._stock_button() != "切换":
+            failures.append(f"激活自定义模型后内置按钮应为 切换: {layout._stock_button()!r}")
+
+        # 6. 错误优先于其他状态
+        params.data["EplModelError"] = "下载失败：HTTP 404"
+        layout._refresh()
+        if layout._status_text() != "下载失败：HTTP 404":
+            failures.append(f"错误文案没优先显示: {layout._status_text()!r}")
+        params.data["EplModelError"] = ""
+        params.data["EplModelDownloading"] = ""
+        layout._refresh()
+
+        # 7. 切回内置
+        layout._on_stock()
+        if params.data.get("EplModelWant") != "stock":
+            failures.append(f"切回内置后 EplModelWant={params.data.get('EplModelWant')!r}")
+        if params.data.get("EplModelRequest") != 2:
+            failures.append(f"切回内置后 EplModelRequest={params.data.get('EplModelRequest')!r}")
+
+        # 8. 活跃 id 但文件缺失 → 明确提示回落
+        params.data["EplModelActive"] = "ghost"
+        layout._refresh()
+        if "文件缺失" not in layout._current_text():
+            failures.append(f"缺失目录的提示不对: {layout._current_text()!r}")
+        params.data["EplModelActive"] = ""
+
+        # 9. 每 60 帧自动刷新 + 渲染
+        layout._frame = 59
+        params.data["EplModelActive"] = "m1"
+        layout.render(Rect(0, 0, 1500, 900))
+        if layout._current_text() != "一号模型":
+            failures.append("_update_state 到第 60 帧没有重新读 Params")
+        if layout._scroller.rendered != 1:
+            failures.append(f"Scroller.render 调用 {layout._scroller.rendered} 次，期望 1")
+        layout.show_event()
+        if layout._scroller.shown != 1:
+            failures.append("show_event 没有转发给 Scroller")
+        layout.hide_event()
+        if layout._scroller.hidden != 1:
+            failures.append("hide_event 没有转发给 Scroller")
+
+        # 10. Scroller 分组：两处 break（刷新按钮 / 官方内置）
+        if len(layout._scroller.kwargs.get("group_breaks") or []) != 2:
+            failures.append("Models 面板应传两个 group_breaks（刷新按钮、官方内置）")
+    finally:
+        if old_env is None:
+            os.environ.pop("EPL_MODELS_ROOT", None)
+        else:
+            os.environ["EPL_MODELS_ROOT"] = old_env
+        shutil.rmtree(root, ignore_errors=True)
+
+    if failures:
+        print("FAIL")
+        for f in failures:
+            print("  -", f)
+        return 1
+    print("PASS")
+    print("  ModelsLayout 构造 / 刷新 / 选中 / 切回内置 / 下载状态 / 错误提示 / 渲染 全部通过")
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--tree", default=DEFAULT_TREE, help=f"openpilot 1.0 树路径（默认 {DEFAULT_TREE}）")
+    args = parser.parse_args()
+    return run(args.tree)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
