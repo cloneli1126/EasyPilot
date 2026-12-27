@@ -69,7 +69,9 @@ def write(path: str, text: str) -> None:
 
 def patch_desire_helper(path: str, check_only: bool = False) -> str:
     src = read(path)
-    if MARK_TICK in src and MARK_IMPORT in src and MARK_ID in src:
+    if (MARK_TICK in src and MARK_IMPORT in src and MARK_ID in src
+            and "road_edges=road_edges," in src
+            and "lateral_active, lane_change_prob, road_edges=None" in src):
         return "already wired"
 
     out = src
@@ -104,10 +106,32 @@ def patch_desire_helper(path: str, check_only: bool = False) -> str:
             "          blindspot=blindspot_detected,\n"
             "          steering_torque=carstate.steeringTorque,\n"
             "          v_ego=v_ego,\n"
+            "          road_edges=road_edges,\n"
             "          min_speed=LANE_CHANGE_SPEED_MIN,\n"
             "        )\n"
         )
         out = out.replace(anchor, tick + anchor, 1)
+
+    # 3b) 升级旧版补丁：把 modelV2 的道路边缘数据传进自动变道调用
+    if "road_edges=road_edges," not in out:
+        old_tail = ("          v_ego=v_ego,\n"
+                    "          min_speed=LANE_CHANGE_SPEED_MIN,\n"
+                    "        )")
+        new_tail = ("          v_ego=v_ego,\n"
+                    "          road_edges=road_edges,\n"
+                    "          min_speed=LANE_CHANGE_SPEED_MIN,\n"
+                    "        )")
+        if old_tail not in out:
+            raise SystemExit("desire_helper.py: auto_lane_change call anchor not found")
+        out = out.replace(old_tail, new_tail, 1)
+
+    # 3c) DesireHelper.update 增加可选 road_edges 参数（兼容旧调用）
+    old_sig = "  def update(self, carstate, lateral_active, lane_change_prob):"
+    new_sig = "  def update(self, carstate, lateral_active, lane_change_prob, road_edges=None):"
+    if old_sig in out:
+        out = out.replace(old_sig, new_sig, 1)
+    elif new_sig not in out:
+        raise SystemExit("desire_helper.py: update signature anchor not found")
 
     old_gate = "        elif torque_applied and not blindspot_detected:"
     if old_gate in out:
@@ -123,14 +147,20 @@ def patch_desire_helper(path: str, check_only: bool = False) -> str:
 
 def patch_params_keys(path: str, check_only: bool = False) -> str:
     src = read(path)
-    if MARK_PARAM_A in src and MARK_PARAM_B in src:
+    entries = [
+        ("AutoLaneChangeDelayMs", "    {\"AutoLaneChangeDelayMs\", {PERSISTENT, INT}},\n"),
+        ("AutoLaneChangeEnabled", "    {\"AutoLaneChangeEnabled\", {PERSISTENT, BOOL}},\n"),
+        ("AutoLaneChangeRoadEdgeCheck", "    {\"AutoLaneChangeRoadEdgeCheck\", {PERSISTENT, BOOL}},\n"),
+        ("AutoLaneChangeBlindspotWaitMs", "    {\"AutoLaneChangeBlindspotWaitMs\", {PERSISTENT, INT}},\n"),
+        ("EplPauseLatOnBlinker", "    {\"EplPauseLatOnBlinker\", {PERSISTENT, BOOL}},\n"),
+    ]
+    missing = [line for key, line in entries if f'"{key}"' not in src]
+    if not missing:
         return "already wired"
     anchor = '    {"BootCount", {PERSISTENT, INT}},'
     if anchor not in src:
         raise SystemExit("params_keys.h: BootCount anchor not found")
-    block = ('    {"AutoLaneChangeDelayMs", {PERSISTENT, INT}},\n'
-             '    {"AutoLaneChangeEnabled", {PERSISTENT, BOOL}},\n')
-    out = src.replace(anchor, block + anchor, 1)
+    out = src.replace(anchor, "".join(missing) + anchor, 1)
     if not check_only:
         write(path, out)
     return "patched"
@@ -329,6 +359,82 @@ def patch_controlsd(path: str, check_only: bool = False) -> str:
     if not check_only:
         write(path, out)
     return "patched"
+
+
+def patch_controlsd_alc(path: str, check_only: bool = False) -> str:
+    """打灯暂停横向（EplPauseLatOnBlinker）+ should_pause_lat 接线。"""
+    src = read(path)
+    markers = ("should_pause_lat", "def _epl_pause_lat(self, CS)",
+               "self._epl_pause_params", "if self._epl_pause_lat(CS):")
+    if all(m in src for m in markers):
+        return "already wired"
+    out = src
+
+    imp = "from openpilot.selfdrive.controls.lib.auto_lane_change import should_pause_lat"
+    if imp not in out:
+        for anchor in ("from openpilot.selfdrive.controls.lib.mads_bridge import BridgeSignals, MadsBridge",
+                       "from openpilot.selfdrive.controls.lib.longcontrol import LongControl"):
+            if anchor in out:
+                out = out.replace(anchor, anchor + "\n" + imp, 1)
+                break
+        else:
+            raise SystemExit("controlsd.py: alc import anchor not found")
+
+    if "self._epl_pause_params" not in out:
+        anchor = "    self._mads_tick = 0"
+        if anchor not in out:
+            raise SystemExit("controlsd.py: mads init anchor not found")
+        out = out.replace(anchor, anchor + "\n"
+                          "    self._epl_pause_params = (False, False)   # (EplPauseLatOnBlinker, AutoLaneChangeEnabled)\n"
+                          "    self._epl_pause_tick = 99", 1)
+
+    if "def _epl_pause_lat(self, CS)" not in out:
+        anchor = "  def update(self):"
+        if anchor not in out:
+            raise SystemExit("controlsd.py: update() anchor not found")
+        method = (
+            "  def _epl_pause_lat(self, CS) -> bool:\n"
+            "    \"\"\"打灯暂停横向：开启打灯自动变道时互斥不生效。\"\"\"\n"
+            "    self._epl_pause_tick += 1\n"
+            "    if self._epl_pause_tick % 100 == 0:\n"
+            "      self._epl_pause_params = (self.params.get_bool(\"EplPauseLatOnBlinker\"),\n"
+            "                                self.params.get_bool(\"AutoLaneChangeEnabled\"))\n"
+            "    pause, alc = self._epl_pause_params\n"
+            "    return should_pause_lat(pause, alc, CS.leftBlinker, CS.rightBlinker)\n"
+            "\n"
+        )
+        out = out.replace(anchor, method + anchor, 1)
+
+    if "if self._epl_pause_lat(CS):" not in out:
+        anchor = ("    CC.latActive = (self.sm['selfdriveState'].active if mads_lat_active is None else mads_lat_active) "
+                  "and not CS.steerFaultTemporary and not CS.steerFaultPermanent and \\\n"
+                  "                   (not standstill or self.CP.steerAtStandstill)")
+        if anchor not in out:
+            raise SystemExit("controlsd.py: latActive anchor not found (alc pause)")
+        out = out.replace(anchor, anchor + "\n"
+                          "    if self._epl_pause_lat(CS):\n"
+                          "      CC.latActive = False", 1)
+
+    if not check_only:
+        write(path, out)
+    return "patched"
+
+
+def patch_modeld_alc_edges(tree: str, check_only: bool = False) -> list[str]:
+    """把 modelV2.roadEdges 传给 DesireHelper.update（自动变道道路边缘检测）。"""
+    path = tpath(tree, "selfdrive", "modeld", "modeld.py")
+    src = read(path)
+    old = "      DH.update(sm['carState'], sm['carControl'].latActive, lane_change_prob)"
+    new = ("      _epl_edges = [(e.x, e.y) for e in modelv2_send.modelV2.roadEdges]\n"
+           + old[:-1] + ", _epl_edges)")
+    if old in src:
+        if not check_only:
+            write(path, src.replace(old, new, 1))
+        return [("selfdrive/modeld/modeld.py (alc edges)", "patched")]
+    if ("DH.update(sm['carState'], sm['carControl'].latActive, lane_change_prob, _epl_edges)"
+            in src and "_epl_edges = [(e.x, e.y)" in src):
+        return [("selfdrive/modeld/modeld.py (alc edges)", "already wired")]
+    raise SystemExit("modeld.py: DH.update anchor not found")
 
 
 def patch_params_keys_mads(path: str, check_only: bool = False) -> str:
@@ -1130,6 +1236,7 @@ def main() -> int:
         ((SUB + "/" if SUB else "") + "common/params_keys.h", patch_params_keys(targets["params_keys.h"], args.check)),
         ((SUB + "/" if SUB else "") + "common/params_keys.h (mads)", patch_params_keys_mads(targets["params_keys.h"], args.check)),
         ((SUB + "/" if SUB else "") + "selfdrive/controls/controlsd.py", patch_controlsd(targets["controlsd.py"], args.check)),
+        ((SUB + "/" if SUB else "") + "selfdrive/controls/controlsd.py (alc pause)", patch_controlsd_alc(targets["controlsd.py"], args.check)),
         ((SUB + "/" if SUB else "") + "common/params_keys.h (telemetry)", patch_params_keys_telemetry(targets["params_keys.h"], args.check)),
         ((SUB + "/" if SUB else "") + "selfdrive/controls/controlsd.py (telemetry)", patch_controlsd_telemetry(targets["controlsd.py"], args.check)),
         ((SUB + "/" if SUB else "") + "selfdrive/car/card.py", patch_card(targets["card.py"], args.check)),
@@ -1138,7 +1245,7 @@ def main() -> int:
         ((SUB + "/" if SUB else "") + "common/params_keys.h (calib)", patch_params_keys_calib(targets["params_keys.h"], args.check)),
         ((SUB + "/" if SUB else "") + "system/manager/process_config.py (calib)", patch_process_config_calib(targets["process_config.py"], args.check)),
         ((SUB + "/" if SUB else "") + "common/params_keys.h (speed limit)", patch_params_keys_speed_limit(targets["params_keys.h"], args.check)),
-    ] + ui_results + model_results
+    ] + ui_results + model_results + patch_modeld_alc_edges(tree, args.check)
     copies = (copy_mads(tree, args.check) + copy_telemetry(tree, args.check)
               + copy_collector(tree, args.check) + copy_calib(tree, args.check))
     if SUB:
