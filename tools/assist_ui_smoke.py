@@ -1,0 +1,264 @@
+"""辅助设置页（1.0 树）桩冒烟：构造 + 回调 + 依赖置灰。
+
+用法：
+  python tools/assist_ui_smoke.py [--tree TREE路径]
+
+默认 tree 为 H:\\Openpilot\\official\\openpilot-1.0。
+本机没有 raylib_nb/屏幕，用内存 Params 和假 widget 覆盖：
+  * 新增的「巡航 Main 键开关」「统一激活模式 (UEM)」两行存在；
+  * 两个参数默认关闭、写入后 _refresh 能回读；
+  * MADS 总开关关闭时两行置灰，打开时可用。
+"""
+
+import argparse
+import importlib.util
+import os
+import sys
+import types
+
+DEFAULT_TREE = r"H:\Openpilot\official\openpilot-1.0"
+
+
+class FakeParams:
+    def __init__(self):
+        self.data = {}
+
+    def get(self, key, return_default=False):
+        return self.data.get(key)
+
+    def get_bool(self, key):
+        return bool(self.data.get(key))
+
+    def put(self, key, value):
+        self.data[key] = str(value)
+
+    def put_bool(self, key, value):
+        self.data[key] = bool(value)
+
+    def remove(self, key):
+        self.data.pop(key, None)
+
+
+class FakeAction:
+    def __init__(self, state=False):
+        self.state = state
+        self.enabled = True
+        self.selected = 0
+
+    def set_state(self, state):
+        self.state = bool(state)
+
+    def get_state(self):
+        return self.state
+
+    def set_enabled(self, enabled):
+        self.enabled = bool(enabled)
+
+    def set_selected_button(self, index):
+        self.selected = int(index)
+
+    def get_selected_button(self):
+        return self.selected
+
+
+class FakeItem:
+    def __init__(self, action_item):
+        self.action_item = action_item
+        self.visible = True
+
+    def set_visible(self, visible):
+        self.visible = bool(visible)
+
+
+class FakeScroller:
+    def __init__(self, items, **kwargs):
+        self.items = items
+        self.kwargs = kwargs
+        self.shown = 0
+        self.rendered = 0
+
+    def show_event(self):
+        self.shown += 1
+
+    def hide_event(self):
+        pass
+
+    def render(self, rect):
+        self.rendered += 1
+
+
+def _pkg(name):
+    if name not in sys.modules:
+        mod = types.ModuleType(name)
+        mod.__path__ = []
+        sys.modules[name] = mod
+
+
+def _install_stubs():
+    rl = types.ModuleType("raylib_nb")
+
+    class Rectangle:
+        def __init__(self, x=0, y=0, w=0, h=0):
+            self.x, self.y, self.width, self.height = x, y, w, h
+
+    rl.Rectangle = Rectangle
+    sys.modules["raylib_nb"] = rl
+
+    for name in ("openpilot", "openpilot.common", "openpilot.selfdrive",
+                 "openpilot.selfdrive.ui", "openpilot.selfdrive.ui.layouts",
+                 "openpilot.selfdrive.ui.layouts.settings", "openpilot.system",
+                 "openpilot.system.ui", "openpilot.system.ui.lib",
+                 "openpilot.system.ui.widgets"):
+        _pkg(name)
+
+    params_mod = types.ModuleType("openpilot.common.params")
+    params_mod.Params = FakeParams
+    sys.modules["openpilot.common.params"] = params_mod
+
+    widgets = sys.modules["openpilot.system.ui.widgets"]
+
+    class Widget:
+        def __init__(self):
+            self._rect = None
+            self.is_visible = True
+
+        def set_rect(self, rect):
+            self._rect = rect
+
+        def set_parent_rect(self, parent_rect):
+            if self._rect is None:
+                self._rect = Rectangle(0, 0, parent_rect.width, parent_rect.height)
+
+        def set_visible(self, visible):
+            self.is_visible = bool(visible)
+
+        def render(self, rect=None):
+            self._update_state()
+            return self._render(rect)
+
+        def _update_state(self):
+            pass
+
+        def _render(self, rect):
+            pass
+
+    widgets.Widget = Widget
+
+    list_view = types.ModuleType("openpilot.system.ui.widgets.list_view")
+
+    def make_item(state=False):
+        return FakeItem(FakeAction(state))
+
+    def toggle_item(title, description, state=False, callback=None, icon=None):
+        item = make_item(state)
+        item.callback = callback
+        item.icon = icon
+        return item
+
+    def multiple_button_item(title, description, buttons=None, button_width=0,
+                             callback=None, selected_index=0, icon=None):
+        item = make_item(False)
+        item.callback = callback
+        item.icon = icon
+        item.buttons = buttons
+        item.action_item.set_selected_button(selected_index)
+        return item
+
+    def button_item(*args, **kwargs):
+        return make_item(False)
+
+    def text_item(*args, **kwargs):
+        return make_item(False)
+
+    list_view.toggle_item = toggle_item
+    list_view.multiple_button_item = multiple_button_item
+    list_view.button_item = button_item
+    list_view.text_item = text_item
+    sys.modules["openpilot.system.ui.widgets.list_view"] = list_view
+
+    scroller = types.ModuleType("openpilot.system.ui.widgets.scroller_tici")
+    scroller.Scroller = FakeScroller
+    sys.modules["openpilot.system.ui.widgets.scroller_tici"] = scroller
+
+    ml = types.ModuleType("openpilot.system.ui.lib.multilang")
+    ml.tr = lambda s: s
+    ml.tr_noop = lambda s: s
+    sys.modules["openpilot.system.ui.lib.multilang"] = ml
+
+    ui_state_mod = types.ModuleType("openpilot.selfdrive.ui.ui_state")
+    ui_state_mod.ui_state = types.SimpleNamespace(update_params=lambda: None)
+    sys.modules["openpilot.selfdrive.ui.ui_state"] = ui_state_mod
+
+
+def _load(path):
+    spec = importlib.util.spec_from_file_location("assist_under_test", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def run(tree: str) -> int:
+    panel_path = os.path.join(tree, "openpilot", "selfdrive", "ui", "layouts", "settings", "assist.py")
+    if not os.path.isfile(panel_path):
+        panel_path = os.path.join(tree, "selfdrive", "ui", "layouts", "settings", "assist.py")
+    if not os.path.isfile(panel_path):
+        print(f"FAIL 找不到文件: {panel_path}")
+        return 1
+
+    _install_stubs()
+    mod = _load(panel_path)
+    layout = mod.AssistLayout()
+    failures = []
+
+    if len(layout._scroller.items) != 21:
+        failures.append(f"辅助页应有 21 项，实际 {len(layout._scroller.items)}")
+    if layout._mads_main.action_item.get_state():
+        failures.append("MadsMainCruiseAllowed 默认应为关")
+    if layout._mads_uem.action_item.get_state():
+        failures.append("MadsUnifiedEngagementMode 默认应为关")
+    if layout._mads_main.action_item.enabled:
+        failures.append("MADS 总开关关闭时 Main 行应置灰")
+    if layout._mads_uem.action_item.enabled:
+        failures.append("MADS 总开关关闭时 UEM 行应置灰")
+
+    layout._on_mads(True)
+    if not layout._mads_main.action_item.enabled or not layout._mads_uem.action_item.enabled:
+        failures.append("打开 MADS 后 Main/UEM 行应可用")
+    layout._on_mads_main(True)
+    layout._on_mads_uem(True)
+    params = layout._params
+    if params.data.get("MadsMainCruiseAllowed") is not True:
+        failures.append("MadsMainCruiseAllowed 未写入 True")
+    if params.data.get("MadsUnifiedEngagementMode") is not True:
+        failures.append("MadsUnifiedEngagementMode 未写入 True")
+    if not layout._mads_main.action_item.get_state():
+        failures.append("_refresh 未回读 MadsMainCruiseAllowed")
+    if not layout._mads_uem.action_item.get_state():
+        failures.append("_refresh 未回读 MadsUnifiedEngagementMode")
+
+    layout._on_mads(False)
+    if layout._mads_main.action_item.enabled or layout._mads_uem.action_item.enabled:
+        failures.append("再次关闭 MADS 后 Main/UEM 行应重新置灰")
+
+    layout.show_event()
+    layout._render(None)
+    if layout._scroller.shown != 1 or layout._scroller.rendered != 1:
+        failures.append("show_event/_render 未走到 Scroller")
+
+    if failures:
+        for f in failures:
+            print(f"FAIL {f}")
+        return 1
+    print("SMOKE-OK")
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="辅助设置页（1.0 树）桩冒烟")
+    ap.add_argument("--tree", default=DEFAULT_TREE, help=f"openpilot 树路径，默认 {DEFAULT_TREE}")
+    args = ap.parse_args()
+    return run(args.tree)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

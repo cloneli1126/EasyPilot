@@ -40,6 +40,10 @@ DESC = {
                   "关闭时行为与官方 openpilot 完全一致。"),
   "MadsLatOnly": tr_noop("允许 ACC 关闭后继续保持横向。需要重新上电生效（安全层的开关只在启动时下发）。"
                          "关闭时 ACC 一退出，方向盘立刻回到原车。"),
+  "MadsMainCruise": tr_noop("用原车巡航 Main 键开关 MADS：按下 Main 键即请求横向辅助，关闭 Main 键结束 MADS。"
+                            "唐 DM-i 没有独立 LKAS 键，需要此项来手动开关；关闭时沿用原有逻辑。"),
+  "MadsUEM": tr_noop("统一激活模式：开启巡航时同时接管横向与纵向；之后取消巡航，横向仍保持接管，"
+                     "直到关闭 Main 巡航或松开 MADS 才退出。"),
   "Brake": tr_noop("踩刹车时的横向策略：保持 = 继续扶着方向；暂停 = 暂时松开，松刹车后恢复；退出 = 结束本次 MADS。"),
   "Alc": tr_noop("打灯自动变道：打转向灯后等待设定时间，条件满足时自动并入相邻车道。"
                  "一次打灯最多变一条道。"),
@@ -124,6 +128,16 @@ class AssistLayout(Widget):
     self._mads = toggle_item(lambda: tr("MADS 横向独立"), lambda: tr(DESC["Mads"]),
                              self._params.get_bool("Mads"), callback=self._on_mads, icon="chffr_wheel.png")
 
+    self._mads_main = toggle_item(
+      lambda: tr("巡航 Main 键开关"), lambda: tr(DESC["MadsMainCruise"]),
+      self._params.get_bool("MadsMainCruiseAllowed"),
+      callback=self._on_mads_main, icon="speed_limit.png")
+
+    self._mads_uem = toggle_item(
+      lambda: tr("统一激活模式 (UEM)"), lambda: tr(DESC["MadsUEM"]),
+      self._params.get_bool("MadsUnifiedEngagementMode"),
+      callback=self._on_mads_uem, icon="experimental_white.png")
+
     self._mads_lat_only = toggle_item(
       lambda: tr("ACC 关闭后保持横向"), lambda: tr(DESC["MadsLatOnly"]),
       self._params.get_bool("MadsLatOnly"), callback=self._on_mads_lat_only, icon="warning.png")
@@ -184,7 +198,8 @@ class AssistLayout(Widget):
     self._calib_summary = text_item(tr("标定结果"), lambda: self._calib_summary_text())
     self._calib_url = text_item(tr("标定动画"), lambda: self._calib_url_text())
 
-    self._scroller = Scroller([self._mads, self._mads_lat_only, self._brake, self._alc,
+    self._scroller = Scroller([self._mads, self._mads_main, self._mads_uem, self._mads_lat_only,
+                               self._brake, self._alc,
                                self._alc_delay, self._alc_edge, self._alc_bs_wait,
                                self._pause_lat, self._log, self._upload, self._status,
                                self._collector, self._collector_url, self._collector_size,
@@ -231,6 +246,8 @@ class AssistLayout(Widget):
     log = self._params.get_bool("EplLogEnabled")
 
     self._mads.action_item.set_state(mads)
+    self._mads_main.action_item.set_state(self._params.get_bool("MadsMainCruiseAllowed"))
+    self._mads_uem.action_item.set_state(self._params.get_bool("MadsUnifiedEngagementMode"))
     self._mads_lat_only.action_item.set_state(self._params.get_bool("MadsLatOnly"))
     self._alc.action_item.set_state(alc)
     self._alc_edge.action_item.set_state(self._params.get_bool("AutoLaneChangeRoadEdgeCheck"))
@@ -238,6 +255,8 @@ class AssistLayout(Widget):
     self._log.action_item.set_state(log)
 
     # 依赖关系：上层关掉时把下层置灰，避免"改了没反应"的困惑
+    self._mads_main.action_item.set_enabled(mads)
+    self._mads_uem.action_item.set_enabled(mads)
     self._mads_lat_only.action_item.set_enabled(mads)
     self._brake.action_item.set_enabled(mads)
     self._alc_delay.action_item.set_enabled(alc)
@@ -337,6 +356,14 @@ class AssistLayout(Widget):
 
   def _on_mads(self, state: bool) -> None:
     self._params.put_bool("Mads", state)
+    self._refresh()
+
+  def _on_mads_main(self, state: bool) -> None:
+    self._params.put_bool("MadsMainCruiseAllowed", state)
+    self._refresh()
+
+  def _on_mads_uem(self, state: bool) -> None:
+    self._params.put_bool("MadsUnifiedEngagementMode", state)
     self._refresh()
 
   def _on_mads_lat_only(self, state: bool) -> None:

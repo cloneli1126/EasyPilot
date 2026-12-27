@@ -341,6 +341,8 @@ def main():
 
   # 交互回调：模拟用户逐项切换
   layout._on_mads(True)
+  layout._on_mads_main(True)
+  layout._on_mads_uem(True)
   layout._on_mads_lat_only(True)
   layout._on_brake_mode(2)
   layout._on_alc(True)

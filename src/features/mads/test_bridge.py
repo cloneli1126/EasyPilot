@@ -149,6 +149,64 @@ def test_param_flip_off_while_active():
     assert out.state == MadsState.disabled and out.lat_active is False
 
 
+# ------------------------------------------------------- Main cruise / UEM
+def test_main_cruise_toggle_engages_and_disables():
+    b = MadsBridge(require_long=False, main_cruise_allowed=True)
+    out = run(b, 0.0, param_on=True, cruise_available=True)
+    assert out.state == MadsState.enabled, out.state
+    assert out.lat_active is True
+    assert run(b, 0.5, param_on=True, cruise_available=True).state == MadsState.enabled
+    out = run(b, 0.0, param_on=True, cruise_available=False)
+    assert out.state == MadsState.disabled and out.lat_active is False
+
+
+def test_main_cruise_toggle_off_by_default():
+    b = MadsBridge(require_long=False)
+    out = run(b, 0.5, param_on=True, cruise_available=True)
+    assert out.state == MadsState.disabled
+
+
+def test_main_cruise_off_disables_even_when_engaged_by_acc():
+    b = MadsBridge(require_long=False, main_cruise_allowed=True)
+    out = run(b, 0.0, param_on=True, active=True, long_active=True, cruise_available=True)
+    assert out.state == MadsState.enabled
+    out = run(b, 0.0, param_on=True, active=False, long_active=False, cruise_available=False)
+    assert out.state == MadsState.disabled
+
+
+def test_unified_survives_acc_cancel_until_manual_disable():
+    b = MadsBridge(require_long=False, unified=True)
+    out = run(b, 0.0, param_on=True, active=True, long_active=True, cruise_available=True)
+    assert out.state == MadsState.enabled and out.lat_active
+    # ACC 退出（带 cancel 键），Main 巡航仍可用：UEM 保持已接管
+    out = run(b, 1.0, param_on=True, active=False, long_active=False,
+              cruise_available=True, cancel_pressed=True)
+    assert out.state == MadsState.enabled, out.state
+    assert out.lat_active is True
+    # 关掉 Main 巡航 = 手动关 MADS（BYD 无独立 LKAS 键）
+    out = run(b, 0.0, param_on=True, active=False, long_active=False, cruise_available=False)
+    assert out.state == MadsState.disabled and out.lat_active is False
+
+
+def test_unified_still_gated_by_require_long_for_safety():
+    b = MadsBridge(require_long=True, unified=True)
+    run(b, 0.0, param_on=True, active=True, long_active=True, cruise_available=True)
+    out = run(b, 0.5, param_on=True, active=False, long_active=False, cruise_available=True)
+    assert out.state == MadsState.enabled       # 记忆保留
+    assert out.lat_active is False               # 但 safety 未放开前不发扭矩
+    b.require_long = False
+    assert run(b, 0.0, param_on=True, active=False, long_active=False,
+               cruise_available=True).lat_active is True
+
+
+def test_unified_off_keeps_old_cancel_behavior():
+    b = MadsBridge(require_long=False)
+    run(b, 0.0, param_on=True, active=True, long_active=True)
+    out = run(b, 0.0, param_on=True, active=True, long_active=True, cancel_pressed=True)
+    assert out.state == MadsState.paused, out.state
+    assert out.lat_active is False
+
+
 def main():
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
     failed = 0

@@ -224,7 +224,7 @@ def _normalize_mads(text: str) -> str:
                  "    self._mads_param_prev = None\n"):
         text = text.replace(line, "")
     text = text.replace("    self._mads_tick = 0",
-                        "    self._mads_params = (False, 0, False)   # (Mads, 刹车策略, MadsLatOnly)\n"
+                        "    self._mads_params = (False, 0, False, False, False)   # (Mads, 刹车策略, MadsLatOnly, MainCruise, UEM)\n"
                         "    self._mads_out = None\n"
                         "    self._mads_state_prev = None\n"
                         "    self._mads_param_prev = None\n"
@@ -258,7 +258,9 @@ def copy_mads(tree: str, check_only: bool = False) -> list[str]:
 def patch_controlsd(path: str, check_only: bool = False) -> str:
     src = read(path)
     if ("else mads_lat_active) and" in src and MARK_MADS_TICK in src
-            and MARK_MADS_IMPORT in src and "MadsLatOnly" in src and "self._mads_out = out" in src):
+            and MARK_MADS_IMPORT in src and "MadsLatOnly" in src and "self._mads_out = out" in src
+            and "MadsMainCruiseAllowed" in src and "MadsUnifiedEngagementMode" in src
+            and "cruise_available=CS.cruiseState.available" in src):
         return "already wired"
 
     out = _normalize_mads(src)
@@ -277,7 +279,7 @@ def patch_controlsd(path: str, check_only: bool = False) -> str:
             raise SystemExit("controlsd.py: __init__ anchor not found")
         out = out.replace(anchor, anchor + "\n"
                           "    self.mads = MadsBridge()\n"
-                          "    self._mads_params = (False, 0, False)   # (Mads, 刹车策略, MadsLatOnly)\n"
+                          "    self._mads_params = (False, 0, False, False, False)   # (Mads, 刹车策略, MadsLatOnly, MainCruise, UEM)\n"
                           "    self._mads_out = None\n"
                           "    self._mads_state_prev = None\n"
                           "    self._mads_param_prev = None\n"
@@ -314,15 +316,20 @@ def patch_controlsd(path: str, check_only: bool = False) -> str:
             "    if self._mads_tick % 100 == 0:\n"
             '      self._mads_params = (self.params.get_bool("Mads"),\n'
             '                           self.params.get_int("MadsSteeringModeOnBrake"),\n'
-            '                           self.params.get_bool("MadsLatOnly"))\n'
-            "    param_on, brake_mode, lat_only = self._mads_params\n"
+            '                           self.params.get_bool("MadsLatOnly"),\n'
+            '                           self.params.get_bool("MadsMainCruiseAllowed"),\n'
+            '                           self.params.get_bool("MadsUnifiedEngagementMode"))\n'
+            "    param_on, brake_mode, lat_only, main_cruise, uem = self._mads_params\n"
             "    if not param_on:\n"
             "      self._mads_out = None\n"
             "      return None\n"
-            "    if (param_on, brake_mode, lat_only) != self._mads_param_prev:\n"
-            "      self.epl.event('param', mads=int(param_on), brake=brake_mode, lat_only=int(lat_only))\n"
-            "      self._mads_param_prev = (param_on, brake_mode, lat_only)\n"
+            "    if (param_on, brake_mode, lat_only, main_cruise, uem) != self._mads_param_prev:\n"
+            "      self.epl.event('param', mads=int(param_on), brake=brake_mode, lat_only=int(lat_only),\n"
+            "                     main=int(main_cruise), uem=int(uem))\n"
+            "      self._mads_param_prev = (param_on, brake_mode, lat_only, main_cruise, uem)\n"
             "    self.mads.brake_mode = brake_mode\n"
+            "    self.mads.main_cruise_allowed = main_cruise\n"
+            "    self.mads.unified = uem\n"
             "    # MadsLatOnly 让安全层放开'ACC 关也能横向'（byd.h 的 param bit 0x20）。\n"
             "    # 该位只在 card 启动时下发，所以中途改这个参数要等下一次上电/新行程。\n"
             "    self.mads.require_long = not lat_only\n"
@@ -342,7 +349,8 @@ def patch_controlsd(path: str, check_only: bool = False) -> str:
             "                            cancel_pressed=cancel_pressed,\n"
             "                            steer_ratio_ok=self.sm['liveParameters'].steerRatio > 0,\n"
             "                            steer_fault_temp=CS.steerFaultTemporary,\n"
-            "                            steer_fault_perm=CS.steerFaultPermanent)\n"
+            "                            steer_fault_perm=CS.steerFaultPermanent,\n"
+            "                            cruise_available=CS.cruiseState.available)\n"
             "    out = self.mads.update(DT_CTRL, signals)\n"
             "    self._mads_out = out\n"
             "    if out.state != self._mads_state_prev:\n"
@@ -439,19 +447,22 @@ def patch_modeld_alc_edges(tree: str, check_only: bool = False) -> list[str]:
 
 def patch_params_keys_mads(path: str, check_only: bool = False) -> str:
     src = read(path)
-    if "MadsLatOnly" in src:
+    if all(k in src for k in ("MadsLatOnly", "MadsMainCruiseAllowed", "MadsUnifiedEngagementMode")):
         return "already wired"
     anchor = '    {"NetworkMetered", {PERSISTENT, BOOL}},'
     if anchor not in src:
         raise SystemExit("params_keys.h: NetworkMetered anchor not found")
+    # 去掉旧版已注册的那几行，整块重插，避免重复键
+    for line in ('    {"Mads", {PERSISTENT, BOOL}},\n',
+                 '    {"MadsSteeringModeOnBrake", {PERSISTENT, INT}},\n',
+                 '    {"MadsLatOnly", {PERSISTENT, BOOL}},\n'):
+        src = src.replace(line, "")
     block = ('    {"Mads", {PERSISTENT, BOOL}},\n'
              '    {"MadsSteeringModeOnBrake", {PERSISTENT, INT}},\n'
-             '    {"MadsLatOnly", {PERSISTENT, BOOL}},\n')
+             '    {"MadsLatOnly", {PERSISTENT, BOOL}},\n'
+             '    {"MadsMainCruiseAllowed", {PERSISTENT, BOOL}},\n'
+             '    {"MadsUnifiedEngagementMode", {PERSISTENT, BOOL}},\n')
     out = src.replace(anchor, block + anchor, 1)
-    # 早期版本已经插入过前两个键，这里补第三个
-    if out.count('{"Mads", {PERSISTENT, BOOL}}') > 1:
-        out = out.replace('    {"Mads", {PERSISTENT, BOOL}},\n    {"MadsSteeringModeOnBrake"'
-                          ', {PERSISTENT, INT}},\n' + block, block, 1)
     if not check_only:
         write(path, out)
     return "patched"

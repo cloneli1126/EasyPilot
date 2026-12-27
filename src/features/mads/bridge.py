@@ -20,6 +20,14 @@ Mapping (all names below exist in openpilot 0.10.3):
 | soft_disable      | `steerFaultTemporary` or lane-change blocking condition     |
 | immediate_disable | `steerFaultPermanent`, `CS.steerFaultPermanent`, param off  |
 | lat output        | `lat_active and steerRatio > 0 and not steer fault`         |
+| cruise_available  | `CS.cruiseState.available` (main cruise on, BYD ACC_STATE 2/3/5) |
+
+Optional engagement policies (Params read by controlsd and set on the bridge):
+
+* ``MadsMainCruiseAllowed``: main-cruise rising edge requests lateral and its
+  falling edge is a manual disable.  Off by default (old behavior).
+* ``MadsUnifiedEngagementMode``: cruise engagement also latches lateral; cruise
+  cancel no longer drops it, but main-cruise off is still a manual disable.
 
 Two of these deserve a note, because "the obvious mapping" is wrong:
 
@@ -51,6 +59,7 @@ class BridgeSignals:
     steer_ratio_ok: bool = True      # liveParameters.steerRatio > 0
     steer_fault_temp: bool = False
     steer_fault_perm: bool = False
+    cruise_available: bool = False   # CS.cruiseState.available (main cruise on)
 
 
 @dataclass
@@ -62,9 +71,12 @@ class BridgeOutput:
 
 
 class MadsBridge:
-    def __init__(self, brake_mode: int = int(BrakeMode.REMAIN_ACTIVE), require_long: bool = True) -> None:
+    def __init__(self, brake_mode: int = int(BrakeMode.REMAIN_ACTIVE), require_long: bool = True,
+                 main_cruise_allowed: bool = False, unified: bool = False) -> None:
         self.ctrl = MadsController()
         self.brake_mode = brake_mode
+        self.main_cruise_allowed = bool(main_cruise_allowed)
+        self.unified = bool(unified)
         # Temporary constraint, not a design goal: BYD's safety firmware still
         # only allows steering torque while AccState says ACC is engaged, so a
         # lateral request with long_active off would be *commanded* by openpilot
@@ -73,15 +85,26 @@ class MadsBridge:
         # decoupled from AccState in safety/modes/byd.h.
         self.require_long = require_long
         self._prev_active = False
+        self._prev_available = False
 
     def update(self, dt: float, s: BridgeSignals) -> BridgeOutput:
         rising = s.active and not self._prev_active
         self._prev_active = s.active
 
+        avail_rising = s.cruise_available and not self._prev_available
+        avail_falling = self._prev_available and not s.cruise_available
+        self._prev_available = s.cruise_available
+
+        # Main-cruise toggle: on BYD there is no LKAS button, so pressing the
+        # main cruise switch is the only manual lateral request.  UEM also uses
+        # the falling edge as its "manual disable" because BYD has no MADS key.
+        engage = rising or (self.main_cruise_allowed and avail_rising)
+        manual_disable = (self.main_cruise_allowed or self.unified) and avail_falling
+
         i = MadsInputs(
             enabled_param=s.param_on,
             long_active=s.long_active,
-            engage=rising,
+            engage=engage,
             disengage=s.cancel_pressed,
             brake=s.brake_pressed,
             # "steering pressed" alone is not an override: openpilot already
@@ -94,6 +117,8 @@ class MadsBridge:
             immediate_disable=s.steer_fault_perm or not s.param_on,
             user_disable=s.cancel_pressed and not s.long_active,
             brake_mode=self.brake_mode,   # policy comes from Params, not the tick
+            unified=self.unified,
+            manual_disable=manual_disable,
         )
         out: MadsOutputs = self.ctrl.update(dt, i)
 

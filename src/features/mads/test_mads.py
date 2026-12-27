@@ -216,6 +216,52 @@ def test_user_disable_disables_when_lat_only():
     assert out.state == MadsState.disabled
 
 
+# ------------------------------------------------------------------------ UEM
+def test_unified_ignores_cancel_requests():
+    m = MadsController()
+    engaged(m, engage=True, unified=True, long_active=True)
+    out = step(m, 0.0, enabled_param=True, unified=True, disengage=True, long_active=True)
+    assert out.state == MadsState.enabled and out.lat_active
+    out = step(m, 0.0, enabled_param=True, unified=True, user_disable=True, long_active=True)
+    assert out.state == MadsState.enabled and out.lat_active
+
+
+def test_unified_keeps_lateral_after_long_drops():
+    m = MadsController()
+    engaged(m, engage=True, unified=True, long_active=True)
+    out = step(m, 0.0, enabled_param=True, unified=True, disengage=True, long_active=False)
+    assert out.state == MadsState.enabled
+    assert out.lat_active is True       # 安全层是否放行由桥的 require_long 决定
+    assert out.engaged is True
+
+
+def test_manual_disable_beats_unified():
+    m = MadsController()
+    engaged(m, engage=True, unified=True, long_active=True)
+    out = step(m, 0.0, enabled_param=True, unified=True, manual_disable=True, long_active=True)
+    assert out.state == MadsState.disabled
+    # 不会因为巡航仍有效而偷偷重新接管，需要新的 engage 请求
+    out = step(m, 0.5, enabled_param=True, unified=True, long_active=True)
+    assert out.state == MadsState.disabled
+    out = step(m, 0.0, enabled_param=True, unified=True, engage=True, long_active=True)
+    assert out.state == MadsState.enabled
+
+
+def test_manual_disable_works_without_unified():
+    m = MadsController()
+    engaged(m, engage=True, long_active=True)
+    out = step(m, 0.0, enabled_param=True, manual_disable=True, long_active=True)
+    assert out.state == MadsState.disabled
+
+
+def test_unified_still_honors_brake_disengage_policy():
+    m = MadsController()
+    engaged(m, engage=True, unified=True, long_active=True)
+    out = step(m, 0.0, enabled_param=True, unified=True, long_active=True,
+               brake=True, brake_mode=BrakeMode.DISENGAGE)
+    assert out.state == MadsState.disabled
+
+
 def test_latched_state_after_disable_requires_press():
     m = MadsController()
     engaged(m, engage=True)

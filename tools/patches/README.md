@@ -16,6 +16,7 @@
 | `0009-calib.patch` | 原地标定：`epl_calib.py`（步骤表 + 状态机 + 采样分析）、`epl_calibd.py`（守护进程）、`epl_calib_page.py`（手机提示页）；采集器 `_sync_calib` 镜像 + `/calib/`、`/calib/state` 路由；`assist.py` 四行标定 UI；`params_keys.h` 注册 `EplCalib*`；`process_config.py` 挂 `epl_calibd`（always_run）。**注意**：依赖 0008 之前的采集器提交（`/calib/state` 读 `epl_calibd` 写的 live.json） |
 | `0010-visual-settings.patch` | 视觉设置 P0：新增 `epl_visual_settings.py` / `visuals.py` / `icons/epl_nav_visuals.png`，侧栏加「Visuals」并调整 9 项导航行高；HUD 转向灯/隐藏车速/真实速度/开发人员 UI/盲点警示/静止计时/前车起步提醒/校准进度；`model_renderer` 追踪车辆下方数据与彩虹车道线；模型缓存清理（`epl_models.py` 统计/清理、`epl_model_manager.py` 处理 `EplModelClearCache`、Models 页显示与按钮）；`selfdrived` 屏蔽 GPS 无信号提示；`loggerd.h` 高清录像码率×2（需重编 loggerd 并重启生效）；`params_keys.h` 注册 `EplShow*` / `EplHideSpeed` / `EplLead*` / `EplDevUiPos` / `EplBlindspotWarning` / `EplRainbowMode` / `EplStandstillTimer` / `EplDisableNoGpsAlert` / `EplHighQualityVideo` / `EplModelClearCache` |
 | `0011-alc-enhance.patch` | ALC P1-1：`auto_lane_change.py` 新增道路边缘检测 / 盲区清空等待 / 打灯暂停横向互斥策略；`desire_helper.py` 加可选 `road_edges` 参数，`modeld.py` 传入 `modelV2.roadEdges`；`controlsd.py` 接入 `EplPauseLatOnBlinker`；`assist.py` 辅助面板新增三行；`params_keys.h` 注册 `AutoLaneChangeRoadEdgeCheck` / `AutoLaneChangeBlindspotWaitMs` / `EplPauseLatOnBlinker` |
+| `0012-mads-main-uem.patch` | MADS P1-2：`mads.py` 状态机新增 `unified`（UEM 巡航取消忽略）与 `manual_disable`（硬退出）；`mads_bridge.py` 接入 `cruise_available`、Main 巡航上升/下降沿、UEM 跨 ACC cancel 保持与 Main 下降沿手动退出；`controlsd.py` 每 100 帧读取 5 个 MADS 参数并写入桥；`assist.py` 辅助面板新增「巡航 Main 键开关」「统一激活模式 (UEM)」两行；`params_keys.h` 注册 `MadsMainCruiseAllowed` / `MadsUnifiedEngagementMode`（默认均 False） |
 
 补丁都包含新增文件，所以 `git am` 之后组件源码就位。
 
@@ -38,9 +39,10 @@ git am < EasyPilot/tools/patches/0002-list-view-segmented.patch
 
 ```bash
 cd EasyPilot
-python tools/check_all.py --tree <1.0 树>    # 期望 26/26
+python tools/check_all.py --tree <1.0 树>    # 期望 27/27
 python tools/hud_smoke.py --tree <1.0 树>    # 期望 PASS
 python tools/visuals_ui_smoke.py --tree <1.0 树>  # 期望 PASS
+python tools/assist_ui_smoke.py --tree <1.0 树>   # 期望 SMOKE-OK
 python tools/models_ui_smoke.py --tree <1.0 树>  # 期望 PASS
 ```
 
