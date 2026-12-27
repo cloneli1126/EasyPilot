@@ -31,6 +31,8 @@ DESC = {
   "Refresh": tr_noop("从服务器重新拉取模型列表（默认 https://119.29.232.132:8787/epl/models.json，"
                      "可用参数 EplModelCatalogUrl 覆盖）。"),
   "Stock": tr_noop("切回 openpilot 自带的官方模型；已下载的模型文件会保留，方便再切回来。"),
+  "ClearCache": tr_noop("删除未使用模型的目录和未完成的下载缓存（.cache），释放存储空间。"
+                        "当前正在使用的模型不受影响；下载进行中时不可清理。"),
 }
 
 
@@ -55,6 +57,10 @@ class ModelsLayout(Widget):
     self._downloading = ""
     self._error = ""
     self._progress = 0
+    self._cache_info = {"files": 0, "bytes": 0, "models": [], "cache_bytes": 0}
+    self._clearing = False
+    self._clearing_at = 0.0
+    self._prev_cache_bytes = -1
 
     try:
       self._root_path = _epl_models().default_root()
@@ -66,6 +72,10 @@ class ModelsLayout(Widget):
     # 注意别叫 self._refresh：会盖掉下面的 _refresh() 方法
     self._refresh_btn = button_item(lambda: tr("模型列表"), lambda: tr("刷新"),
                                     lambda: tr(DESC["Refresh"]), callback=self._on_refresh)
+    self._cache = text_item(lambda: tr("可清理缓存"), lambda: self._cache_text())
+    self._clear_btn = button_item(lambda: tr("模型缓存"), lambda: tr("清理"),
+                                  lambda: tr(DESC["ClearCache"]), callback=self._on_clear_cache,
+                                  enabled=lambda: self._cache_clearable())
     self._stock = button_item(lambda: tr("官方内置模型"), lambda: self._stock_button(),
                               lambda: tr(DESC["Stock"]), callback=self._on_stock,
                               enabled=lambda: self._active not in ("", STOCK_ID))
@@ -84,9 +94,10 @@ class ModelsLayout(Widget):
 
     # 分组卡片：第一组 = 当前模型/状态/刷新；第二组 = 可用模型…/官方内置（stock 是组尾的 break）
     self._scroller = Scroller(
-      [self._current, self._status, self._refresh_btn] + self._rows + [self._stock],
+      [self._current, self._status, self._refresh_btn, self._cache, self._clear_btn]
+      + self._rows + [self._stock],
       line_separator=True, spacing=0,
-      group_breaks=[self._refresh_btn, self._stock],
+      group_breaks=[self._clear_btn, self._stock],
     )
     self._refresh()
 
@@ -164,6 +175,8 @@ class ModelsLayout(Widget):
     if self._downloading:
       return tr("正在下载 {name}：{pct}").format(
         name=self._name_of(self._downloading), pct=_pct(self._progress))
+    if self._clearing:
+      return tr("正在清理缓存…")
     if self._note:
       return self._note
     try:
@@ -245,6 +258,14 @@ class ModelsLayout(Widget):
           self._installed[e.id] = em.is_installed(self._root_path, e)
       except Exception:
         self._installed = {}
+      try:
+        self._cache_info = _epl_models().unused_model_bytes(self._root_path, self._active)
+      except Exception:
+        self._cache_info = {"files": 0, "bytes": 0, "models": [], "cache_bytes": 0}
+      cache_bytes = int(self._cache_info.get("bytes", 0) or 0)
+      if self._clearing and (cache_bytes < self._prev_cache_bytes or now - self._clearing_at > 5.0):
+        self._clearing = False
+      self._prev_cache_bytes = cache_bytes
 
     for i, row in enumerate(self._rows):
       row.set_visible(i < len(self._entries) and i < MAX_ROWS)
@@ -277,6 +298,33 @@ class ModelsLayout(Widget):
     except Exception:
       pass
     self._note = tr("正在刷新模型列表…")
+    self._error = ""
+    self._refresh()
+
+  def _cache_text(self) -> str:
+    info = self._cache_info
+    total = int(info.get("bytes", 0) or 0)
+    if total <= 0:
+      return tr("可清理：0 MB")
+    try:
+      size = _epl_models().human_size(total)
+    except Exception:
+      size = f"{total / (1024.0 * 1024.0):.1f} MB"
+    n_models = len(info.get("models", []))
+    return tr("可清理：{s}（{n} 个未使用模型）").format(s=size, n=n_models)
+
+  def _cache_clearable(self) -> bool:
+    return (not self._downloading) and int(self._cache_info.get("bytes", 0) or 0) > 0
+
+  def _on_clear_cache(self) -> None:
+    if not self._cache_clearable():
+      return
+    try:
+      self._params.put("EplModelClearCache", self._int_param("EplModelClearCache") + 1)
+    except Exception:
+      return
+    self._clearing = True
+    self._clearing_at = time.monotonic()
     self._error = ""
     self._refresh()
 

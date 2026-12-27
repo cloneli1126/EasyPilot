@@ -1,0 +1,1371 @@
+From c7b5e180a4d3d6be2d6f6bcd7408ff1f3880af99 Mon Sep 17 00:00:00 2001
+From: EasyPilot <dev@easypilot.local>
+Date: Sun, 27 Dec 2026 10:28:05 +0800
+Subject: [PATCH] =?UTF-8?q?epl:=20=E8=A7=86=E8=A7=89=E8=AE=BE=E7=BD=AE=20P?=
+ =?UTF-8?q?0=EF=BC=88=E8=A7=86=E8=A7=89=E9=9D=A2=E6=9D=BF=20+=20HUD/?=
+ =?UTF-8?q?=E6=A8=A1=E5=9E=8B=E6=B8=B2=E6=9F=93=E5=A2=9E=E5=BC=BA=20+=20?=
+ =?UTF-8?q?=E6=A0=A1=E5=87=86=E6=8F=90=E7=A4=BA=20+=20=E7=9B=B2=E7=82=B9?=
+ =?UTF-8?q?=E8=AD=A6=E7=A4=BA=20+=20=E6=A8=A1=E5=9E=8B=E7=BC=93=E5=AD=98?=
+ =?UTF-8?q?=E6=B8=85=E7=90=86=20+=20GPS/=E9=AB=98=E6=B8=85=E5=BD=95?=
+ =?UTF-8?q?=E5=83=8F=E5=BC=80=E5=85=B3=EF=BC=89?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ openpilot/common/params_keys.h                |  12 +
+ .../assets/icons/epl_nav_visuals.png          |   3 +
+ .../controls/lib/epl_model_manager.py         |  36 +-
+ .../selfdrive/controls/lib/epl_models.py      |  80 +++++
+ openpilot/selfdrive/selfdrived/selfdrived.py  |   7 +-
+ openpilot/selfdrive/ui/epl_visual_settings.py | 307 ++++++++++++++++++
+ .../selfdrive/ui/layouts/settings/models.py   |  52 ++-
+ .../selfdrive/ui/layouts/settings/settings.py |  12 +-
+ .../selfdrive/ui/layouts/settings/visuals.py  | 152 +++++++++
+ openpilot/selfdrive/ui/onroad/hud_renderer.py | 220 ++++++++++++-
+ .../selfdrive/ui/onroad/model_renderer.py     |  45 ++-
+ openpilot/selfdrive/ui/speed_ring.py          |  24 +-
+ openpilot/selfdrive/ui/ui_state.py            |   3 +
+ openpilot/system/loggerd/loggerd.h            |   6 +-
+ 14 files changed, 924 insertions(+), 35 deletions(-)
+ create mode 100644 openpilot/selfdrive/assets/icons/epl_nav_visuals.png
+ create mode 100644 openpilot/selfdrive/ui/epl_visual_settings.py
+ create mode 100644 openpilot/selfdrive/ui/layouts/settings/visuals.py
+
+diff --git a/openpilot/common/params_keys.h b/openpilot/common/params_keys.h
+index c31057b..9e0962b 100644
+--- a/openpilot/common/params_keys.h
++++ b/openpilot/common/params_keys.h
+@@ -119,6 +119,18 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
+     {"EplModelRefresh", {PERSISTENT, INT}},
+     {"EplModelRequest", {PERSISTENT, INT}},
+     {"EplModelWant", {PERSISTENT, STRING}},
++    {"EplModelClearCache", {PERSISTENT, INT}},
++    {"EplShowTurnSignals", {PERSISTENT, BOOL}},
++    {"EplHideSpeed", {PERSISTENT, BOOL}},
++    {"EplShowTrueSpeed", {PERSISTENT, BOOL}},
++    {"EplLeadDataMode", {PERSISTENT, INT}},
++    {"EplDevUiPos", {PERSISTENT, INT}},
++    {"EplBlindspotWarning", {PERSISTENT, BOOL}},
++    {"EplRainbowMode", {PERSISTENT, BOOL}},
++    {"EplStandstillTimer", {PERSISTENT, BOOL}},
++    {"EplLeadStartAlert", {PERSISTENT, BOOL}},
++    {"EplDisableNoGpsAlert", {PERSISTENT, BOOL}},
++    {"EplHighQualityVideo", {PERSISTENT, BOOL}},
+     {"NetworkMetered", {PERSISTENT, BOOL}},
+     {"ObdMultiplexingChanged", {CLEAR_ON_MANAGER_START | CLEAR_ON_ONROAD_TRANSITION | CLEAR_ON_OFFROAD_TRANSITION, BOOL}},
+     {"ObdMultiplexingEnabled", {CLEAR_ON_MANAGER_START | CLEAR_ON_ONROAD_TRANSITION | CLEAR_ON_OFFROAD_TRANSITION, BOOL}},
+diff --git a/openpilot/selfdrive/assets/icons/epl_nav_visuals.png b/openpilot/selfdrive/assets/icons/epl_nav_visuals.png
+new file mode 100644
+index 0000000..5bad9a4
+--- /dev/null
++++ b/openpilot/selfdrive/assets/icons/epl_nav_visuals.png
+@@ -0,0 +1,3 @@
++version https://git-lfs.github.com/spec/v1
++oid sha256:00ecf16e5141d780956ba9cbbd88fdcf0ac7fb53aeab99d48b81d8179133df25
++size 679
+diff --git a/openpilot/selfdrive/controls/lib/epl_model_manager.py b/openpilot/selfdrive/controls/lib/epl_model_manager.py
+index 11bc82a..2fd0839 100644
+--- a/openpilot/selfdrive/controls/lib/epl_model_manager.py
++++ b/openpilot/selfdrive/controls/lib/epl_model_manager.py
+@@ -11,6 +11,7 @@
+   EplModelDownloading STRING  正在下载的模型 id（空 = 空闲）
+   EplModelProgress    INT     0-100（卡在哪个文件都按总字节算）
+   EplModelError       STRING  最近一次错误（空 = 正常）
++  EplModelClearCache  INT     UI「清理」时自增；变了就删除未使用模型目录与 .cache
+ 
+ 设计取舍：
+   * 下载先落 `<root>/.cache/<id>/<file>.part`，支持 HTTP Range 续传；
+@@ -35,17 +36,17 @@ try:
+     from .epl_models import (
+         CACHE_DIR_NAME, CATALOG_CACHE_NAME, DEFAULT_CATALOG_URL, MAIN_PKL, SCHEMA,
+         STATE_NAME, STOCK_ID, CatalogError, ModelEntry, build_manifest, cache_dir,
+-        decode_str, default_root, is_installed, load_catalog_cache, load_cached_catalog,
+-        model_dir, parse_catalog, read_json, safe_model_id, sha256_file, verify_file,
+-        write_json_atomic,
++        clear_unused_models, decode_str, default_root, is_installed, load_catalog_cache,
++        load_cached_catalog, model_dir, parse_catalog, read_json, safe_model_id,
++        sha256_file, verify_file, write_json_atomic,
+     )
+ except ImportError:  # 平铺进 selfdrive/controls/lib 之后的导入方式
+     from epl_models import (
+         CACHE_DIR_NAME, CATALOG_CACHE_NAME, DEFAULT_CATALOG_URL, MAIN_PKL, SCHEMA,
+         STATE_NAME, STOCK_ID, CatalogError, ModelEntry, build_manifest, cache_dir,
+-        decode_str, default_root, is_installed, load_catalog_cache, load_cached_catalog,
+-        model_dir, parse_catalog, read_json, safe_model_id, sha256_file, verify_file,
+-        write_json_atomic,
++        clear_unused_models, decode_str, default_root, is_installed, load_catalog_cache,
++        load_cached_catalog, model_dir, parse_catalog, read_json, safe_model_id,
++        sha256_file, verify_file, write_json_atomic,
+     )
+ 
+ UA = "EasyPilot-models/1"
+@@ -453,8 +454,8 @@ class ModelManager:
+     # ------------------------------------------------------------ 守护进程每拍
+ 
+     def tick(self) -> dict:
+-        """处理一次刷新/一次应用请求；返回 {refreshed, applied, error}。"""
+-        out = {"refreshed": False, "applied": None, "error": ""}
++        """处理一次刷新/一次应用/一次清理缓存请求；返回 {refreshed, applied, cleared, error}。"""
++        out = {"refreshed": False, "applied": None, "cleared": None, "error": ""}
+         st = self._load_state()
+         now = float(self.now())
+ 
+@@ -502,5 +503,24 @@ class ModelManager:
+             st["last_request_seq"] = req
+             self._save_state(st)
+ 
++        # 3) 清理缓存：序号变了才处理一次；下载进行中跳过，避免删掉续传用的 .part
++        clear_seq = read_int(self.params, "EplModelClearCache", 0)
++        last_clear = int(st.get("last_clear_cache_seq", 0) or 0)
++        if clear_seq > 0 and clear_seq != last_clear:
++            if read_str(self.params, "EplModelDownloading"):
++                self._set_error("正在下载模型，结束后再清理缓存")
++                out["cleared"] = {"removed_models": [], "files": 0, "bytes": 0, "skipped": True}
++            else:
++                active = read_str(self.params, "EplModelActive") or STOCK_ID
++                try:
++                    res = clear_unused_models(self.root, active)
++                    out["cleared"] = res
++                    self._set_error("")
++                except Exception as exc:  # noqa: BLE001
++                    self._set_error(f"清理缓存失败：{friendly_error(exc)}")
++                    out["cleared"] = {"removed_models": [], "files": 0, "bytes": 0}
++            st["last_clear_cache_seq"] = clear_seq
++            self._save_state(st)
++
+         out["error"] = read_str(self.params, "EplModelError")
+         return out
+diff --git a/openpilot/selfdrive/controls/lib/epl_models.py b/openpilot/selfdrive/controls/lib/epl_models.py
+index fbce7e8..58f0fe1 100644
+--- a/openpilot/selfdrive/controls/lib/epl_models.py
++++ b/openpilot/selfdrive/controls/lib/epl_models.py
+@@ -15,6 +15,7 @@ import hashlib
+ import json
+ import os
+ import re
++import shutil
+ from dataclasses import dataclass, field
+ from urllib.parse import urljoin
+ 
+@@ -356,3 +357,82 @@ def resolve_active_dir(active_id, root: str | None = None) -> str | None:
+     except OSError:
+         return None
+     return None
++
++
++# --------------------------------------------------------------------------- 清理缓存
++
++def _dir_stats(path: str) -> tuple[int, int]:
++    """(文件数, 总字节)；不存在返回 (0, 0)；不跟随符号链接。"""
++    files = 0
++    total = 0
++    try:
++        if not os.path.isdir(path) or os.path.islink(path):
++            return 0, 0
++        for base, dirs, names in os.walk(path):
++            dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(base, d))]
++            for name in names:
++                p = os.path.join(base, name)
++                try:
++                    if not os.path.islink(p) and os.path.isfile(p):
++                        files += 1
++                        total += os.path.getsize(p)
++                except OSError:
++                    pass
++    except OSError:
++        pass
++    return files, total
++
++
++def unused_model_bytes(root: str, active_id) -> dict:
++    """可清理空间统计：未使用模型目录（排除当前模型/stock/非模型文件）+ .cache。
++
++    返回 {"files", "bytes", "models": [未使用 id], "cache_bytes"}。只读，不删除。
++    """
++    active = decode_str(active_id)
++    cache_files, cache_bytes = _dir_stats(os.path.join(root, CACHE_DIR_NAME))
++    files, total = cache_files, cache_bytes
++    models: list[str] = []
++    try:
++        entries = sorted(os.listdir(root)) if os.path.isdir(root) else []
++    except OSError:
++        entries = []
++    for name in entries:
++        if name in (CACHE_DIR_NAME, CATALOG_CACHE_NAME, STATE_NAME, STOCK_ID, active):
++            continue
++        if not ID_RE.match(name):
++            continue
++        p = os.path.join(root, name)
++        if os.path.islink(p) or not os.path.isdir(p):
++            continue
++        f, b = _dir_stats(p)
++        models.append(name)
++        files += f
++        total += b
++    return {"files": files, "bytes": total, "models": models, "cache_bytes": cache_bytes}
++
++
++def clear_unused_models(root: str, active_id) -> dict:
++    """删除未使用模型目录与 .cache 下载缓存；当前模型与目录外内容不动。
++
++    返回 {"removed_models": [...], "files": n, "bytes": 释放字节数}。
++    """
++    st = unused_model_bytes(root, active_id)
++    removed: list[str] = []
++    freed = 0
++    for name in st["models"]:
++        p = os.path.join(root, name)
++        _, size = _dir_stats(p)
++        try:
++            shutil.rmtree(p)
++            removed.append(name)
++            freed += size
++        except OSError:
++            pass
++    cache_path = os.path.join(root, CACHE_DIR_NAME)
++    if os.path.isdir(cache_path) and not os.path.islink(cache_path):
++        try:
++            shutil.rmtree(cache_path, ignore_errors=True)
++            freed += st["cache_bytes"]
++        except OSError:
++            pass
++    return {"removed_models": removed, "files": st["files"], "bytes": freed}
+diff --git a/openpilot/selfdrive/selfdrived/selfdrived.py b/openpilot/selfdrive/selfdrived/selfdrived.py
+index 7c12ee4..cd6e0ec 100755
+--- a/openpilot/selfdrive/selfdrived/selfdrived.py
++++ b/openpilot/selfdrive/selfdrived/selfdrived.py
+@@ -457,7 +457,12 @@ class SelfdriveD:
+     # GPS checks
+     gps_ok = self.sm.recv_frame[self.gps_location_service] > 0 and (self.sm.frame - self.sm.recv_frame[self.gps_location_service]) * DT_CTRL < 2.0
+     if not gps_ok and self.sm['deviceMotion'].inputsOK and (self.distance_traveled > 1500):
+-      self.events.add(EventName.noGps)
++      try:
++        disable_gps_alert = self.params.get_bool("EplDisableNoGpsAlert")
++      except Exception:
++        disable_gps_alert = False
++      if not disable_gps_alert:
++        self.events.add(EventName.noGps)
+     if gps_ok:
+       self.distance_traveled = 0
+     self.distance_traveled += abs(CS.vEgo) * DT_CTRL
+diff --git a/openpilot/selfdrive/ui/epl_visual_settings.py b/openpilot/selfdrive/ui/epl_visual_settings.py
+new file mode 100644
+index 0000000..81e287c
+--- /dev/null
++++ b/openpilot/selfdrive/ui/epl_visual_settings.py
+@@ -0,0 +1,307 @@
++"""视觉设置的参数键、默认值与纯逻辑（不依赖 raylib / openpilot，方便单测）。
++
++对应 docs/28 的 P0 视觉类设置：
++  P0-1 视觉设置基础包（转向灯 / 隐藏车速 / 真实速度 / 追踪车辆数据 / 开发人员 UI）
++  P0-2 视觉氛围包（Tesla 彩虹 / 静止计时器 / 前车起步提醒）
++  P0-3 独立盲点警示
++  P0-6 HUD 校准进度提示
++
++设计约束：
++  * 所有开关默认关闭；关闭时 HUD / 模型渲染结果与改造前一致。
++  * 这里只放纯函数和小状态机，实际绘制在 hud_renderer / model_renderer /
++    设置页 visuals.py 里。
++  * ui_state.update_params() 每 0.2 s 调 read_visual_settings() 刷新一次，
++    HUD / ModelRenderer 通过 ui_state.epl_visual 读取（getattr 兜底默认值）。
++"""
++
++from __future__ import annotations
++
++import colorsys
++from dataclasses import dataclass
++
++# ---------------------------------------------------------------- 参数键
++# 需与 params_keys.h 里注册的字符串完全一致
++PARAM_SHOW_TURN_SIGNALS = "EplShowTurnSignals"
++PARAM_HIDE_SPEED = "EplHideSpeed"
++PARAM_SHOW_TRUE_SPEED = "EplShowTrueSpeed"
++PARAM_LEAD_DATA_MODE = "EplLeadDataMode"
++PARAM_DEV_UI_POS = "EplDevUiPos"
++PARAM_BLINDSPOT_WARNING = "EplBlindspotWarning"
++PARAM_RAINBOW_MODE = "EplRainbowMode"
++PARAM_STANDSTILL_TIMER = "EplStandstillTimer"
++PARAM_LEAD_START_ALERT = "EplLeadStartAlert"
++PARAM_DISABLE_GPS_ALERT = "EplDisableNoGpsAlert"
++PARAM_HIGH_QUALITY_VIDEO = "EplHighQualityVideo"
++
++# 追踪车辆数据：关 / 距离 / 速度 / 时间 / 全部
++LEAD_DATA_OFF = 0
++LEAD_DATA_DISTANCE = 1
++LEAD_DATA_SPEED = 2
++LEAD_DATA_TIME = 3
++LEAD_DATA_ALL = 4
++LEAD_DATA_MAX = LEAD_DATA_ALL
++LEAD_DATA_LABELS = ("关", "距离", "速度", "时间", "全部")
++
++# 开发人员 UI：关 / 右侧 / 右&下
++DEV_UI_OFF = 0
++DEV_UI_RIGHT = 1
++DEV_UI_RIGHT_BOTTOM = 2
++DEV_UI_MAX = DEV_UI_RIGHT_BOTTOM
++DEV_UI_LABELS = ("关", "右侧", "右&下")
++
++# 校准目标速度：公制 24 km/h，英制 15 mph（与 c3 截图一致）
++CALIB_MIN_SPEED_KMH = 24.0
++CALIB_MIN_SPEED_MPH = 15.0
++
++M_TO_FT = 3.280839895
++MS_TO_KPH = 3.6
++MS_TO_MPH = 2.2369362920544
++
++
++def _as_bool(value) -> bool:
++  if value is None:
++    return False
++  if isinstance(value, (bytes, bytearray)):
++    return value.decode("utf-8", "replace").strip().lower() in ("1", "true", "yes", "on")
++  if isinstance(value, str):
++    return value.strip().lower() in ("1", "true", "yes", "on")
++  return bool(value)
++
++
++def _as_int(value, default: int = 0) -> int:
++  if value is None:
++    return default
++  if isinstance(value, (bytes, bytearray)):
++    value = value.decode("ascii", "ignore")
++  try:
++    return int(float(str(value).strip() or default))
++  except (TypeError, ValueError):
++    return default
++
++
++def _clamp_int(value, lo: int, hi: int) -> int:
++  try:
++    v = int(value)
++  except (TypeError, ValueError):
++    v = lo
++  return lo if v < lo else (hi if v > hi else v)
++
++
++@dataclass(frozen=True)
++class VisualSettings:
++  show_turn_signals: bool = False
++  hide_speed: bool = False
++  show_true_speed: bool = False
++  lead_data_mode: int = LEAD_DATA_OFF
++  dev_ui_pos: int = DEV_UI_OFF
++  blindspot_warning: bool = False
++  rainbow_mode: bool = False
++  standstill_timer: bool = False
++  lead_start_alert: bool = False
++  disable_gps_alert: bool = False
++  high_quality_video: bool = False
++
++
++DEFAULT_VISUAL_SETTINGS = VisualSettings()
++
++
++def read_visual_settings(params) -> VisualSettings:
++  """从 Params 读全部视觉设置；任何键缺失/类型异常都退回关闭默认值。"""
++  def get(key):
++    try:
++      return params.get(key)
++    except Exception:
++      return None
++
++  def get_bool(key) -> bool:
++    try:
++      return bool(params.get_bool(key))
++    except Exception:
++      return _as_bool(get(key))
++
++  return VisualSettings(
++    show_turn_signals=get_bool(PARAM_SHOW_TURN_SIGNALS),
++    hide_speed=get_bool(PARAM_HIDE_SPEED),
++    show_true_speed=get_bool(PARAM_SHOW_TRUE_SPEED),
++    lead_data_mode=_clamp_int(_as_int(get(PARAM_LEAD_DATA_MODE)), LEAD_DATA_OFF, LEAD_DATA_MAX),
++    dev_ui_pos=_clamp_int(_as_int(get(PARAM_DEV_UI_POS)), DEV_UI_OFF, DEV_UI_MAX),
++    blindspot_warning=get_bool(PARAM_BLINDSPOT_WARNING),
++    rainbow_mode=get_bool(PARAM_RAINBOW_MODE),
++    standstill_timer=get_bool(PARAM_STANDSTILL_TIMER),
++    lead_start_alert=get_bool(PARAM_LEAD_START_ALERT),
++    disable_gps_alert=get_bool(PARAM_DISABLE_GPS_ALERT),
++    high_quality_video=get_bool(PARAM_HIGH_QUALITY_VIDEO),
++  )
++
++
++# ---------------------------------------------------------------- 追踪车辆数据
++
++def lead_data_text(mode: int, d_rel_m: float, v_rel_ms: float = 0.0,
++                   v_ego_ms: float = 0.0, metric: bool = True) -> str:
++  """追踪车辆下方的小字。mode=0 或无有效距离返回空串。
++
++  - 距离：米（英制 ft），四舍五入到整数
++  - 速度：相对速度（前车 - 本车），带符号；英制 mph
++  - 时间：车距时距 d_rel / v_ego，本车静止时不显示（避免除零/无穷大）
++  - 全部：上面三项用 " · " 连接
++  """
++  mode = _clamp_int(mode, LEAD_DATA_OFF, LEAD_DATA_MAX)
++  if mode == LEAD_DATA_OFF:
++    return ""
++  try:
++    d_rel = float(d_rel_m)
++    v_rel = float(v_rel_ms)
++    v_ego = max(0.0, float(v_ego_ms))
++  except (TypeError, ValueError):
++    return ""
++  if d_rel < 0.0:
++    return ""
++
++  parts: list[str] = []
++  if mode in (LEAD_DATA_DISTANCE, LEAD_DATA_ALL):
++    if metric:
++      parts.append(f"{d_rel:.0f} m")
++    else:
++      parts.append(f"{d_rel * M_TO_FT:.0f} ft")
++  if mode in (LEAD_DATA_SPEED, LEAD_DATA_ALL):
++    if metric:
++      parts.append(f"{v_rel * MS_TO_KPH:+.0f} km/h")
++    else:
++      parts.append(f"{v_rel * MS_TO_MPH:+.0f} mph")
++  if mode in (LEAD_DATA_TIME, LEAD_DATA_ALL):
++    if v_ego > 0.3:
++      parts.append(f"{d_rel / v_ego:.1f} s")
++  return " · ".join(parts)
++
++
++# ---------------------------------------------------------------- 彩虹模式
++
++def rainbow_lane_color(t: float, index: int = 0, alpha: float = 0.7) -> tuple[int, int, int, int]:
++  """车道线彩虹色。t 秒、index 车道线序号 -> (r, g, b, a)。
++
++  色相随时间匀速旋转（约 7 秒转一圈），相邻车道线错开 1/5 圈，保证同屏多条线不同色。
++  """
++  hue = (float(t) * 0.15 + int(index) * 0.2) % 1.0
++  r, g, b = colorsys.hsv_to_rgb(hue, 1.0, 1.0)
++  a = max(0.0, min(1.0, float(alpha)))
++  return int(r * 255), int(g * 255), int(b * 255), int(a * 255)
++
++
++# ---------------------------------------------------------------- 盲点 / 静止
++
++def blindspot_warning_side(left: bool, right: bool) -> str | None:
++  """返回 "left" / "right" / "both" / None，决定 HUD 在哪些边缘画警示条。"""
++  if left and right:
++    return "both"
++  if left:
++    return "left"
++  if right:
++    return "right"
++  return None
++
++
++def format_mmss(seconds: float) -> str:
++  """秒 -> mm:ss（负值按 0，超过 99 分钟继续累加分钟）。"""
++  total = int(max(0.0, float(seconds)))
++  return f"{total // 60:02d}:{total % 60:02d}"
++
++
++def standstill_text(elapsed_s: float) -> str:
++  return f"静止 {format_mmss(elapsed_s)}"
++
++
++# ---------------------------------------------------------------- 校准进度
++
++CAL_STATUS_UNCALIBRATED = 0
++CAL_STATUS_CALIBRATED = 1
++CAL_STATUS_INVALID = 2
++CAL_STATUS_RECALIBRATING = 3
++
++
++def calibration_overlay_text(cal_status: int, cal_perc: int, speed_kmh: float,
++                             metric: bool = True) -> str:
++  """HUD 校准提示文案；已校准/无效状态返回空串（不画）。"""
++  status = _clamp_int(cal_status, CAL_STATUS_UNCALIBRATED, CAL_STATUS_RECALIBRATING)
++  if status not in (CAL_STATUS_UNCALIBRATED, CAL_STATUS_RECALIBRATING):
++    return ""
++  pct = max(0, min(100, _clamp_int(cal_perc, 0, 100)))
++  min_speed = CALIB_MIN_SPEED_KMH if metric else CALIB_MIN_SPEED_MPH
++  unit = "km/h" if metric else "mph"
++  text = f"校准进行中：{pct}%"
++  try:
++    speed = float(speed_kmh)
++  except (TypeError, ValueError):
++    speed = 0.0
++  if speed < min_speed:
++    text += f" / 车速需高于 {min_speed:.0f} {unit}"
++  return text
++
++
++# ---------------------------------------------------------------- 前车起步提醒
++
++class LeadStartAlert:
++  """前车起步提醒状态机（纯逻辑，可单测）。
++
++  条件：
++    * 本车静止（v_ego < 0.5 m/s）且 detection 到前车时记录最小车距；
++    * 车距比最小车距增加 >= move_dist_m，或前车相对速度 v_rel >= move_speed_ms
++      （v_rel = 前车速度 - 本车速度）→ 触发提醒；
++    * 提醒保持 hold_s 秒，或本车起步（v_ego > 1.5 m/s）立即清除；
++    * 前车丢失只重置锚点，不会误触发。
++  """
++
++  def __init__(self, hold_s: float = 4.0, move_dist_m: float = 1.5,
++               move_speed_ms: float = 0.8, stop_speed_ms: float = 0.5,
++               resume_speed_ms: float = 1.5):
++    self.hold_s = max(0.0, float(hold_s))
++    self.move_dist_m = max(0.1, float(move_dist_m))
++    self.move_speed_ms = max(0.1, float(move_speed_ms))
++    self.stop_speed_ms = max(0.0, float(stop_speed_ms))
++    self.resume_speed_ms = max(self.stop_speed_ms, float(resume_speed_ms))
++    self.active = False
++    self._hold_left = 0.0
++    self._min_d: float | None = None
++
++  def reset(self) -> None:
++    self.active = False
++    self._hold_left = 0.0
++    self._min_d = None
++
++  def update(self, dt: float, v_ego_ms: float, lead_present: bool,
++             d_rel_m: float = 0.0, v_rel_ms: float = 0.0) -> bool:
++    """喂一帧，返回当前是否应该显示「前车起步」。"""
++    try:
++      dt = max(0.0, float(dt))
++      v_ego = max(0.0, float(v_ego_ms))
++    except (TypeError, ValueError):
++      return False
++
++    if v_ego > self.resume_speed_ms:
++      self.active = False
++      self._hold_left = 0.0
++      self._min_d = None
++      return False
++
++    if self._hold_left > 0.0:
++      self._hold_left -= dt
++      if self._hold_left <= 0.0:
++        self.active = False
++
++    stopped = v_ego < self.stop_speed_ms
++    if stopped and lead_present:
++      try:
++        d_rel = max(0.0, float(d_rel_m))
++        v_rel = float(v_rel_ms)
++      except (TypeError, ValueError):
++        d_rel, v_rel = 0.0, 0.0
++      if self._min_d is None or d_rel < self._min_d:
++        self._min_d = d_rel
++      if (d_rel - self._min_d >= self.move_dist_m) or (v_rel >= self.move_speed_ms):
++        self.active = True
++        self._hold_left = self.hold_s
++        # 重新锚定，避免同一段位移在保持期内每帧重复触发、永远不消失
++        self._min_d = d_rel
++    elif not lead_present:
++      self._min_d = None
++
++    return self.active
+diff --git a/openpilot/selfdrive/ui/layouts/settings/models.py b/openpilot/selfdrive/ui/layouts/settings/models.py
+index d5d501a..a698829 100644
+--- a/openpilot/selfdrive/ui/layouts/settings/models.py
++++ b/openpilot/selfdrive/ui/layouts/settings/models.py
+@@ -31,6 +31,8 @@ DESC = {
+   "Refresh": tr_noop("从服务器重新拉取模型列表（默认 https://119.29.232.132:8787/epl/models.json，"
+                      "可用参数 EplModelCatalogUrl 覆盖）。"),
+   "Stock": tr_noop("切回 openpilot 自带的官方模型；已下载的模型文件会保留，方便再切回来。"),
++  "ClearCache": tr_noop("删除未使用模型的目录和未完成的下载缓存（.cache），释放存储空间。"
++                        "当前正在使用的模型不受影响；下载进行中时不可清理。"),
+ }
+ 
+ 
+@@ -55,6 +57,10 @@ class ModelsLayout(Widget):
+     self._downloading = ""
+     self._error = ""
+     self._progress = 0
++    self._cache_info = {"files": 0, "bytes": 0, "models": [], "cache_bytes": 0}
++    self._clearing = False
++    self._clearing_at = 0.0
++    self._prev_cache_bytes = -1
+ 
+     try:
+       self._root_path = _epl_models().default_root()
+@@ -66,6 +72,10 @@ class ModelsLayout(Widget):
+     # 注意别叫 self._refresh：会盖掉下面的 _refresh() 方法
+     self._refresh_btn = button_item(lambda: tr("模型列表"), lambda: tr("刷新"),
+                                     lambda: tr(DESC["Refresh"]), callback=self._on_refresh)
++    self._cache = text_item(lambda: tr("可清理缓存"), lambda: self._cache_text())
++    self._clear_btn = button_item(lambda: tr("模型缓存"), lambda: tr("清理"),
++                                  lambda: tr(DESC["ClearCache"]), callback=self._on_clear_cache,
++                                  enabled=lambda: self._cache_clearable())
+     self._stock = button_item(lambda: tr("官方内置模型"), lambda: self._stock_button(),
+                               lambda: tr(DESC["Stock"]), callback=self._on_stock,
+                               enabled=lambda: self._active not in ("", STOCK_ID))
+@@ -84,9 +94,10 @@ class ModelsLayout(Widget):
+ 
+     # 分组卡片：第一组 = 当前模型/状态/刷新；第二组 = 可用模型…/官方内置（stock 是组尾的 break）
+     self._scroller = Scroller(
+-      [self._current, self._status, self._refresh_btn] + self._rows + [self._stock],
++      [self._current, self._status, self._refresh_btn, self._cache, self._clear_btn]
++      + self._rows + [self._stock],
+       line_separator=True, spacing=0,
+-      group_breaks=[self._refresh_btn, self._stock],
++      group_breaks=[self._clear_btn, self._stock],
+     )
+     self._refresh()
+ 
+@@ -164,6 +175,8 @@ class ModelsLayout(Widget):
+     if self._downloading:
+       return tr("正在下载 {name}：{pct}").format(
+         name=self._name_of(self._downloading), pct=_pct(self._progress))
++    if self._clearing:
++      return tr("正在清理缓存…")
+     if self._note:
+       return self._note
+     try:
+@@ -245,6 +258,14 @@ class ModelsLayout(Widget):
+           self._installed[e.id] = em.is_installed(self._root_path, e)
+       except Exception:
+         self._installed = {}
++      try:
++        self._cache_info = _epl_models().unused_model_bytes(self._root_path, self._active)
++      except Exception:
++        self._cache_info = {"files": 0, "bytes": 0, "models": [], "cache_bytes": 0}
++      cache_bytes = int(self._cache_info.get("bytes", 0) or 0)
++      if self._clearing and (cache_bytes < self._prev_cache_bytes or now - self._clearing_at > 5.0):
++        self._clearing = False
++      self._prev_cache_bytes = cache_bytes
+ 
+     for i, row in enumerate(self._rows):
+       row.set_visible(i < len(self._entries) and i < MAX_ROWS)
+@@ -280,6 +301,33 @@ class ModelsLayout(Widget):
+     self._error = ""
+     self._refresh()
+ 
++  def _cache_text(self) -> str:
++    info = self._cache_info
++    total = int(info.get("bytes", 0) or 0)
++    if total <= 0:
++      return tr("可清理：0 MB")
++    try:
++      size = _epl_models().human_size(total)
++    except Exception:
++      size = f"{total / (1024.0 * 1024.0):.1f} MB"
++    n_models = len(info.get("models", []))
++    return tr("可清理：{s}（{n} 个未使用模型）").format(s=size, n=n_models)
++
++  def _cache_clearable(self) -> bool:
++    return (not self._downloading) and int(self._cache_info.get("bytes", 0) or 0) > 0
++
++  def _on_clear_cache(self) -> None:
++    if not self._cache_clearable():
++      return
++    try:
++      self._params.put("EplModelClearCache", self._int_param("EplModelClearCache") + 1)
++    except Exception:
++      return
++    self._clearing = True
++    self._clearing_at = time.monotonic()
++    self._error = ""
++    self._refresh()
++
+   # ------------------------------------------------------------ Widget
+ 
+   def _update_state(self) -> None:
+diff --git a/openpilot/selfdrive/ui/layouts/settings/settings.py b/openpilot/selfdrive/ui/layouts/settings/settings.py
+index 6d25fbf..64f9d46 100644
+--- a/openpilot/selfdrive/ui/layouts/settings/settings.py
++++ b/openpilot/selfdrive/ui/layouts/settings/settings.py
+@@ -11,6 +11,7 @@ from openpilot.selfdrive.ui.layouts.settings.device import DeviceLayout
+ from openpilot.selfdrive.ui.layouts.settings.firehose import FirehoseLayout
+ from openpilot.selfdrive.ui.layouts.settings.software import SoftwareLayout
+ from openpilot.selfdrive.ui.layouts.settings.toggles import TogglesLayout
++from openpilot.selfdrive.ui.layouts.settings.visuals import VisualsLayout
+ from openpilot.system.ui.lib.application import gui_app, FontWeight, MousePos
+ from openpilot.system.ui.lib.multilang import tr, tr_noop
+ from openpilot.system.ui.lib.text_measure import measure_text_cached
+@@ -22,7 +23,7 @@ from openpilot.system.ui.widgets.network import NetworkUI
+ SIDEBAR_WIDTH = 500
+ CLOSE_BTN_SIZE = 200
+ CLOSE_ICON_SIZE = 70
+-NAV_BTN_HEIGHT = 76
++NAV_BTN_HEIGHT = 68
+ PANEL_MARGIN = 50
+ LOGO_SIZE = 84
+ BRAND_NAME = "EasyPilot"
+@@ -64,14 +65,16 @@ class PanelType(IntEnum):
+   DEVELOPER = 5
+   ASSIST = 6
+   MODELS = 7
++  VISUALS = 8
+ 
+ 
+ NAV_ICON_SIZE = 40
+-NAV_TEXT_SIZE = 56
++NAV_TEXT_SIZE = 50
+ NAV_ICON_FILES = {
+   PanelType.DEVICE: "icons/epl_nav_device.png",
+   PanelType.ASSIST: "icons/epl_nav_assist.png",
+   PanelType.MODELS: "icons/epl_nav_models.png",
++  PanelType.VISUALS: "icons/epl_nav_visuals.png",
+   PanelType.TOGGLES: "icons/epl_nav_toggles.png",
+   PanelType.NETWORK: "icons/epl_nav_network.png",
+   PanelType.SOFTWARE: "icons/epl_nav_software.png",
+@@ -104,6 +107,7 @@ class SettingsLayout(Widget):
+       PanelType.TOGGLES: PanelInfo(tr_noop("Toggles"), TogglesLayout()),
+       PanelType.ASSIST: PanelInfo(tr_noop("Assist"), AssistLayout()),
+       PanelType.MODELS: PanelInfo(tr_noop("Models"), ModelsLayout()),
++      PanelType.VISUALS: PanelInfo(tr_noop("Visuals"), VisualsLayout()),
+       PanelType.SOFTWARE: PanelInfo(tr_noop("Software"), SoftwareLayout()),
+       PanelType.FIREHOSE: PanelInfo(tr_noop("Firehose"), FirehoseLayout()),
+       PanelType.DEVELOPER: PanelInfo(tr_noop("Developer"), DeveloperLayout()),
+@@ -180,8 +184,8 @@ class SettingsLayout(Widget):
+     # Store close button rect for click detection
+     self._close_btn_rect = close_btn_rect
+ 
+-    # Navigation buttons
+-    y = rect.y + 368
++    # Navigation buttons（9 项后从 344 开始、行高 68，底部与版本信息留出间距）
++    y = rect.y + 344
+     for panel_type, panel_info in self._panels.items():
+       button_rect = rl.Rectangle(rect.x + 50, y, rect.width - 150, NAV_BTN_HEIGHT)
+ 
+diff --git a/openpilot/selfdrive/ui/layouts/settings/visuals.py b/openpilot/selfdrive/ui/layouts/settings/visuals.py
+new file mode 100644
+index 0000000..47400e2
+--- /dev/null
++++ b/openpilot/selfdrive/ui/layouts/settings/visuals.py
+@@ -0,0 +1,152 @@
++"""EasyPilot 设置 →「视觉」面板。
++
++对应 docs/28 的 P0 视觉类设置：
++  P0-1 转向灯 / 隐藏车速 / 真实速度 / 追踪车辆数据 / 开发人员 UI
++  P0-2 Tesla 彩虹 / 静止计时器 / 前车起步提醒
++  P0-3 独立盲点警示
++  P0-5 关闭 GPS 无信号提示、录制高清视频
++  P0-6 HUD 校准进度提示为自动显示，无需开关
++
++界面只读写 Params；实际绘制在 hud_renderer / model_renderer，GPS 提示在
++selfdrived，高清录制在 loggerd。所有开关默认关闭，行为与官方一致。
++"""
++
++try:
++  import raylib_nb as rl
++except ImportError:
++  import pyray as rl
++
++from openpilot.common.params import Params
++from openpilot.system.ui.widgets import Widget
++from openpilot.system.ui.widgets.list_view import multiple_button_item, toggle_item
++from openpilot.system.ui.widgets.scroller_tici import Scroller
++from openpilot.system.ui.lib.multilang import tr, tr_noop
++from openpilot.selfdrive.ui.ui_state import ui_state
++from openpilot.selfdrive.ui.epl_visual_settings import (
++  DEV_UI_LABELS, DEV_UI_MAX, LEAD_DATA_LABELS, LEAD_DATA_MAX,
++  PARAM_BLINDSPOT_WARNING, PARAM_DEV_UI_POS, PARAM_DISABLE_GPS_ALERT,
++  PARAM_HIDE_SPEED, PARAM_HIGH_QUALITY_VIDEO, PARAM_LEAD_DATA_MODE,
++  PARAM_LEAD_START_ALERT, PARAM_RAINBOW_MODE, PARAM_SHOW_TRUE_SPEED,
++  PARAM_SHOW_TURN_SIGNALS, PARAM_STANDSTILL_TIMER, read_visual_settings,
++)
++
++DESC = {
++  "TurnSignals": tr_noop("在画面顶部显示左右转向灯箭头，跟随原车转向灯信号闪烁。"),
++  "HideSpeed": tr_noop("隐藏速度环中央的速度数字与单位（速度环圆弧保留）。"),
++  "TrueSpeed": tr_noop("默认显示原车仪表车速；开启后始终显示车辆真实速度（vEgo）。"),
++  "LeadData": tr_noop("在追踪到的前车下方显示数据：车距、相对速度、时距，或全部显示。"),
++  "DevUi": tr_noop("开发人员 UI 的显示位置：关闭 / 右侧 / 右侧和下方。显示帧率、车速与控制状态。"),
++  "Blindspot": tr_noop("盲点监测到左右有车时，在屏幕对应侧边缘显示醒目警示条。"),
++  "Rainbow": tr_noop("Tesla 风格彩虹车道线，颜色随时间流动。"),
++  "Standstill": tr_noop("车辆静止时显示等待计时。"),
++  "LeadStart": tr_noop("等红灯时前车驶离而本车仍静止，在 HUD 上提示「前车起步」。"),
++  "GpsAlert": tr_noop("关闭「GPS 无信号」提示。只隐藏该条提醒，不影响定位数据。"),
++  "HighQuality": tr_noop("录像使用更高码率（约 2 倍）。会占用更多存储、增加车机负载；"
++                         "重启 openpilot 后生效（下次上电或切换设置时）。"),
++}
++
++
++class VisualsLayout(Widget):
++  def __init__(self):
++    super().__init__()
++    self._params = Params()
++    self._frame = 0
++
++    self._turn_signals = toggle_item(lambda: tr("显示转向灯"), lambda: tr(DESC["TurnSignals"]),
++                                     False, callback=lambda s: self._on_bool(PARAM_SHOW_TURN_SIGNALS, s),
++                                     icon="road.png")
++    self._hide_speed = toggle_item(lambda: tr("隐藏车速"), lambda: tr(DESC["HideSpeed"]),
++                                   False, callback=lambda s: self._on_bool(PARAM_HIDE_SPEED, s),
++                                   icon="speed_limit.png")
++    self._true_speed = toggle_item(lambda: tr("始终显示真实速度"), lambda: tr(DESC["TrueSpeed"]),
++                                   False, callback=lambda s: self._on_bool(PARAM_SHOW_TRUE_SPEED, s),
++                                   icon="speed_limit.png")
++    self._lead_data = multiple_button_item(
++      lambda: tr("追踪车辆下方显示数据"), lambda: tr(DESC["LeadData"]),
++      buttons=[lambda s=s: tr(s) for s in LEAD_DATA_LABELS], button_width=130,
++      callback=self._on_lead_data, selected_index=0, icon="monitoring.png")
++
++    self._blindspot = toggle_item(lambda: tr("盲点警示"), lambda: tr(DESC["Blindspot"]),
++                                  False, callback=lambda s: self._on_bool(PARAM_BLINDSPOT_WARNING, s),
++                                  icon="warning.png")
++    self._rainbow = toggle_item(lambda: tr("Tesla 彩虹模式"), lambda: tr(DESC["Rainbow"]),
++                                False, callback=lambda s: self._on_bool(PARAM_RAINBOW_MODE, s),
++                                icon="road.png")
++    self._standstill = toggle_item(lambda: tr("静止计时器"), lambda: tr(DESC["Standstill"]),
++                                   False, callback=lambda s: self._on_bool(PARAM_STANDSTILL_TIMER, s),
++                                   icon="speed_limit.png")
++    self._lead_start = toggle_item(lambda: tr("前车起步提醒"), lambda: tr(DESC["LeadStart"]),
++                                   False, callback=lambda s: self._on_bool(PARAM_LEAD_START_ALERT, s),
++                                   icon="warning.png")
++
++    self._dev_ui = multiple_button_item(
++      lambda: tr("开发人员 UI 显示设置"), lambda: tr(DESC["DevUi"]),
++      buttons=[lambda s=s: tr(s) for s in DEV_UI_LABELS], button_width=150,
++      callback=self._on_dev_ui, selected_index=0, icon="settings.png")
++    self._gps_alert = toggle_item(lambda: tr("关闭 GPS 无信号提示"), lambda: tr(DESC["GpsAlert"]),
++                                  False, callback=lambda s: self._on_bool(PARAM_DISABLE_GPS_ALERT, s),
++                                  icon="network.png")
++    self._hq_video = toggle_item(lambda: tr("录制高清视频"), lambda: tr(DESC["HighQuality"]),
++                                 False, callback=self._on_high_quality, icon="wifi_uploading.png")
++
++    self._scroller = Scroller(
++      [self._turn_signals, self._hide_speed, self._true_speed, self._lead_data,
++       self._blindspot, self._rainbow, self._standstill, self._lead_start,
++       self._dev_ui, self._gps_alert, self._hq_video],
++      line_separator=True, spacing=0,
++      group_breaks=[self._lead_data, self._lead_start])
++    self._refresh()
++
++  # ------------------------------------------------------------ 参数读写
++
++  def _refresh(self) -> None:
++    s = read_visual_settings(self._params)
++    self._turn_signals.action_item.set_state(s.show_turn_signals)
++    self._hide_speed.action_item.set_state(s.hide_speed)
++    self._true_speed.action_item.set_state(s.show_true_speed)
++    self._lead_data.action_item.set_selected_button(min(s.lead_data_mode, LEAD_DATA_MAX))
++    self._blindspot.action_item.set_state(s.blindspot_warning)
++    self._rainbow.action_item.set_state(s.rainbow_mode)
++    self._standstill.action_item.set_state(s.standstill_timer)
++    self._lead_start.action_item.set_state(s.lead_start_alert)
++    self._dev_ui.action_item.set_selected_button(min(s.dev_ui_pos, DEV_UI_MAX))
++    self._gps_alert.action_item.set_state(s.disable_gps_alert)
++    self._hq_video.action_item.set_state(s.high_quality_video)
++
++  # ------------------------------------------------------------ 回调
++
++  def _on_bool(self, key: str, state: bool) -> None:
++    self._params.put_bool(key, state)
++    self._refresh()
++
++  def _on_lead_data(self, index: int) -> None:
++    self._params.put(PARAM_LEAD_DATA_MODE, max(0, min(index, LEAD_DATA_MAX)))
++    self._refresh()
++
++  def _on_dev_ui(self, index: int) -> None:
++    self._params.put(PARAM_DEV_UI_POS, max(0, min(index, DEV_UI_MAX)))
++    self._refresh()
++
++  def _on_high_quality(self, state: bool) -> None:
++    self._params.put_bool(PARAM_HIGH_QUALITY_VIDEO, state)
++    # loggerd 只在启动时读取码率设置：与官方「重启生效」开关一致
++    self._params.put_bool("OnroadCycleRequested", True)
++    self._refresh()
++
++  # ------------------------------------------------------------ Widget
++
++  def _update_state(self) -> None:
++    self._frame += 1
++    if self._frame % 60 == 0:
++      self._refresh()
++
++  def show_event(self) -> None:
++    ui_state.update_params()
++    self._refresh()
++    self._scroller.show_event()
++
++  def hide_event(self) -> None:
++    self._scroller.hide_event()
++
++  def _render(self, rect) -> None:
++    self._scroller.render(rect)
+diff --git a/openpilot/selfdrive/ui/onroad/hud_renderer.py b/openpilot/selfdrive/ui/onroad/hud_renderer.py
+index b641a0c..031737b 100644
+--- a/openpilot/selfdrive/ui/onroad/hud_renderer.py
++++ b/openpilot/selfdrive/ui/onroad/hud_renderer.py
+@@ -1,3 +1,4 @@
++import time
+ import raylib_nb as rl
+ from dataclasses import dataclass
+ from openpilot.common.constants import CV
+@@ -8,6 +9,10 @@ from openpilot.system.ui.lib.text_measure import measure_text_cached
+ from openpilot.system.ui.widgets import Widget
+ from openpilot.selfdrive.ui.onroad.epl_chip import EplChipRenderer
+ from openpilot.selfdrive.ui.speed_ring import SpeedRing, SpeedLimitBadge, hud_ring_geometry
++from openpilot.selfdrive.ui.epl_visual_settings import (
++  DEFAULT_VISUAL_SETTINGS, DEV_UI_RIGHT, DEV_UI_RIGHT_BOTTOM, LeadStartAlert,
++  blindspot_warning_side, calibration_overlay_text, standstill_text,
++)
+ 
+ # Constants
+ SET_SPEED_NA = 255
+@@ -47,6 +52,8 @@ class Colors:  # EPL theme: 取值见 design/tokens/design_tokens.json
+   BORDER_TRANSLUCENT = rl.Color(255, 255, 255, 31)
+   HEADER_GRADIENT_START = rl.Color(0, 0, 0, 115)
+   HEADER_GRADIENT_END = rl.BLANK
++  WARNING = rl.Color(255, 176, 32, 255)
++  OVERLAY_BG = rl.Color(18, 20, 24, 214)
+ 
+ 
+ UI_CONFIG = UIConfig()
+@@ -63,6 +70,20 @@ class HudRenderer(Widget):
+     self.set_speed: float = SET_SPEED_NA
+     self.speed: float = 0.0
+     self.v_ego_cluster_seen: bool = False
++    # EPL 视觉设置相关状态（默认全关，行为和改造前一致）
++    self.v_ego_raw: float = 0.0
++    self.turn_left: bool = False
++    self.turn_right: bool = False
++    self.left_blindspot: bool = False
++    self.right_blindspot: bool = False
++    self.cal_status: int = 1
++    self.cal_perc: int = 100
++    self._standstill_since: float | None = None
++    self.standstill_seconds: float = 0.0
++    self._lead_start_alert: LeadStartAlert = LeadStartAlert()
++    self.lead_start_active: bool = False
++    self._dev_lines: list[str] = []
++    self._frame_dt: float = 1.0 / 60.0
+ 
+     self._font_semi_bold: rl.Font = gui_app.font(FontWeight.SEMI_BOLD)
+     self._font_bold: rl.Font = gui_app.font(FontWeight.BOLD)
+@@ -74,10 +95,22 @@ class HudRenderer(Widget):
+   def _update_state(self) -> None:
+     """Update HUD state based on car state and controls state."""
+     sm = ui_state.sm
++    visual = getattr(ui_state, "epl_visual", DEFAULT_VISUAL_SETTINGS)
++    try:
++      self._frame_dt = max(1e-3, float(rl.get_frame_time()))
++    except Exception:
++      self._frame_dt = 1.0 / 60.0
+     if not ui_state.received_since_started("carState"):
+       self.is_cruise_set = False
+       self.set_speed = SET_SPEED_NA
+       self.speed = 0.0
++      self.v_ego_raw = 0.0
++      self.turn_left = self.turn_right = False
++      self.left_blindspot = self.right_blindspot = False
++      self._standstill_since = None
++      self.standstill_seconds = 0.0
++      self._lead_start_alert.reset()
++      self.lead_start_active = False
+       return
+ 
+     car_state = sm['carState']
+@@ -91,12 +124,77 @@ class HudRenderer(Widget):
+ 
+     v_ego_cluster = car_state.vEgoCluster
+     self.v_ego_cluster_seen = self.v_ego_cluster_seen or v_ego_cluster != 0.0
+-    v_ego = v_ego_cluster if self.v_ego_cluster_seen else car_state.vEgo
++    # 默认沿用仪表车速；开启「始终显示真实速度」后强制使用 vEgo
++    v_ego = car_state.vEgo if (visual.show_true_speed or not self.v_ego_cluster_seen) else v_ego_cluster
+     speed_conversion = CV.MS_TO_KPH if ui_state.is_metric else CV.MS_TO_MPH
+     self.speed = max(0.0, v_ego * speed_conversion)
++    self.v_ego_raw = max(0.0, float(getattr(car_state, "vEgo", 0.0) or 0.0))
++
++    # 转向灯 / 盲点（carState 字段缺失时按 False 处理）
++    self.turn_left = bool(getattr(car_state, "leftBlinker", False))
++    self.turn_right = bool(getattr(car_state, "rightBlinker", False))
++    self.left_blindspot = bool(getattr(car_state, "leftBlindspot", False))
++    self.right_blindspot = bool(getattr(car_state, "rightBlindspot", False))
++
++    # 静止计时器
++    now = time.monotonic()
++    if self.v_ego_raw < 0.3:
++      if self._standstill_since is None:
++        self._standstill_since = now
++      self.standstill_seconds = now - self._standstill_since
++    else:
++      self._standstill_since = None
++      self.standstill_seconds = 0.0
++
++    # 前车起步提醒：仅在开关开启时维护状态机
++    if visual.lead_start_alert:
++      lead_present, d_rel, v_rel = False, 0.0, 0.0
++      try:
++        if ui_state.received_since_started("radarState"):
++          lead = sm["radarState"].leadOne
++          lead_present = bool(getattr(lead, "present", False))
++          d_rel = float(getattr(lead, "dRel", 0.0) or 0.0)
++          v_rel = float(getattr(lead, "vRel", 0.0) or 0.0)
++      except Exception:
++        lead_present, d_rel, v_rel = False, 0.0, 0.0
++      self.lead_start_active = self._lead_start_alert.update(
++        self._frame_dt, self.v_ego_raw, lead_present, d_rel, v_rel)
++    else:
++      self._lead_start_alert.reset()
++      self.lead_start_active = False
++
++    # 校准进度
++    self.cal_status = 1
++    self.cal_perc = 100
++    try:
++      if ui_state.received_since_started("extrinsicsCalibration"):
++        cal = sm["extrinsicsCalibration"]
++        self.cal_status = int(getattr(cal, "calStatus", 1))
++        self.cal_perc = int(getattr(cal, "calPerc", 100))
++    except Exception:
++      self.cal_status, self.cal_perc = 1, 100
++
++    self._dev_lines = self._build_dev_lines()
++
++  def _build_dev_lines(self) -> list[str]:
++    fps = int(round(1.0 / max(self._frame_dt, 1e-3)))
++    lines = [f"fps {fps}", f"v {self.speed:.0f}"]
++    try:
++      cc = ui_state.sm["carControl"]
++      lines.append(f"lat {int(bool(getattr(cc, 'latActive', False)))}")
++    except Exception:
++      pass
++    try:
++      sd = ui_state.sm["selfdriveState"]
++      lines.append(f"acc {int(bool(getattr(sd, 'active', False)))}")
++    except Exception:
++      pass
++    lines.append(f"bsd L{int(self.left_blindspot)} R{int(self.right_blindspot)}")
++    return lines
+ 
+   def _render(self, rect: rl.Rectangle) -> None:
+     """Render HUD elements to the screen."""
++    visual = getattr(ui_state, "epl_visual", DEFAULT_VISUAL_SETTINGS)
+     # Draw the header background
+     rl.draw_rectangle_gradient_v(
+       int(rect.x),
+@@ -110,7 +208,18 @@ class HudRenderer(Widget):
+     if self.is_cruise_available:
+       self._draw_set_speed(rect)
+ 
+-    self._draw_speed_ring(rect)
++    if visual.blindspot_warning:
++      self._draw_blindspot(rect)
++    self._draw_speed_ring(rect, visual)
++    if visual.show_turn_signals:
++      self._draw_turn_signals(rect)
++    if visual.standstill_timer:
++      self._draw_standstill(rect)
++    if self.lead_start_active and visual.lead_start_alert:
++      self._draw_lead_start_alert(rect)
++    self._draw_calibration_overlay(rect)
++    if visual.dev_ui_pos in (DEV_UI_RIGHT, DEV_UI_RIGHT_BOTTOM):
++      self._draw_dev_ui(rect, visual.dev_ui_pos)
+ 
+     self._epl_chip.render(rect)
+ 
+@@ -157,17 +266,120 @@ class HudRenderer(Widget):
+       set_speed_color,
+     )
+ 
+-  def _draw_speed_ring(self, rect: rl.Rectangle) -> None:
++  def _draw_speed_ring(self, rect: rl.Rectangle, visual=None) -> None:
+     """右下角环形速度表（造型见 design/preview/shots/onroad.png）。
+ 
+     几何由 hud_ring_geometry 归一化到屏高，换分辨率不用改常量。
+     量程随单位切换：公制 180 km/h、英制 110 mph，避免满盘。
++    「隐藏车速」只隐藏中心数字与单位，圆弧保留。
+     """
++    if visual is None:
++      visual = getattr(ui_state, "epl_visual", DEFAULT_VISUAL_SETTINGS)
+     center, radius = hud_ring_geometry(rect)
+ 
+     self._speed_ring.max_kmh = 180.0 if ui_state.is_metric else 110.0
+     self._speed_ring.update(self.speed, rl.get_frame_time())
+ 
+     unit = tr("KM/H") if ui_state.is_metric else tr("MPH")
+-    self._speed_ring.render(center, radius, self._font_bold, self._font_medium, unit=unit, font_size=160)
++    self._speed_ring.render(center, radius, self._font_bold, self._font_medium, unit=unit, font_size=160,
++                            show_value=not visual.hide_speed)
+     self._speed_limit_badge.render(center, radius, self._font_bold, metric=ui_state.is_metric)
++
++  def _draw_turn_signals(self, rect: rl.Rectangle) -> None:
++    """顶部左右转向灯箭头：跟随 carState 转向灯，约 1.4 Hz 闪烁。"""
++    if not (self.turn_left or self.turn_right):
++      return
++    if (time.monotonic() % 0.7) > 0.45:
++      return
++    cx = rect.x + rect.width / 2
++    y = rect.y + 96
++    if self.turn_left:
++      x = cx - 76
++      pts = [(x - 23, y - 26), (x - 23, y + 26), (x + 24, y)]
++      rl.draw_triangle_fan(pts, 3, COLORS.ENGAGED)
++    if self.turn_right:
++      x = cx + 76
++      pts = [(x + 23, y - 26), (x + 23, y + 26), (x - 24, y)]
++      rl.draw_triangle_fan(pts, 3, COLORS.ENGAGED)
++
++  def _draw_blindspot(self, rect: rl.Rectangle) -> None:
++    """盲点警示：屏幕左右边缘的琥珀色竖条，不遮挡中间行车画面。"""
++    side = blindspot_warning_side(self.left_blindspot, self.right_blindspot)
++    if side is None:
++      return
++    bar_w, bar_h = 28, 280
++    y = rect.y + (rect.height - bar_h) / 2
++    # 轻微呼吸效果，提高注意但不刺眼
++    pulse = int(190 + 45 * ((time.monotonic() * 2.5) % 1.0))
++    color = rl.Color(255, 176, 32, pulse)
++    if side in ("left", "both"):
++      bar = rl.Rectangle(rect.x + 24, y, bar_w, bar_h)
++      rl.draw_rectangle_rounded(bar, 1.0, 12, color)
++    if side in ("right", "both"):
++      bar = rl.Rectangle(rect.x + rect.width - 24 - bar_w, y, bar_w, bar_h)
++      rl.draw_rectangle_rounded(bar, 1.0, 12, color)
++
++  def _draw_standstill(self, rect: rl.Rectangle) -> None:
++    """静止计时：速度环上方的小胶囊。"""
++    if self._standstill_since is None:
++      return
++    text = standstill_text(self.standstill_seconds)
++    size = measure_text_cached(self._font_medium, text, 30)
++    center, radius = hud_ring_geometry(rect)
++    pill_w = size.x + 40
++    pill_h = 52
++    x = center.x - pill_w / 2
++    y = center.y - radius - 72
++    rl.draw_rectangle_rounded(rl.Rectangle(x, y, pill_w, pill_h), 1.0, 12, COLORS.OVERLAY_BG)
++    rl.draw_text_ex(self._font_medium, text, rl.Vector2(x + 20, y + (pill_h - size.y) / 2),
++                    30, 0, COLORS.WHITE)
++
++  def _draw_lead_start_alert(self, rect: rl.Rectangle) -> None:
++    """前车起步提醒：顶部中央琥珀色胶囊。"""
++    text = "前车起步 ↑"
++    size = measure_text_cached(self._font_semi_bold, text, 38)
++    pad_x, pad_y = 28, 14
++    pill_w = size.x + pad_x * 2
++    pill_h = size.y + pad_y * 2
++    x = rect.x + (rect.width - pill_w) / 2
++    y = rect.y + 190
++    pill = rl.Rectangle(x, y, pill_w, pill_h)
++    rl.draw_rectangle_rounded(pill, 0.8, 12, COLORS.OVERLAY_BG)
++    rl.draw_rectangle_rounded_lines_ex(pill, 0.8, 12, 3, COLORS.WARNING)
++    rl.draw_text_ex(self._font_semi_bold, text, rl.Vector2(x + pad_x, y + pad_y), 38, 0, COLORS.WARNING)
++
++  def _draw_calibration_overlay(self, rect: rl.Rectangle) -> None:
++    """校准进度提示：未校准且 calPerc<100% 时自动显示，无需开关。"""
++    text = calibration_overlay_text(self.cal_status, self.cal_perc, self.speed, metric=ui_state.is_metric)
++    if not text:
++      return
++    size = measure_text_cached(self._font_semi_bold, text, 32)
++    pad_x, pad_y = 26, 12
++    pill_w = size.x + pad_x * 2
++    pill_h = size.y + pad_y * 2
++    x = rect.x + (rect.width - pill_w) / 2
++    y = rect.y + 318
++    pill = rl.Rectangle(x, y, pill_w, pill_h)
++    rl.draw_rectangle_rounded(pill, 0.8, 12, COLORS.OVERLAY_BG)
++    rl.draw_rectangle_rounded_lines_ex(pill, 0.8, 12, 2, COLORS.WARNING)
++    rl.draw_text_ex(self._font_semi_bold, text, rl.Vector2(x + pad_x, y + pad_y), 32, 0, COLORS.WHITE)
++
++  def _draw_dev_ui(self, rect: rl.Rectangle, pos: int) -> None:
++    """开发人员 UI：右侧 / 右侧+下方的小状态块。"""
++    lines = self._dev_lines
++    if not lines:
++      return
++    font_size, line_h, pad = 26, 34, 16
++    max_w = max(measure_text_cached(self._font_medium, line, font_size).x for line in lines)
++    box_w = max_w + pad * 2
++    box_h = len(lines) * line_h + pad * 2
++
++    def draw_block(x: float, y: float) -> None:
++      rl.draw_rectangle_rounded(rl.Rectangle(x, y, box_w, box_h), 0.25, 12, COLORS.OVERLAY_BG)
++      for i, line in enumerate(lines):
++        rl.draw_text_ex(self._font_medium, line, rl.Vector2(x + pad, y + pad + i * line_h),
++                        font_size, 0, COLORS.WHITE)
++
++    draw_block(rect.x + rect.width - box_w - 40, rect.y + 330)
++    if pos == DEV_UI_RIGHT_BOTTOM:
++      draw_block(rect.x + 60, rect.y + rect.height - box_h - 60)
+diff --git a/openpilot/selfdrive/ui/onroad/model_renderer.py b/openpilot/selfdrive/ui/onroad/model_renderer.py
+index ae05758..85bffbd 100644
+--- a/openpilot/selfdrive/ui/onroad/model_renderer.py
++++ b/openpilot/selfdrive/ui/onroad/model_renderer.py
+@@ -4,7 +4,10 @@ import raylib_nb as rl
+ from dataclasses import dataclass, field
+ from openpilot.selfdrive.locationd.calibrationd import HEIGHT_INIT
+ from openpilot.selfdrive.ui.ui_state import ui_state
++from openpilot.selfdrive.ui.epl_visual_settings import DEFAULT_VISUAL_SETTINGS, lead_data_text, rainbow_lane_color
++from openpilot.system.ui.lib.application import gui_app, FontWeight
+ from openpilot.system.ui.lib.polygon import draw_polygon, Gradient
++from openpilot.system.ui.lib.text_measure import measure_text_cached
+ from openpilot.system.ui.widgets import Widget
+ 
+ CLIP_MARGIN = 500
+@@ -30,6 +33,9 @@ class LeadVehicle:
+   glow: list[tuple[float, float]] = field(default_factory=list)
+   chevron: list[tuple[float, float]] = field(default_factory=list)
+   fill_alpha: int = 0
++  d_rel: float = 0.0
++  v_rel: float = 0.0
++  data_anchor: tuple[float, float] | None = None
+ 
+ 
+ class ModelRenderer(Widget):
+@@ -60,6 +66,7 @@ class ModelRenderer(Widget):
+       colors=[],
+       stops=[],
+     )
++    self._font_medium = gui_app.font(FontWeight.MEDIUM)
+ 
+   def set_transform(self, transform: np.ndarray):
+     self._car_space_transform = transform.astype(np.float32)
+@@ -235,16 +242,24 @@ class ModelRenderer(Widget):
+     glow = [(x + (sz * 1.35) + g_xo, y + sz + g_yo), (x, y - g_yo), (x - (sz * 1.35) - g_xo, y + sz + g_yo)]
+     chevron = [(x + (sz * 1.25), y + sz), (x, y), (x - (sz * 1.25), y + sz)]
+ 
+-    return LeadVehicle(glow=glow, chevron=chevron, fill_alpha=int(fill_alpha))
++    return LeadVehicle(glow=glow, chevron=chevron, fill_alpha=int(fill_alpha),
++                       d_rel=float(d_rel), v_rel=float(v_rel),
++                       data_anchor=(float(x), float(y + sz * 1.18)))
+ 
+   def _draw_lane_lines(self):
+     """Draw lane lines and road edges"""
++    visual = getattr(ui_state, "epl_visual", DEFAULT_VISUAL_SETTINGS)
++    rainbow_t = rl.get_time() if visual.rainbow_mode else 0.0
+     for i, lane_line in enumerate(self._lane_lines):
+       if lane_line.projected_points.size == 0:
+         continue
+ 
+-      alpha = np.clip(self._lane_line_probs[i], 0.0, 0.7)
+-      color = rl.Color(255, 255, 255, int(alpha * 255))
++      alpha = float(np.clip(self._lane_line_probs[i], 0.0, 0.7))
++      if visual.rainbow_mode:
++        r, g, b, a = rainbow_lane_color(rainbow_t, i, alpha)
++        color = rl.Color(r, g, b, a)
++      else:
++        color = rl.Color(255, 255, 255, int(alpha * 255))
+       draw_polygon(self._rect, lane_line.projected_points, color)
+ 
+     for i, road_edge in enumerate(self._road_edges):
+@@ -268,12 +283,36 @@ class ModelRenderer(Widget):
+ 
+   def _draw_lead_indicator(self):
+     # Draw lead vehicles if available
++    visual = getattr(ui_state, "epl_visual", DEFAULT_VISUAL_SETTINGS)
++    mode = getattr(visual, "lead_data_mode", 0)
++    metric = bool(getattr(ui_state, "is_metric", True))
++    v_ego = 0.0
++    if mode:
++      try:
++        v_ego = float(ui_state.sm["carState"].vEgo)
++      except Exception:
++        v_ego = 0.0
+     for lead in self._lead_vehicles:
+       if not lead.glow or not lead.chevron:
+         continue
+ 
+       rl.draw_triangle_fan(lead.glow, len(lead.glow), rl.Color(218, 202, 37, 255))
+       rl.draw_triangle_fan(lead.chevron, len(lead.chevron), rl.Color(201, 34, 49, lead.fill_alpha))
++      if mode and lead.data_anchor:
++        text = lead_data_text(mode, lead.d_rel, lead.v_rel, v_ego, metric)
++        if text:
++          self._draw_lead_data_text(text, lead.data_anchor)
++
++  def _draw_lead_data_text(self, text: str, anchor: tuple[float, float]) -> None:
++    """追踪车辆下方的数据小胶囊（居中对齐在 anchor 处，限制在屏幕内）。"""
++    font_size, pad_x, pad_y = 26, 12, 6
++    size = measure_text_cached(self._font_medium, text, font_size)
++    w, h = size.x + pad_x * 2, size.y + pad_y * 2
++    x = min(max(anchor[0] - w / 2, self._rect.x + 12), self._rect.x + self._rect.width - w - 12)
++    y = min(max(anchor[1], self._rect.y + 12), self._rect.y + self._rect.height - h - 12)
++    rl.draw_rectangle_rounded(rl.Rectangle(x, y, w, h), 0.6, 8, rl.Color(18, 20, 24, 180))
++    rl.draw_text_ex(self._font_medium, text, rl.Vector2(x + pad_x, y + pad_y),
++                    font_size, 0, rl.Color(242, 244, 247, 255))
+ 
+   @staticmethod
+   def _get_path_length_idx(pos_x_array: np.ndarray, path_distance: float) -> int:
+diff --git a/openpilot/selfdrive/ui/speed_ring.py b/openpilot/selfdrive/ui/speed_ring.py
+index df21808..8fb79cc 100644
+--- a/openpilot/selfdrive/ui/speed_ring.py
++++ b/openpilot/selfdrive/ui/speed_ring.py
+@@ -113,7 +113,8 @@ class SpeedRing:
+     return speed_to_progress(self.speed, self.max_kmh)
+ 
+   def render(self, center: rl.Vector2, outer_radius: float, font_display: rl.Font,
+-             font_caption: rl.Font, unit: str = "KM/H", font_size: int = FONT_DISPLAY) -> None:
++             font_caption: rl.Font, unit: str = "KM/H", font_size: int = FONT_DISPLAY,
++             show_value: bool = True) -> None:
+     inner = outer_radius * 0.82
+     track_inner = outer_radius * 0.86
+ 
+@@ -132,16 +133,17 @@ class SpeedRing:
+         # 多画一点点避免段间缝隙（0.6° 重叠在视觉上不可察）
+         rl.draw_ring(center, inner, outer_radius, a0, a0 + step_deg * 1.15, 3, color)
+ 
+-    # 中心数字
+-    text = speed_text(self.speed)
+-    size = measure_text_cached(font_display, text, font_size)
+-    rl.draw_text_ex(font_display, text, rl.Vector2(center.x - size.x / 2, center.y - size.y * 0.62),
+-                    font_size, 0, TEXT_PRIMARY)
+-
+-    # 单位
+-    u_size = measure_text_cached(font_caption, unit, FONT_MICRO)
+-    rl.draw_text_ex(font_caption, unit, rl.Vector2(center.x - u_size.x / 2, center.y + size.y * 0.28),
+-                    FONT_MICRO, 0, TEXT_TERTIARY)
++    if show_value:
++      # 中心数字
++      text = speed_text(self.speed)
++      size = measure_text_cached(font_display, text, font_size)
++      rl.draw_text_ex(font_display, text, rl.Vector2(center.x - size.x / 2, center.y - size.y * 0.62),
++                      font_size, 0, TEXT_PRIMARY)
++
++      # 单位
++      u_size = measure_text_cached(font_caption, unit, FONT_MICRO)
++      rl.draw_text_ex(font_caption, unit, rl.Vector2(center.x - u_size.x / 2, center.y + size.y * 0.28),
++                      FONT_MICRO, 0, TEXT_TERTIARY)
+ 
+ 
+ SPEED_LIMIT_FILL = rl.Color(255, 255, 255, 240)
+diff --git a/openpilot/selfdrive/ui/ui_state.py b/openpilot/selfdrive/ui/ui_state.py
+index 682117d..c53351d 100644
+--- a/openpilot/selfdrive/ui/ui_state.py
++++ b/openpilot/selfdrive/ui/ui_state.py
+@@ -11,6 +11,7 @@ from openpilot.common.realtime import drop_realtime
+ from openpilot.common.swaglog import cloudlog
+ from openpilot.selfdrive.ui.lib.prime_state import PrimeState
+ from openpilot.selfdrive.ui.lib.notifications import Notifications
++from openpilot.selfdrive.ui.epl_visual_settings import DEFAULT_VISUAL_SETTINGS, read_visual_settings
+ from openpilot.system.ui.lib.application import gui_app
+ from openpilot.common.hardware import HARDWARE, PC
+ from openpilot.common.hardware.usb import cable_connected, get_usb_state, is_chestnut_usb_id, usb_host_connected
+@@ -116,6 +117,7 @@ class UIState:
+     self.is_body: bool | None = False
+     self.CP: car.CarParams | None = None
+     self.light_sensor: float = -1.0
++    self.epl_visual = DEFAULT_VISUAL_SETTINGS
+ 
+     self._params_thread: threading.Thread | None = None
+ 
+@@ -265,6 +267,7 @@ class UIState:
+     self.personality_param = self.params.get("LongitudinalPersonality", return_default=True)
+     self.navigation_enabled = self.params.get_bool("NavigationEnabled")
+     self.nav_destination_set = self.params.get("NavDestination") is not None
++    self.epl_visual = read_visual_settings(self.params)
+     self.chestnut_active = self.params.get("ChestnutActive")
+     self.chestnut_loading = self.params.get_bool("ChestnutLoading")
+     self.chestnut_alert = any(self.params.get(k) is not None for k, a in OFFROAD_ALERTS.items() if k.startswith("Offroad_Chestnut") and a["severity"] >= 0)
+diff --git a/openpilot/system/loggerd/loggerd.h b/openpilot/system/loggerd/loggerd.h
+index beabd7d..1966f94 100644
+--- a/openpilot/system/loggerd/loggerd.h
++++ b/openpilot/system/loggerd/loggerd.h
+@@ -52,10 +52,12 @@ struct EncoderSettings {
+   int b_frames = 0; // we don't use b frames
+ 
+   static EncoderSettings MainEncoderSettings(int in_width) {
++    // EPL: 「录制高清视频」开启后主干摄像头码率约 2 倍，默认关闭；仅在编码器初始化时读取
++    const int bitrate_scale = Params().getBool("EplHighQualityVideo") ? 2 : 1;
+     if (in_width <= 1344) {
+-      return EncoderSettings{.encode_type = MAIN_ENCODE_TYPE, .bitrate = 5'000'000, .gop_size = 20};
++      return EncoderSettings{.encode_type = MAIN_ENCODE_TYPE, .bitrate = 5'000'000 * bitrate_scale, .gop_size = 20};
+     } else {
+-      return EncoderSettings{.encode_type = MAIN_ENCODE_TYPE, .bitrate = 10'000'000, .gop_size = 30};
++      return EncoderSettings{.encode_type = MAIN_ENCODE_TYPE, .bitrate = 10'000'000 * bitrate_scale, .gop_size = 30};
+     }
+   }
+ 
+-- 
+2.53.0.windows.2
+

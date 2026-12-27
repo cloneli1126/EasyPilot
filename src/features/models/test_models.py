@@ -216,5 +216,57 @@ class LocalStateTest(unittest.TestCase):
         self.assertEqual(me.format_progress_pct("bad"), "0%")
 
 
+class CacheCleanupTest(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="epl_models_cache_")
+        self.addCleanup(shutil.rmtree, self.root, True)
+
+    def _write(self, rel, data: bytes):
+        path = os.path.join(self.root, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as fh:
+            fh.write(data)
+        return path
+
+    def _populate(self):
+        self._write(os.path.join("m1", me.MAIN_PKL), b"active")
+        self._write(os.path.join("m1", "manifest.json"), b"{}")
+        self._write(os.path.join("m2", "a.bin"), b"unused-1")
+        self._write(os.path.join("m2", "sub", "b.bin"), b"unused-22")
+        self._write(os.path.join(me.CACHE_DIR_NAME, "m3", "part"), b"cache-123")
+        self._write(os.path.join("stock", "keep"), b"stock")
+        self._write("catalog.json", b"{}")
+        self._write("state.json", b"{}")
+        self._write(os.path.join("bad name", "keep"), b"bad")
+
+    def test_unused_model_bytes(self):
+        self._populate()
+        info = me.unused_model_bytes(self.root, "m1")
+        self.assertEqual(info["models"], ["m2"])
+        self.assertEqual(info["cache_bytes"], len(b"cache-123"))
+        self.assertEqual(info["bytes"], len(b"unused-1") + len(b"unused-22") + len(b"cache-123"))
+        self.assertEqual(info["files"], 3)
+
+    def test_clear_keeps_active_and_metadata(self):
+        self._populate()
+        res = me.clear_unused_models(self.root, "m1")
+        self.assertEqual(res["removed_models"], ["m2"])
+        self.assertEqual(res["bytes"], len(b"unused-1") + len(b"unused-22") + len(b"cache-123"))
+        self.assertFalse(os.path.exists(os.path.join(self.root, "m2")))
+        self.assertFalse(os.path.exists(os.path.join(self.root, me.CACHE_DIR_NAME)))
+        # 当前模型、stock、catalog/state、非模型目录都保留
+        self.assertTrue(os.path.isfile(os.path.join(self.root, "m1", me.MAIN_PKL)))
+        self.assertTrue(os.path.isfile(os.path.join(self.root, "stock", "keep")))
+        self.assertTrue(os.path.isfile(os.path.join(self.root, "catalog.json")))
+        self.assertTrue(os.path.isfile(os.path.join(self.root, "state.json")))
+        self.assertTrue(os.path.isfile(os.path.join(self.root, "bad name", "keep")))
+        self.assertEqual(me.unused_model_bytes(self.root, "m1")["bytes"], 0)
+
+    def test_missing_root_is_safe(self):
+        missing = os.path.join(self.root, "nope")
+        self.assertEqual(me.unused_model_bytes(missing, "m1")["bytes"], 0)
+        self.assertEqual(me.clear_unused_models(missing, "m1")["removed_models"], [])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

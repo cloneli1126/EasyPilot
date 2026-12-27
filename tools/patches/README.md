@@ -14,6 +14,7 @@
 | `0007-models.patch` | 模型选择器：Models 面板（`settings/models.py`、`PanelType.MODELS=7`、`NAV_BTN_HEIGHT` 88→76）、`modeld` 按 `EplModelActive` 加载自定义模型（`helpers.py`/`modeld.py`）、`epl_model_managerd` 守护进程、`EplModel*` 参数、新增 `epl_models.py` / `epl_model_manager.py` / `epl_model_managerd.py` / `icons/epl_nav_models.png` |
 | `0008-speed-limit-badge.patch` | 限速圆标：`hud_renderer` 速度环右上角画 `SpeedLimitBadge`（读 `EplSpeedLimit`），`speed_ring.py` 加 `SpeedLimitBadge` / `speed_limit_display` / `speed_limit_badge_geometry`，`params_keys.h` 注册 `EplSpeedLimit`。**注意**：数据源（`byd/carstate.py` 解析 `ACC_MPC_STATE` 限速牌识别 + `byd/speed_limit.py`）在 `opendbc_repo` 里单独提交（`ec33909`），不在本补丁内 |
 | `0009-calib.patch` | 原地标定：`epl_calib.py`（步骤表 + 状态机 + 采样分析）、`epl_calibd.py`（守护进程）、`epl_calib_page.py`（手机提示页）；采集器 `_sync_calib` 镜像 + `/calib/`、`/calib/state` 路由；`assist.py` 四行标定 UI；`params_keys.h` 注册 `EplCalib*`；`process_config.py` 挂 `epl_calibd`（always_run）。**注意**：依赖 0008 之前的采集器提交（`/calib/state` 读 `epl_calibd` 写的 live.json） |
+| `0010-visual-settings.patch` | 视觉设置 P0：新增 `epl_visual_settings.py` / `visuals.py` / `icons/epl_nav_visuals.png`，侧栏加「Visuals」并调整 9 项导航行高；HUD 转向灯/隐藏车速/真实速度/开发人员 UI/盲点警示/静止计时/前车起步提醒/校准进度；`model_renderer` 追踪车辆下方数据与彩虹车道线；模型缓存清理（`epl_models.py` 统计/清理、`epl_model_manager.py` 处理 `EplModelClearCache`、Models 页显示与按钮）；`selfdrived` 屏蔽 GPS 无信号提示；`loggerd.h` 高清录像码率×2（需重编 loggerd 并重启生效）；`params_keys.h` 注册 `EplShow*` / `EplHideSpeed` / `EplLead*` / `EplDevUiPos` / `EplBlindspotWarning` / `EplRainbowMode` / `EplStandstillTimer` / `EplDisableNoGpsAlert` / `EplHighQualityVideo` / `EplModelClearCache` |
 
 补丁都包含新增文件，所以 `git am` 之后组件源码就位。
 
@@ -36,8 +37,9 @@ git am < EasyPilot/tools/patches/0002-list-view-segmented.patch
 
 ```bash
 cd EasyPilot
-python tools/check_all.py --tree <1.0 树>    # 期望 23/23
+python tools/check_all.py --tree <1.0 树>    # 期望 26/26
 python tools/hud_smoke.py --tree <1.0 树>    # 期望 PASS
+python tools/visuals_ui_smoke.py --tree <1.0 树>  # 期望 PASS
 python tools/models_ui_smoke.py --tree <1.0 树>  # 期望 PASS
 ```
 

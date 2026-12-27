@@ -451,5 +451,55 @@ class RefreshTest(ModelManagerTestBase):
         self.assertTrue(params.data.get("EplModelError", "").startswith("下载失败"))
 
 
+class CacheClearTest(ModelManagerTestBase):
+    def _make_root(self, params, mgr):
+        """让 m1 成为已安装的当前模型，另放一个未使用模型 m2 与 .cache。"""
+        cat, files = self.build_catalog({"m1": {"files": {MAIN: b"A" * 1000}}})
+        self.start_server(cat, files)
+        params.put("EplModelCatalogUrl", f"http://127.0.0.1:{self.server.server_port}/epl/models.json")
+        self.assertTrue(mgr.tick()["refreshed"])
+        params.put("EplModelWant", "m1")
+        params.put("EplModelRequest", 1)
+        self.assertEqual(mgr.tick()["applied"], "m1")
+        os.makedirs(os.path.join(self.root, "m2"))
+        with open(os.path.join(self.root, "m2", "x.pkl"), "wb") as fh:
+            fh.write(b"unused")
+        os.makedirs(os.path.join(self.root, me.CACHE_DIR_NAME, "m3"))
+        with open(os.path.join(self.root, me.CACHE_DIR_NAME, "m3", "y.part"), "wb") as fh:
+            fh.write(b"partial")
+
+    def test_clear_unused_models_once(self):
+        params = FakeParams()
+        mgr = self.new_manager(params)
+        self._make_root(params, mgr)
+        params.put("EplModelClearCache", 1)
+        out = mgr.tick()
+        self.assertEqual(out["cleared"]["removed_models"], ["m2"])
+        self.assertFalse(os.path.exists(os.path.join(self.root, "m2")))
+        self.assertFalse(os.path.exists(os.path.join(self.root, me.CACHE_DIR_NAME)))
+        self.assertTrue(me.is_installed(self.root, mgr.find_entry("m1")))
+        self.assertEqual(params.data.get("EplModelError"), "")
+
+        # 同一序号不再重复执行
+        self.assertIsNone(mgr.tick()["cleared"])
+
+    def test_clear_skipped_while_downloading(self):
+        params = FakeParams()
+        mgr = self.new_manager(params)
+        self._make_root(params, mgr)
+        params.put("EplModelDownloading", "m2")
+        params.put("EplModelClearCache", 1)
+        out = mgr.tick()
+        self.assertTrue(out["cleared"].get("skipped"))
+        self.assertTrue(os.path.isdir(os.path.join(self.root, "m2")))
+        self.assertIn("正在下载", params.data.get("EplModelError", ""))
+
+        params.put("EplModelDownloading", "")
+        params.put("EplModelClearCache", 2)
+        out = mgr.tick()
+        self.assertEqual(out["cleared"]["removed_models"], ["m2"])
+        self.assertEqual(params.data.get("EplModelError"), "")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

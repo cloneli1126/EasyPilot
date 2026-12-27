@@ -431,9 +431,48 @@ def run(tree: str) -> int:
         if layout._scroller.hidden != 1:
             failures.append("hide_event 没有转发给 Scroller")
 
-        # 10. Scroller 分组：两处 break（刷新按钮 / 官方内置）
+        # 10. Scroller 分组：两处 break（清理缓存按钮 / 官方内置）
         if len(layout._scroller.kwargs.get("group_breaks") or []) != 2:
-            failures.append("Models 面板应传两个 group_breaks（刷新按钮、官方内置）")
+            failures.append("Models 面板应传两个 group_breaks（清理缓存按钮、官方内置）")
+
+        # 11. 缓存占用显示 + 清理按钮
+        os.makedirs(os.path.join(root, "m2"))
+        with open(os.path.join(root, "m2", "x.pkl"), "wb") as f:
+            f.write(b"unused")
+        os.makedirs(os.path.join(root, ".cache", "m3"))
+        with open(os.path.join(root, ".cache", "m3", "y.part"), "wb") as f:
+            f.write(b"partial")
+        layout._installed_at = 0.0
+        params.data["EplModelActive"] = "m1"
+        layout._refresh()
+        if "可清理：" not in layout._cache_text() or "1 个未使用模型" not in layout._cache_text():
+            failures.append(f"缓存占用文案不对: {layout._cache_text()!r}")
+        if not layout._cache_clearable():
+            failures.append("存在可清理缓存时按钮应可用")
+        layout._on_clear_cache()
+        if params.data.get("EplModelClearCache") != 1:
+            failures.append(f"点清理后 EplModelClearCache={params.data.get('EplModelClearCache')!r}")
+        if "正在清理" not in layout._status_text():
+            failures.append(f"清理中文案不对: {layout._status_text()!r}")
+        # 模拟守护进程删完：m2 与 .cache 消失 → 文案归零、按钮禁用
+        shutil.rmtree(os.path.join(root, "m2"))
+        shutil.rmtree(os.path.join(root, ".cache"))
+        layout._installed_at = 0.0
+        layout._refresh()
+        if layout._cache_text() != "可清理：0 MB":
+            failures.append(f"清理后缓存文案不对: {layout._cache_text()!r}")
+        if layout._cache_clearable():
+            failures.append("清理完成后按钮应禁用")
+        # 下载中不可清理
+        os.makedirs(os.path.join(root, "m2"))
+        with open(os.path.join(root, "m2", "x.pkl"), "wb") as f:
+            f.write(b"unused")
+        params.data["EplModelDownloading"] = "m2"
+        layout._installed_at = 0.0
+        layout._refresh()
+        if layout._cache_clearable():
+            failures.append("下载进行中时清理按钮应禁用")
+        params.data["EplModelDownloading"] = ""
     finally:
         if old_env is None:
             os.environ.pop("EPL_MODELS_ROOT", None)

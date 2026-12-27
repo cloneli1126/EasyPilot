@@ -11,6 +11,7 @@
   EplModelDownloading STRING  正在下载的模型 id（空 = 空闲）
   EplModelProgress    INT     0-100（卡在哪个文件都按总字节算）
   EplModelError       STRING  最近一次错误（空 = 正常）
+  EplModelClearCache  INT     UI「清理」时自增；变了就删除未使用模型目录与 .cache
 
 设计取舍：
   * 下载先落 `<root>/.cache/<id>/<file>.part`，支持 HTTP Range 续传；
@@ -35,17 +36,17 @@ try:
     from .epl_models import (
         CACHE_DIR_NAME, CATALOG_CACHE_NAME, DEFAULT_CATALOG_URL, MAIN_PKL, SCHEMA,
         STATE_NAME, STOCK_ID, CatalogError, ModelEntry, build_manifest, cache_dir,
-        decode_str, default_root, is_installed, load_catalog_cache, load_cached_catalog,
-        model_dir, parse_catalog, read_json, safe_model_id, sha256_file, verify_file,
-        write_json_atomic,
+        clear_unused_models, decode_str, default_root, is_installed, load_catalog_cache,
+        load_cached_catalog, model_dir, parse_catalog, read_json, safe_model_id,
+        sha256_file, verify_file, write_json_atomic,
     )
 except ImportError:  # 平铺进 selfdrive/controls/lib 之后的导入方式
     from epl_models import (
         CACHE_DIR_NAME, CATALOG_CACHE_NAME, DEFAULT_CATALOG_URL, MAIN_PKL, SCHEMA,
         STATE_NAME, STOCK_ID, CatalogError, ModelEntry, build_manifest, cache_dir,
-        decode_str, default_root, is_installed, load_catalog_cache, load_cached_catalog,
-        model_dir, parse_catalog, read_json, safe_model_id, sha256_file, verify_file,
-        write_json_atomic,
+        clear_unused_models, decode_str, default_root, is_installed, load_catalog_cache,
+        load_cached_catalog, model_dir, parse_catalog, read_json, safe_model_id,
+        sha256_file, verify_file, write_json_atomic,
     )
 
 UA = "EasyPilot-models/1"
@@ -453,8 +454,8 @@ class ModelManager:
     # ------------------------------------------------------------ 守护进程每拍
 
     def tick(self) -> dict:
-        """处理一次刷新/一次应用请求；返回 {refreshed, applied, error}。"""
-        out = {"refreshed": False, "applied": None, "error": ""}
+        """处理一次刷新/一次应用/一次清理缓存请求；返回 {refreshed, applied, cleared, error}。"""
+        out = {"refreshed": False, "applied": None, "cleared": None, "error": ""}
         st = self._load_state()
         now = float(self.now())
 
@@ -500,6 +501,25 @@ class ModelManager:
             ok = self.apply_model(want, cancel_check=cancel_check)
             out["applied"] = want if ok else None
             st["last_request_seq"] = req
+            self._save_state(st)
+
+        # 3) 清理缓存：序号变了才处理一次；下载进行中跳过，避免删掉续传用的 .part
+        clear_seq = read_int(self.params, "EplModelClearCache", 0)
+        last_clear = int(st.get("last_clear_cache_seq", 0) or 0)
+        if clear_seq > 0 and clear_seq != last_clear:
+            if read_str(self.params, "EplModelDownloading"):
+                self._set_error("正在下载模型，结束后再清理缓存")
+                out["cleared"] = {"removed_models": [], "files": 0, "bytes": 0, "skipped": True}
+            else:
+                active = read_str(self.params, "EplModelActive") or STOCK_ID
+                try:
+                    res = clear_unused_models(self.root, active)
+                    out["cleared"] = res
+                    self._set_error("")
+                except Exception as exc:  # noqa: BLE001
+                    self._set_error(f"清理缓存失败：{friendly_error(exc)}")
+                    out["cleared"] = {"removed_models": [], "files": 0, "bytes": 0}
+            st["last_clear_cache_seq"] = clear_seq
             self._save_state(st)
 
         out["error"] = read_str(self.params, "EplModelError")

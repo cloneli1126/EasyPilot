@@ -78,6 +78,7 @@ def main() -> int:
         ([py, os.path.join("tools", "gen_theme.py"), "--check"], "theme tokens 同步"),
         ([py, os.path.join("src", "features", "ui", "test_chip_logic.py")], "角标逻辑"),
         ([py, os.path.join("src", "features", "ui", "test_ui_components.py")], "UI 组件"),
+        ([py, os.path.join("src", "features", "ui", "test_visual_settings.py")], "视觉设置逻辑"),
         ([py, os.path.join("src", "byd-port", "tests", "test_speed_limit.py")], "限速解析"),
         ([py, os.path.join("src", "features", "mads", "test_mads.py")], "MADS 状态机"),
         ([py, os.path.join("src", "features", "mads", "test_bridge.py")], "MADS 映射层"),
@@ -109,6 +110,7 @@ def main() -> int:
                 checks.append(([py, os.path.join("tools", "ui_smoke.py"), "--tree", args.tree], "UI 桩渲染"))
             elif kind == "1.0":
                 checks.append(([py, os.path.join("tools", "hud_smoke.py"), "--tree", args.tree], "HUD 冒烟"))
+                checks.append(([py, os.path.join("tools", "visuals_ui_smoke.py"), "--tree", args.tree], "视觉面板冒烟"))
                 checks.append(([py, os.path.join("tools", "scroller_group_test.py"), "--tree", args.tree], "分组布局"))
                 checks.append(([py, os.path.join("tools", "models_ui_smoke.py"), "--tree", args.tree], "模型面板冒烟"))
 

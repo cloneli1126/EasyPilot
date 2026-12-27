@@ -26,7 +26,7 @@ DEFAULT_TREE = r"H:\Openpilot\official\openpilot-1.0"
 DRAW_FUNCS = (
     "draw_ring", "draw_rectangle_rounded", "draw_rectangle_rounded_lines_ex",
     "draw_circle_v", "draw_circle", "draw_text_ex", "draw_rectangle",
-    "draw_rectangle_gradient_v",
+    "draw_rectangle_gradient_v", "draw_triangle_fan",
 )
 
 
@@ -202,6 +202,7 @@ def run(tree: str) -> int:
     _install_openpilot_stubs()
 
     _load("openpilot.selfdrive.ui.epl_theme", os.path.join(root, "epl_theme.py"))
+    vs = _load("openpilot.selfdrive.ui.epl_visual_settings", os.path.join(root, "epl_visual_settings.py"))
     speed_ring = _load("openpilot.selfdrive.ui.speed_ring", os.path.join(root, "speed_ring.py"))
     _load("openpilot.selfdrive.ui.glass_panel", os.path.join(root, "glass_panel.py"))
     segmented = _load("openpilot.selfdrive.ui.segmented", os.path.join(root, "segmented.py"))
@@ -244,6 +245,82 @@ def run(tree: str) -> int:
     center, radius = speed_ring.hud_ring_geometry(rect)
     if center.x - radius < 0 or center.y - radius < 0:
         failures.append(f"速度环跑出屏幕: center=({center.x:.0f},{center.y:.0f}) r={radius:.0f}")
+
+    # ---- 视觉设置：隐藏车速（show_value=False 不画中心数字）----
+    ring_before = len(rec.calls)
+    test_ring = speed_ring.SpeedRing()
+    test_ring.update(18.0, 1.0 / 60.0)
+    test_ring.render(center, radius, hud._font_bold, hud._font_medium, unit="KM/H",
+                     font_size=160, show_value=False)
+    hidden_texts = [str(c[1][1]) for c in rec.calls[ring_before:]
+                    if c[0] == "draw_text_ex" and len(c[1]) > 1]
+    if "18" in hidden_texts:
+        failures.append("隐藏车速开启后仍画出了速度数字 18")
+    if len(rec.calls) - ring_before < 1:
+        failures.append("隐藏车速后速度环圆弧也没画")
+
+    # ---- 视觉设置：全开场景（静止 + 转向灯 + 盲点 + 前车起步 + 校准 + 开发人员 UI）----
+    state = hud_mod.ui_state
+    car = state.sm["carState"]
+    car.vEgo = 0.0
+    car.vEgoCluster = 0.0
+    car.leftBlinker = True
+    car.rightBlinker = False
+    car.leftBlindspot = True
+    car.rightBlindspot = False
+    state.sm["radarState"] = types.SimpleNamespace(
+        leadOne=types.SimpleNamespace(present=True, dRel=10.0, vRel=0.0))
+    state.sm["extrinsicsCalibration"] = types.SimpleNamespace(calStatus=0, calPerc=0)
+    state.sm["selfdriveState"] = types.SimpleNamespace(active=True)
+    state.sm["carControl"] = types.SimpleNamespace(latActive=False)
+    state.epl_visual = vs.VisualSettings(
+        show_turn_signals=True, hide_speed=True, show_true_speed=True,
+        lead_data_mode=vs.LEAD_DATA_ALL, dev_ui_pos=vs.DEV_UI_RIGHT_BOTTOM,
+        blindspot_warning=True, rainbow_mode=True, standstill_timer=True,
+        lead_start_alert=True,
+    )
+    # 冻结 hud 内的 time.monotonic，保证转向灯处于点亮相位、静止计时稳定
+    hud_mod.time = types.SimpleNamespace(monotonic=lambda: 0.0)
+
+    before2 = len(rec.calls)
+    hud.render(rect)                      # 第一帧：记录前车最小车距 10m
+    car.vEgo = 0.0
+    state.sm["radarState"].leadOne.dRel = 12.0
+    state.sm["radarState"].leadOne.vRel = 1.0
+    hud.render(rect)                      # 第二帧：前车驶离 → 触发提醒
+    calls2 = rec.calls[before2:]
+    names2 = [c[0] for c in calls2]
+    texts2 = [str(c[1][1]) for c in calls2 if c[0] == "draw_text_ex" and len(c[1]) > 1]
+
+    if "前车起步 ↑" not in texts2:
+        failures.append("前车起步提醒没画出来")
+    if not any(t in texts2 for t in ("静止 00:00",)):
+        failures.append("静止计时器没画出来")
+    if "校准进行中：0% / 车速需高于 24 km/h" not in texts2:
+        failures.append("校准进度提示没画出来或文案不对")
+    if not any(t.startswith("fps ") for t in texts2):
+        failures.append("开发人员 UI（fps）没画出来")
+    if not any(t.startswith("bsd ") for t in texts2):
+        failures.append("开发人员 UI（bsd）没画出来")
+    if names2.count("draw_triangle_fan") < 1:
+        failures.append("转向灯箭头没画（draw_triangle_fan 未调用）")
+    # 盲点条 + 多个胶囊都会用 draw_rectangle_rounded
+    if names2.count("draw_rectangle_rounded") < 3:
+        failures.append(f"盲点/胶囊未画全（draw_rectangle_rounded {names2.count('draw_rectangle_rounded')} 次）")
+    # 校准胶囊边框
+    if names2.count("draw_rectangle_rounded_lines_ex") < 2:
+        failures.append("前车起步/校准胶囊边框没画")
+
+    # 关闭视觉开关后不应再出现这些提示（默认行为 = 原版）
+    state.epl_visual = vs.DEFAULT_VISUAL_SETTINGS
+    before3 = len(rec.calls)
+    hud.render(rect)
+    names3 = [c[0] for c in rec.calls[before3:]]
+    texts3 = [str(c[1][1]) for c in rec.calls[before3:] if c[0] == "draw_text_ex" and len(c[1]) > 1]
+    if "前车起步 ↑" in texts3 or any(t.startswith("fps ") for t in texts3):
+        failures.append("关闭视觉开关后仍画了提醒/开发人员 UI")
+    if names3.count("draw_triangle_fan") != 0:
+        failures.append("关闭视觉开关后仍画了转向灯")
 
     if failures:
         print("FAIL")

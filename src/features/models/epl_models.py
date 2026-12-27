@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 from dataclasses import dataclass, field
 from urllib.parse import urljoin
 
@@ -356,3 +357,82 @@ def resolve_active_dir(active_id, root: str | None = None) -> str | None:
     except OSError:
         return None
     return None
+
+
+# --------------------------------------------------------------------------- 清理缓存
+
+def _dir_stats(path: str) -> tuple[int, int]:
+    """(文件数, 总字节)；不存在返回 (0, 0)；不跟随符号链接。"""
+    files = 0
+    total = 0
+    try:
+        if not os.path.isdir(path) or os.path.islink(path):
+            return 0, 0
+        for base, dirs, names in os.walk(path):
+            dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(base, d))]
+            for name in names:
+                p = os.path.join(base, name)
+                try:
+                    if not os.path.islink(p) and os.path.isfile(p):
+                        files += 1
+                        total += os.path.getsize(p)
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    return files, total
+
+
+def unused_model_bytes(root: str, active_id) -> dict:
+    """可清理空间统计：未使用模型目录（排除当前模型/stock/非模型文件）+ .cache。
+
+    返回 {"files", "bytes", "models": [未使用 id], "cache_bytes"}。只读，不删除。
+    """
+    active = decode_str(active_id)
+    cache_files, cache_bytes = _dir_stats(os.path.join(root, CACHE_DIR_NAME))
+    files, total = cache_files, cache_bytes
+    models: list[str] = []
+    try:
+        entries = sorted(os.listdir(root)) if os.path.isdir(root) else []
+    except OSError:
+        entries = []
+    for name in entries:
+        if name in (CACHE_DIR_NAME, CATALOG_CACHE_NAME, STATE_NAME, STOCK_ID, active):
+            continue
+        if not ID_RE.match(name):
+            continue
+        p = os.path.join(root, name)
+        if os.path.islink(p) or not os.path.isdir(p):
+            continue
+        f, b = _dir_stats(p)
+        models.append(name)
+        files += f
+        total += b
+    return {"files": files, "bytes": total, "models": models, "cache_bytes": cache_bytes}
+
+
+def clear_unused_models(root: str, active_id) -> dict:
+    """删除未使用模型目录与 .cache 下载缓存；当前模型与目录外内容不动。
+
+    返回 {"removed_models": [...], "files": n, "bytes": 释放字节数}。
+    """
+    st = unused_model_bytes(root, active_id)
+    removed: list[str] = []
+    freed = 0
+    for name in st["models"]:
+        p = os.path.join(root, name)
+        _, size = _dir_stats(p)
+        try:
+            shutil.rmtree(p)
+            removed.append(name)
+            freed += size
+        except OSError:
+            pass
+    cache_path = os.path.join(root, CACHE_DIR_NAME)
+    if os.path.isdir(cache_path) and not os.path.islink(cache_path):
+        try:
+            shutil.rmtree(cache_path, ignore_errors=True)
+            freed += st["cache_bytes"]
+        except OSError:
+            pass
+    return {"removed_models": removed, "files": st["files"], "bytes": freed}
