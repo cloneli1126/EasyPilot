@@ -104,6 +104,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"EplModelRefresh", {PERSISTENT, INT}},
     {"EplModelRequest", {PERSISTENT, INT}},
     {"EplModelWant", {PERSISTENT, STRING}},
+    {"EplModelClearCache", {PERSISTENT, INT}},
     {"EplCalibCmd", {PERSISTENT, STRING}},
     {"EplCalibRequest", {PERSISTENT, INT}},
     {"EplCalibState", {CLEAR_ON_MANAGER_START, STRING}},
