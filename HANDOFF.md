@@ -1,5 +1,10 @@
 # HANDOFF — EasyPilot on openpilot 1.0
 
+> **2026-12-27 方向变更（以此为准）**：实车是 comma tici / AGNOS 12.4→16，不能装 1.0 树；
+> **openpilot-1.0 暂停开发，全部迁移回 0.10.3 实车树**。当前 0.10.3 树已接入 UI 移植与
+> 0.10.x 分体模型选择器（`docs/25`），本地 `check_all --tree openpilot-0.10.3` 24 项通过；
+> 下一步是把 0.10.3 树同步进 `H:\Openpilot\elp-deploy` 并上车验证。下文 1.0 内容仅作历史参考。
+
 > 写给在 dsh 上接手的人（或下一个会话的我）。
 > 最后更新：2026-12-23。对应提交：EasyPilot `b76a062`、openpilot-1.0 `c9696a1`、opendbc `844bce5`。
 

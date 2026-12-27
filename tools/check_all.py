@@ -108,6 +108,7 @@ def main() -> int:
             # ui_smoke 针对 0.10.x 的面板路径；1.0 的 raylib UI 用 hud_smoke
             if kind == "0.10":
                 checks.append(([py, os.path.join("tools", "ui_smoke.py"), "--tree", args.tree], "UI 桩渲染"))
+                checks.append(([py, os.path.join("tools", "models_ui_smoke.py"), "--tree", args.tree], "模型面板冒烟"))
             elif kind == "1.0":
                 checks.append(([py, os.path.join("tools", "hud_smoke.py"), "--tree", args.tree], "HUD 冒烟"))
                 checks.append(([py, os.path.join("tools", "visuals_ui_smoke.py"), "--tree", args.tree], "视觉面板冒烟"))

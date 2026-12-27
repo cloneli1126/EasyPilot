@@ -95,6 +95,7 @@ def _install_stubs():
     rl = types.ModuleType("raylib_nb")
     rl.Rectangle = type("Rectangle", (), {})
     sys.modules["raylib_nb"] = rl
+    sys.modules["pyray"] = rl  # 0.10.x 树导入 pyray
 
     for name in ("openpilot", "openpilot.common", "openpilot.selfdrive",
                  "openpilot.selfdrive.ui", "openpilot.selfdrive.ui.layouts",
@@ -187,6 +188,8 @@ def _load(modname, path):
 
 def run(tree: str) -> int:
     ui_dir = os.path.join(tree, "openpilot", "selfdrive", "ui")
+    if not os.path.isdir(ui_dir):
+        ui_dir = os.path.join(tree, "selfdrive", "ui")  # 0.10.x 扁平布局
     settings_dir = os.path.join(ui_dir, "layouts", "settings")
     vs_path = os.path.join(ui_dir, "epl_visual_settings.py")
     panel_path = os.path.join(settings_dir, "visuals.py")

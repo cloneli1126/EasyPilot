@@ -77,6 +77,7 @@ def _install_raylib(rec: Recorder):
     rl.measure_text_ex = measure
     rl.get_frame_time = lambda: 1.0 / 60.0
     sys.modules["raylib_nb"] = rl
+    sys.modules["pyray"] = rl  # 0.10.x 树导入 pyray
     return rl
 
 
@@ -161,15 +162,32 @@ def _install_openpilot_stubs():
         DISENGAGED = "disengaged"
         OVERRIDE = "override"
 
-    car_state = types.SimpleNamespace(vCruiseCluster=100.0, vEgoCluster=18.0, vEgo=18.0)
+    car_state = types.SimpleNamespace(
+        vCruiseCluster=100.0, vEgoCluster=18.0, vEgo=18.0,
+        leftBlinker=False, rightBlinker=False, leftBlindspot=False, rightBlindspot=False,
+    )
+    controls_state = types.SimpleNamespace(vCruiseDEPRECATED=100.0)
     ui_state_mod.UIStatus = UIStatus
     ui_state_mod.ui_state = types.SimpleNamespace(
-        sm={"carState": car_state},
+        sm={"carState": car_state, "controlsState": controls_state},
         is_metric=True,
         status=UIStatus.DISENGAGED,
         received_since_started=lambda key: True,
     )
     sys.modules["openpilot.selfdrive.ui.ui_state"] = ui_state_mod
+
+    # 0.10.x HUD 还保留 Experimental 按钮
+    exp_mod = types.ModuleType("openpilot.selfdrive.ui.onroad.exp_button")
+
+    class ExpButton:
+        def __init__(self, *args, **kwargs):
+            self.is_pressed = False
+
+        def render(self, rect):
+            pass
+
+    exp_mod.ExpButton = ExpButton
+    sys.modules["openpilot.selfdrive.ui.onroad.exp_button"] = exp_mod
 
     # chip 渲染器：本工具只关心 HUD 自身
     chip_mod = types.ModuleType("openpilot.selfdrive.ui.onroad.epl_chip")
@@ -192,6 +210,8 @@ def _load(modname, path):
 
 def run(tree: str) -> int:
     root = os.path.join(tree, "openpilot", "selfdrive", "ui")
+    if not os.path.isdir(root):
+        root = os.path.join(tree, "selfdrive", "ui")  # 0.10.x 扁平布局
     if not os.path.isdir(root):
         print(f"FAIL 找不到 UI 目录: {root}")
         return 1
@@ -271,6 +291,7 @@ def run(tree: str) -> int:
     state.sm["radarState"] = types.SimpleNamespace(
         leadOne=types.SimpleNamespace(present=True, dRel=10.0, vRel=0.0))
     state.sm["extrinsicsCalibration"] = types.SimpleNamespace(calStatus=0, calPerc=0)
+    state.sm["liveCalibration"] = types.SimpleNamespace(calStatus=0, calPerc=0)  # 0.10.x
     state.sm["selfdriveState"] = types.SimpleNamespace(active=True)
     state.sm["carControl"] = types.SimpleNamespace(latActive=False)
     state.epl_visual = vs.VisualSettings(

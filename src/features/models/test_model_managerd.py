@@ -68,11 +68,14 @@ class LoopTest(unittest.TestCase):
             "fetched_at": 1,
             "data": {
                 "schema": 1,
-                "pipeline": "openpilot-1.0",
+                "pipeline": me.PIPELINE,
                 "models": [{
                     "id": "m1", "name": "一号",
-                    "files": [{"name": me.MAIN_PKL, "url": "models/m1/driving_tinygrad.pkl",
-                               "sha256": "a" * 64, "size": 10}],
+                    "files": [
+                        {"name": name, "url": f"models/m1/{name}",
+                         "sha256": "a" * 64, "size": 10}
+                        for name in me.REQUIRED_FILES
+                    ],
                 }],
             },
         }

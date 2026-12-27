@@ -718,7 +718,7 @@ def patch_process_config_calib(path: str, check_only: bool = False) -> str:
 
 
 def copy_models(tree: str, check_only: bool = False) -> list[str]:
-    """把模型选择器三件套 + 侧栏图标拷进 1.0 树（只在 SUB 非空时调用）。"""
+    """把模型选择器三件套 + 侧栏图标拷进 0.10.3 树（实车分体模型管线）。"""
     out = []
     for name in ("epl_models.py", "epl_model_manager.py", "epl_model_managerd.py"):
         src = os.path.join(MODELS_SRC, name)
@@ -809,84 +809,62 @@ def patch_process_config_models(path: str, check_only: bool = False) -> str:
 
 
 def patch_modeld_models(tree: str, check_only: bool = False) -> list[str]:
-    """1.0 modeld：按 EplModelActive 优先加载自定义模型目录里的 pkl。
+    """0.10.3 modeld：按 EplModelActive 优先加载自定义模型目录里的 vision/policy 四件套。
 
-    两处改动：
-      * helpers.py：modeld_pkl_path 先看自定义模型目录；新增 modeld_warp_path
-      * modeld.py：warp pkl 的打开路径改成 modeld_warp_path(cam_w, cam_h, chestnut)
-    自定义目录缺文件 / 参数异常一律回落到树里自带的官方模型。
+    实车 0.10.x modeld 在构造函数里同时打开 vision/policy 的 pkl 与 metadata；
+    这里只把四处打开路径换成从 epl_models.resolve_model_paths() 取到的自定义路径，
+    参数异常 / 四件套不全一律回落树里自带的官方模型，保证 modeld 一定能启动。
     """
     results = []
-    helpers = tpath(tree, "selfdrive", "modeld", "helpers.py")
-    hsrc = read(helpers)
-    if "EPL custom model" in hsrc:
-        results.append(("selfdrive/modeld/helpers.py", "already wired"))
-    else:
-        anchor = ("def modeld_pkl_path(chestnut: bool):\n"
-                  "  prefix = 'big_' if chestnut else ''\n"
-                  "  return MODELS_DIR / f'{prefix}driving_tinygrad.pkl'\n")
-        if anchor not in hsrc:
-            raise SystemExit("modeld/helpers.py: modeld_pkl_path anchor not found")
-        repl = (
-            "def epl_active_model_dir():\n"
-            "  # EPL custom model: EplModelActive 指向已安装的自定义模型时优先用它；\n"
-            "  # 参数缺失 / 目录或主文件不在 / 任何异常都回落官方模型，绝不让 modeld 起不来\n"
-            "  try:\n"
-            "    from openpilot.common.params import Params\n"
-            "    from openpilot.selfdrive.controls.lib.epl_models import resolve_active_dir\n"
-            "    return resolve_active_dir(Params().get(\"EplModelActive\"))\n"
-            "  except Exception:\n"
-            "    return None\n"
-            "\n"
-            "\n"
-            "def modeld_pkl_path(chestnut: bool):\n"
-            "  prefix = 'big_' if chestnut else ''\n"
-            "  model_dir = epl_active_model_dir()\n"
-            "  if model_dir is not None:\n"
-            "    path = Path(model_dir) / f'{prefix}driving_tinygrad.pkl'\n"
-            "    if path.is_file():\n"
-            "      return path\n"
-            "  return MODELS_DIR / f'{prefix}driving_tinygrad.pkl'\n"
-            "\n"
-            "\n"
-            "def modeld_warp_path(cam_w: int, cam_h: int, chestnut: bool):\n"
-            "  # warp 只跟相机几何有关：自定义模型目录里有就用它的，没有就用官方同分辨率的\n"
-            "  prefix = 'big_' if chestnut else ''\n"
-            "  model_dir = epl_active_model_dir()\n"
-            "  if model_dir is not None:\n"
-            "    d = Path(model_dir)\n"
-            "    if (d / f'{prefix}driving_tinygrad.pkl').is_file():\n"
-            "      warp = d / f'{prefix}driving_warp_{cam_w}x{cam_h}_tinygrad.pkl'\n"
-            "      if warp.is_file():\n"
-            "        return warp\n"
-            "  return MODELS_DIR / f'{prefix}driving_warp_{cam_w}x{cam_h}_tinygrad.pkl'\n"
-        )
-        hout = hsrc.replace(anchor, repl, 1)
-        if not check_only:
-            write(helpers, hout)
-        results.append(("selfdrive/modeld/helpers.py", "patched"))
-
     modeld = tpath(tree, "selfdrive", "modeld", "modeld.py")
     msrc = read(modeld)
-    if "modeld_warp_path" in msrc:
-        results.append(("selfdrive/modeld/modeld.py", "already wired"))
-    else:
-        old_import = ("from openpilot.selfdrive.modeld.helpers import MODELS_DIR, chestnut_present, "
-                      "chestnut_compiled, modeld_pkl_path, load_oob, wait_for_chestnut")
-        new_import = ("from openpilot.selfdrive.modeld.helpers import MODELS_DIR, chestnut_present, "
-                      "chestnut_compiled, modeld_pkl_path, modeld_warp_path, load_oob, wait_for_chestnut")
-        if old_import not in msrc:
-            raise SystemExit("modeld.py: helpers import anchor not found")
-        mout = msrc.replace(old_import, new_import, 1)
-        old_open = ("    with open(MODELS_DIR / f'{\"big_\" if chestnut else \"\"}driving_warp_"
-                    "{cam_w}x{cam_h}_tinygrad.pkl', 'rb') as f:")
-        new_open = "    with open(modeld_warp_path(cam_w, cam_h, chestnut), 'rb') as f:"
-        if old_open not in mout:
-            raise SystemExit("modeld.py: warp open anchor not found")
-        mout = mout.replace(old_open, new_open, 1)
-        if not check_only:
-            write(modeld, mout)
-        results.append(("selfdrive/modeld/modeld.py", "patched"))
+    marker = "EPL custom model (0.10.x split)"
+    if marker in msrc:
+        return [("selfdrive/modeld/modeld.py", "already wired")]
+
+    anchor = "POLICY_METADATA_PATH = Path(__file__).parent / 'models/driving_policy_metadata.pkl'\n"
+    if anchor not in msrc:
+        raise SystemExit("modeld.py: metadata path constants anchor not found")
+    helper = (
+        "\n\ndef _epl_model_paths():\n"
+        "  # EPL custom model (0.10.x split): EplModelActive 指向已安装模型时优先用它；\n"
+        "  # 参数缺失 / 四件套不全 / 任何异常都返回 None，由调用方回落官方模型。\n"
+        "  try:\n"
+        "    from openpilot.common.params import Params\n"
+        "    from openpilot.selfdrive.controls.lib.epl_models import resolve_model_paths\n"
+        "    return resolve_model_paths(Params().get(\"EplModelActive\"))\n"
+        "  except Exception:\n"
+        "    return None\n"
+    )
+    out = msrc.replace(anchor, anchor + helper, 1)
+
+    init_anchor = "  def __init__(self, context: CLContext):\n    with open(VISION_METADATA_PATH, 'rb') as f:"
+    if init_anchor not in out:
+        raise SystemExit("modeld.py: ModelState init anchor not found")
+    out = out.replace(
+        init_anchor,
+        "  def __init__(self, context: CLContext):\n"
+        "    epl_paths = _epl_model_paths() or {}\n"
+        "    with open(epl_paths.get('vision_metadata', VISION_METADATA_PATH), 'rb') as f:",
+        1,
+    )
+
+    replacements = [
+        ("with open(POLICY_METADATA_PATH, 'rb') as f:",
+         "with open(epl_paths.get('policy_metadata', POLICY_METADATA_PATH), 'rb') as f:"),
+        ('with open(VISION_PKL_PATH, "rb") as f:',
+         'with open(epl_paths.get("vision_pkl", VISION_PKL_PATH), "rb") as f:'),
+        ('with open(POLICY_PKL_PATH, "rb") as f:',
+         'with open(epl_paths.get("policy_pkl", POLICY_PKL_PATH), "rb") as f:'),
+    ]
+    for old, new in replacements:
+        if old not in out:
+            raise SystemExit(f"modeld.py: open anchor not found: {old}")
+        out = out.replace(old, new, 1)
+
+    if not check_only:
+        write(modeld, out)
+    results.append(("selfdrive/modeld/modeld.py", "patched"))
     return results
 
 
@@ -925,19 +903,364 @@ def patch_settings_models_panel(path: str, check_only: bool = False) -> str:
     return "patched"
 
 
+def patch_params_keys_visuals(path: str, check_only: bool = False) -> str:
+    """视觉设置的 Params 键（设置页写、HUD/模型渲染/selfdrived/loggerd 读）。"""
+    src = read(path)
+    if '"EplShowTurnSignals"' in src:
+        return "already wired"
+    anchor = '    {"EplSpeedLimit", {CLEAR_ON_MANAGER_START, INT}},'
+    if anchor not in src:
+        anchor = '    {"BootCount", {PERSISTENT, INT}},'
+    if anchor not in src:
+        raise SystemExit("params_keys.h: visual settings anchor not found")
+    keys = [
+        '    {"EplShowTurnSignals", {PERSISTENT, BOOL}},',
+        '    {"EplHideSpeed", {PERSISTENT, BOOL}},',
+        '    {"EplShowTrueSpeed", {PERSISTENT, BOOL}},',
+        '    {"EplLeadDataMode", {PERSISTENT, INT}},',
+        '    {"EplDevUiPos", {PERSISTENT, INT}},',
+        '    {"EplBlindspotWarning", {PERSISTENT, BOOL}},',
+        '    {"EplRainbowMode", {PERSISTENT, BOOL}},',
+        '    {"EplStandstillTimer", {PERSISTENT, BOOL}},',
+        '    {"EplLeadStartAlert", {PERSISTENT, BOOL}},',
+        '    {"EplDisableNoGpsAlert", {PERSISTENT, BOOL}},',
+        '    {"EplHighQualityVideo", {PERSISTENT, BOOL}},',
+    ]
+    out = src.replace(anchor, anchor + "\n" + "\n".join(keys), 1)
+    if not check_only:
+        write(path, out)
+    return "patched"
+
+
+def patch_ui_state_visuals(path: str, check_only: bool = False) -> str:
+    """ui_state 每 0.2 s 刷新一次视觉设置，HUD/模型渲染直接读 ui_state.epl_visual。"""
+    src = read(path)
+    if "read_visual_settings" in src:
+        return "already wired"
+    out = src
+    anchor = "from openpilot.selfdrive.ui.lib.prime_state import PrimeState\n"
+    if anchor not in out:
+        raise SystemExit("ui_state.py: prime_state import anchor not found")
+    out = out.replace(
+        anchor,
+        anchor + "from openpilot.selfdrive.ui.epl_visual_settings import (\n"
+                 "  DEFAULT_VISUAL_SETTINGS, read_visual_settings,\n)\n",
+        1,
+    )
+    anchor = "    self.light_sensor: float = -1.0\n"
+    if anchor not in out:
+        raise SystemExit("ui_state.py: light_sensor anchor not found")
+    out = out.replace(anchor, anchor + "    self.epl_visual = DEFAULT_VISUAL_SETTINGS\n", 1)
+    anchor = (
+        "    if time.monotonic() - self._param_update_time > 5.0:\n"
+        "      self.update_params()\n"
+    )
+    if anchor not in out:
+        raise SystemExit("ui_state.py: update param anchor not found")
+    out = out.replace(
+        anchor,
+        "    now = time.monotonic()\n"
+        "    if now - self._param_update_time > 5.0:\n"
+        "      self.update_params()\n"
+        "    if now - getattr(self, '_epl_visual_time', 0.0) > 0.2:\n"
+        "      self.epl_visual = read_visual_settings(self.params)\n"
+        "      self._epl_visual_time = now\n",
+        1,
+    )
+    anchor = "    self._param_update_time = time.monotonic()\n"
+    if anchor not in out:
+        raise SystemExit("ui_state.py: update_params timestamp anchor not found")
+    out = out.replace(anchor, anchor + "    self.epl_visual = read_visual_settings(self.params)\n", 1)
+    if not check_only:
+        write(path, out)
+    return "patched"
+
+
+def patch_list_view_segmented(path: str, check_only: bool = False) -> str:
+    """把 0.10.x 的 MultipleButtonAction 渲染改成胶囊分段控件（均分命中）。"""
+    src = read(path)
+    if "draw_segmented" in src:
+        return "already wired"
+    out = src
+    if "import math\n" not in out:
+        out = out.replace("import os\n", "import math\nimport os\n", 1)
+    anchor = "from openpilot.system.ui.widgets.html_render import"
+    idx = out.find(anchor)
+    if idx < 0:
+        raise SystemExit("list_view.py: html_render import anchor not found")
+    line_end = out.find("\n", idx)
+    out = out[:line_end + 1] + "from openpilot.selfdrive.ui.segmented import draw_segmented, hit_index\n" + out[line_end + 1:]
+
+    anchor = "    self._font = gui_app.font(FontWeight.MEDIUM)\n"
+    cls_idx = out.index("class MultipleButtonAction")
+    init_idx = out.index(anchor, cls_idx)
+    out = out[:init_idx] + anchor + "    self._highlight = float(selected_index)\n" + out[init_idx + len(anchor):]
+
+    start = out.index("  def _render(self, rect: rl.Rectangle):", out.index("class MultipleButtonAction"))
+    end = out.index("\n\nclass ListItem(Widget):", start)
+    block = '''  def _render(self, rect: rl.Rectangle):
+    # EPL: 原来是一排独立绿按钮，改成统一的胶囊分段控件（见 openpilot/selfdrive/ui/segmented.py）
+    dt = rl.get_frame_time()
+    if dt > 0:
+      self._highlight += (self.selected_button - self._highlight) * (1.0 - math.exp(-dt / 0.06))
+    else:
+      self._highlight = float(self.selected_button)
+
+    seg_rect = rl.Rectangle(rect.x, rect.y + (rect.height - BUTTON_HEIGHT) / 2, rect.width, BUTTON_HEIGHT)
+    labels = [_resolve_value(text, "") for text in self.buttons]
+    draw_segmented(seg_rect, labels, self.selected_button, self._font, highlight=self._highlight)
+
+    if not self.enabled:
+      rl.draw_rectangle_rounded(seg_rect, 1.0, 24, rl.Color(0, 0, 0, 140))
+
+  def _handle_mouse_release(self, mouse_pos: MousePos):
+    # EPL: 命中区域必须与绘制一致 —— 现在是均分的胶囊分段，不是独立的定宽按钮
+    seg_rect = rl.Rectangle(self._rect.x, self._rect.y + (self._rect.height - BUTTON_HEIGHT) / 2,
+                            self._rect.width, BUTTON_HEIGHT)
+    if not rl.check_collision_point_rec(mouse_pos, seg_rect):
+      return
+    index = hit_index(mouse_pos.x - seg_rect.x, seg_rect.width, len(self.buttons))
+    self.selected_button = index
+    if self.callback:
+      self.callback(index)'''
+    out = out[:start] + block + out[end:]
+    if not check_only:
+        write(path, out)
+    return "patched"
+
+
+def patch_toggles_groups(path: str, check_only: bool = False) -> str:
+    """设置页 Toggles 按「驾驶 / 安全录制 / 显示」分组（玻璃卡片）。"""
+    src = read(path)
+    if "group_breaks" in src:
+        return "already wired"
+    old = "    self._scroller = Scroller(list(self._toggles.values()), line_separator=True, spacing=0)"
+    if old not in src:
+        raise SystemExit("toggles.py: Scroller anchor not found")
+    new = (
+        "    self._scroller = Scroller(\n"
+        "      list(self._toggles.values()), line_separator=True, spacing=0,\n"
+        "      group_breaks=[self._toggles[k] for k in ('LongitudinalPersonality', 'RecordAudio')\n"
+        "                    if k in self._toggles],\n"
+        "    )"
+    )
+    out = src.replace(old, new, 1)
+    if not check_only:
+        write(path, out)
+    return "patched"
+
+
+def patch_model_renderer_visuals(path: str, check_only: bool = False) -> str:
+    """模型渲染：追踪车辆数据胶囊 + 彩虹车道线。"""
+    src = read(path)
+    if "rainbow_lane_color" in src:
+        return "already wired"
+    out = src
+    anchor = "from openpilot.selfdrive.ui.ui_state import ui_state\n"
+    if anchor not in out:
+        raise SystemExit("model_renderer.py: ui_state import anchor not found")
+    out = out.replace(
+        anchor,
+        anchor + "from openpilot.selfdrive.ui.epl_visual_settings import (\n"
+                 "  DEFAULT_VISUAL_SETTINGS, lead_data_text, rainbow_lane_color,\n)\n",
+        1,
+    )
+    anchor = "from openpilot.system.ui.lib.application import gui_app\n"
+    if anchor not in out:
+        raise SystemExit("model_renderer.py: gui_app import anchor not found")
+    out = out.replace(anchor, "from openpilot.system.ui.lib.application import gui_app, FontWeight\n", 1)
+    anchor = "from openpilot.system.ui.lib.shader_polygon import draw_polygon, Gradient\n"
+    if anchor not in out:
+        raise SystemExit("model_renderer.py: shader_polygon import anchor not found")
+    out = out.replace(anchor, anchor + "from openpilot.system.ui.lib.text_measure import measure_text_cached\n", 1)
+
+    anchor = "  fill_alpha: int = 0\n"
+    if anchor not in out:
+        raise SystemExit("model_renderer.py: LeadVehicle anchor not found")
+    out = out.replace(
+        anchor,
+        anchor + "  d_rel: float = 0.0\n"
+                 "  v_rel: float = 0.0\n"
+                 "  data_anchor: tuple[float, float] | None = None\n",
+        1,
+    )
+
+    anchor = "    self._exp_gradient = Gradient(\n"
+    if anchor not in out:
+        raise SystemExit("model_renderer.py: init anchor not found")
+    inner_end = out.index("    )\n", out.index(anchor))
+    out = out[:inner_end + 6] + "    self._font_medium = gui_app.font(FontWeight.MEDIUM)\n" + out[inner_end + 6:]
+
+    old_ret = "    return LeadVehicle(glow=glow, chevron=chevron, fill_alpha=int(fill_alpha))"
+    if old_ret not in out:
+        raise SystemExit("model_renderer.py: lead vehicle return anchor not found")
+    out = out.replace(
+        old_ret,
+        "    return LeadVehicle(glow=glow, chevron=chevron, fill_alpha=int(fill_alpha),\n"
+        "                       d_rel=float(d_rel), v_rel=float(v_rel),\n"
+        "                       data_anchor=(float(x), float(y + sz * 1.18)))",
+        1,
+    )
+
+    start = out.index("  def _draw_lane_lines(self):")
+    end = out.index("  def _draw_path(self, sm):", start)
+    lane_block = '''  def _draw_lane_lines(self):
+    """Draw lane lines and road edges"""
+    visual = getattr(ui_state, "epl_visual", DEFAULT_VISUAL_SETTINGS)
+    rainbow_t = rl.get_time() if visual.rainbow_mode else 0.0
+    for i, lane_line in enumerate(self._lane_lines):
+      if lane_line.projected_points.size == 0:
+        continue
+
+      alpha = float(np.clip(self._lane_line_probs[i], 0.0, 0.7))
+      if visual.rainbow_mode:
+        r, g, b, a = rainbow_lane_color(rainbow_t, i, alpha)
+        color = rl.Color(r, g, b, a)
+      else:
+        color = rl.Color(255, 255, 255, int(alpha * 255))
+      draw_polygon(self._rect, lane_line.projected_points, color)
+
+    for i, road_edge in enumerate(self._road_edges):
+      if road_edge.projected_points.size == 0:
+        continue
+
+      alpha = np.clip(1.0 - self._road_edge_stds[i], 0.0, 1.0)
+      color = rl.Color(255, 0, 0, int(alpha * 255))
+      draw_polygon(self._rect, road_edge.projected_points, color)
+
+'''
+    out = out[:start] + lane_block + out[end:]
+
+    start = out.index("  def _draw_lead_indicator(self):")
+    end = out.index("  @staticmethod\n  def _get_path_length_idx", start)
+    lead_block = '''  def _draw_lead_indicator(self):
+    # Draw lead vehicles if available
+    visual = getattr(ui_state, "epl_visual", DEFAULT_VISUAL_SETTINGS)
+    mode = getattr(visual, "lead_data_mode", 0)
+    metric = bool(getattr(ui_state, "is_metric", True))
+    v_ego = 0.0
+    if mode:
+      try:
+        v_ego = float(ui_state.sm["carState"].vEgo)
+      except Exception:
+        v_ego = 0.0
+    for lead in self._lead_vehicles:
+      if not lead.glow or not lead.chevron:
+        continue
+
+      rl.draw_triangle_fan(lead.glow, len(lead.glow), rl.Color(218, 202, 37, 255))
+      rl.draw_triangle_fan(lead.chevron, len(lead.chevron), rl.Color(201, 34, 49, lead.fill_alpha))
+      if mode and lead.data_anchor:
+        text = lead_data_text(mode, lead.d_rel, lead.v_rel, v_ego, metric)
+        if text:
+          self._draw_lead_data_text(text, lead.data_anchor)
+
+  def _draw_lead_data_text(self, text: str, anchor: tuple[float, float]) -> None:
+    """追踪车辆下方的数据小胶囊（居中对齐在 anchor 处，限制在屏幕内）。"""
+    font_size, pad_x, pad_y = 26, 12, 6
+    size = measure_text_cached(self._font_medium, text, font_size)
+    w, h = size.x + pad_x * 2, size.y + pad_y * 2
+    x = min(max(anchor[0] - w / 2, self._rect.x + 12), self._rect.x + self._rect.width - w - 12)
+    y = min(max(anchor[1], self._rect.y + 12), self._rect.y + self._rect.height - h - 12)
+    rl.draw_rectangle_rounded(rl.Rectangle(x, y, w, h), 0.6, 8, rl.Color(18, 20, 24, 180))
+    rl.draw_text_ex(self._font_medium, text, rl.Vector2(x + pad_x, y + pad_y),
+                    font_size, 0, rl.Color(242, 244, 247, 255))
+
+'''
+    out = out[:start] + lead_block + out[end:]
+    if not check_only:
+        write(path, out)
+    return "patched"
+
+
+def patch_selfdrived_gps_alert(path: str, check_only: bool = False) -> str:
+    """视觉设置关闭 GPS 丢失警报（selfdrived 判 noGps 的入口加开关）。"""
+    src = read(path)
+    if "EplDisableNoGpsAlert" in src:
+        return "already wired"
+    old = ("    if not gps_ok and self.sm['livePose'].inputsOK and (self.distance_traveled > 1500):\n"
+           "      self.events.add(EventName.noGps)\n")
+    if old not in src:
+        raise SystemExit("selfdrived.py: noGps anchor not found")
+    new = (
+        "    if not gps_ok and self.sm['livePose'].inputsOK and (self.distance_traveled > 1500):\n"
+        "      try:\n"
+        "        disable_gps_alert = self.params.get_bool('EplDisableNoGpsAlert')\n"
+        "      except Exception:\n"
+        "        disable_gps_alert = False\n"
+        "      if not disable_gps_alert:\n"
+        "        self.events.add(EventName.noGps)\n"
+    )
+    out = src.replace(old, new, 1)
+    if not check_only:
+        write(path, out)
+    return "patched"
+
+
+def patch_loggerd_hq(path: str, check_only: bool = False) -> str:
+    """主路高清录像：EplHighQualityVideo 开启时码率提升（1080p 6M / 1440p 12M）。"""
+    src = read(path)
+    if "EplHighQualityVideo" in src:
+        return "already wired"
+    old = (
+        "  static EncoderSettings MainEncoderSettings(int in_width) {\n"
+        "    if (in_width <= 1344) {\n"
+        "      return EncoderSettings{.encode_type = MAIN_ENCODE_TYPE, .bitrate = 5'000'000, .gop_size = 20};\n"
+        "    } else {\n"
+        "      return EncoderSettings{.encode_type = MAIN_ENCODE_TYPE, .bitrate = 10'000'000, .gop_size = 30};\n"
+        "    }\n"
+        "  }\n"
+    )
+    new = (
+        "  static EncoderSettings MainEncoderSettings(int in_width) {\n"
+        "    int bitrate_scale = 1;\n"
+        "    try {\n"
+        "      if (Params().getBool(\"EplHighQualityVideo\")) {\n"
+        "        bitrate_scale = 2;\n"
+        "      }\n"
+        "    } catch (...) {}\n"
+        "    if (in_width <= 1344) {\n"
+        "      return EncoderSettings{.encode_type = MAIN_ENCODE_TYPE, .bitrate = 5'000'000 * bitrate_scale, .gop_size = 20};\n"
+        "    } else {\n"
+        "      return EncoderSettings{.encode_type = MAIN_ENCODE_TYPE, .bitrate = 10'000'000 * bitrate_scale, .gop_size = 30};\n"
+        "    }\n"
+        "  }\n"
+    )
+    if old not in src:
+        raise SystemExit("loggerd.h: MainEncoderSettings anchor not found")
+    out = src.replace(old, new, 1)
+    if not check_only:
+        write(path, out)
+    return "patched"
+
+
 UI_SRC = os.path.join(REPO, "src", "features", "ui")
+ASSETS_SRC = os.path.join(REPO, "design")
 
 
 def copy_ui(tree: str, check_only: bool = False) -> list[str]:
-    """拷设置页的「辅助」面板和行车界面的角标。"""
+    """拷设置页/行车界面组件、0.10.x 适配模板与资产。"""
     pairs = [
         ("assist.py", os.path.join("selfdrive", "ui", "layouts", "settings", "assist.py")),
+        ("visuals.py", os.path.join("selfdrive", "ui", "layouts", "settings", "visuals.py")),
         ("onroad_chip.py", os.path.join("selfdrive", "ui", "onroad", "epl_chip.py")),
         ("chip_logic.py", os.path.join("selfdrive", "ui", "onroad", "chip_logic.py")),
         ("epl_theme.py", os.path.join("selfdrive", "ui", "epl_theme.py")),
+        ("glass_panel.py", os.path.join("selfdrive", "ui", "glass_panel.py")),
+        ("speed_ring.py", os.path.join("selfdrive", "ui", "speed_ring.py")),
+        ("segmented.py", os.path.join("selfdrive", "ui", "segmented.py")),
+        ("epl_visual_settings.py", os.path.join("selfdrive", "ui", "epl_visual_settings.py")),
     ]
     if SUB:
-        pairs.append(("models.py", os.path.join("selfdrive", "ui", "layouts", "settings", "models.py")))
+        # 1.0 树已暂停开发：模型面板不再往 1.0 树同步，避免把 0.10.x 分体模型逻辑带过去。
+        pass
+    else:
+        pairs += [
+            ("models.py", os.path.join("selfdrive", "ui", "layouts", "settings", "models.py")),
+            ("hud_renderer_010.py", os.path.join("selfdrive", "ui", "onroad", "hud_renderer.py")),
+            ("settings_010.py", os.path.join("selfdrive", "ui", "layouts", "settings", "settings.py")),
+            ("scroller_tici_010.py", os.path.join("system", "ui", "widgets", "scroller_tici.py")),
+        ]
     lines = []
     for name, rel in pairs:
         src = os.path.join(UI_SRC, name)
@@ -947,6 +1270,24 @@ def copy_ui(tree: str, check_only: bool = False) -> list[str]:
             lines.append(f"up to date   {rel_posix}")
             continue
         if not check_only:
+            shutil.copyfile(src, dst)
+        lines.append(f"copied       {rel_posix}")
+
+    asset_pairs = [("logo/mark-512.png", "images/epl_mark.png")]
+    for icon in sorted(os.listdir(os.path.join(ASSETS_SRC, "icons"))):
+        if icon.startswith("epl_nav_") and icon.endswith(".png"):
+            asset_pairs.append((os.path.join("icons", icon), os.path.join("icons", icon)))
+    for src_rel, dst_rel in asset_pairs:
+        src = os.path.join(ASSETS_SRC, src_rel)
+        dst = os.path.join(tree, SUB, "selfdrive", "assets", dst_rel)
+        rel_posix = os.path.join("selfdrive", "assets", dst_rel).replace(os.sep, "/")
+        if not os.path.exists(src):
+            continue
+        if os.path.exists(dst) and open(dst, "rb").read() == open(src, "rb").read():
+            lines.append(f"up to date   {rel_posix}")
+            continue
+        if not check_only:
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
             shutil.copyfile(src, dst)
         lines.append(f"copied       {rel_posix}")
     return lines
@@ -1208,8 +1549,13 @@ def main() -> int:
     if not args.skip_ui:
         targets["settings.py"] = tpath(tree, "selfdrive", "ui", "layouts", "settings", "settings.py")
         targets["hud_renderer.py"] = tpath(tree, "selfdrive", "ui", "onroad", "hud_renderer.py")
-    if SUB:  # 模型选择器只接 1.0 管线
-        targets["modeld_helpers.py"] = tpath(tree, "selfdrive", "modeld", "helpers.py")
+        targets["ui_state.py"] = tpath(tree, "selfdrive", "ui", "ui_state.py")
+        targets["model_renderer.py"] = tpath(tree, "selfdrive", "ui", "onroad", "model_renderer.py")
+        targets["list_view.py"] = tpath(tree, "system", "ui", "widgets", "list_view.py")
+        targets["toggles.py"] = tpath(tree, "selfdrive", "ui", "layouts", "settings", "toggles.py")
+    targets["selfdrived.py"] = tpath(tree, "selfdrive", "selfdrived", "selfdrived.py")
+    targets["loggerd.h"] = tpath(tree, "system", "loggerd", "loggerd.h")
+    if not SUB:  # 模型选择器只接实车 0.10.3 分体模型管线
         targets["modeld.py"] = tpath(tree, "selfdrive", "modeld", "modeld.py")
     for name, p in targets.items():
         if not os.path.exists(p):
@@ -1221,25 +1567,37 @@ def main() -> int:
 
     ui_results = []
     if not args.skip_ui:
-        ui_results = [
-            ("selfdrive/ui/layouts/settings/settings.py", patch_settings_panel(targets["settings.py"], args.check)),
-            ("selfdrive/ui/layouts/settings/settings.py", patch_settings_theme(targets["settings.py"], args.check)),
-            ("selfdrive/ui/layouts/settings/settings.py", patch_sidebar_glass(targets["settings.py"], args.check)),
-            ("selfdrive/ui/onroad/hud_renderer.py", patch_hud(targets["hud_renderer.py"], args.check)),
-            ("selfdrive/ui/onroad/hud_renderer.py", patch_hud_theme(targets["hud_renderer.py"], args.check)),
-        ]
         if SUB:
-            ui_results.append(("selfdrive/ui/layouts/settings/settings.py (models)",
-                               patch_settings_models_panel(targets["settings.py"], args.check)))
+            # 1.0：设置页/HUD 走原位补丁，模型选择器单独接
+            ui_results = [
+                ("selfdrive/ui/layouts/settings/settings.py", patch_settings_panel(targets["settings.py"], args.check)),
+                ("selfdrive/ui/layouts/settings/settings.py", patch_settings_theme(targets["settings.py"], args.check)),
+                ("selfdrive/ui/layouts/settings/settings.py", patch_sidebar_glass(targets["settings.py"], args.check)),
+                ("selfdrive/ui/onroad/hud_renderer.py", patch_hud(targets["hud_renderer.py"], args.check)),
+                ("selfdrive/ui/onroad/hud_renderer.py", patch_hud_theme(targets["hud_renderer.py"], args.check)),
+                ("selfdrive/ui/layouts/settings/settings.py (models)",
+                 patch_settings_models_panel(targets["settings.py"], args.check)),
+            ]
+        # 0.10.x 的 HUD/设置页/settings 由 copy_ui 拷专用模板（见 settings_010.py / hud_renderer_010.py）
+        ui_results += [
+            ("selfdrive/ui/ui_state.py (visuals)", patch_ui_state_visuals(targets["ui_state.py"], args.check)),
+            ("selfdrive/ui/onroad/model_renderer.py (visuals)", patch_model_renderer_visuals(targets["model_renderer.py"], args.check)),
+            ("system/ui/widgets/list_view.py (segmented)", patch_list_view_segmented(targets["list_view.py"], args.check)),
+            ("selfdrive/ui/layouts/settings/toggles.py (groups)", patch_toggles_groups(targets["toggles.py"], args.check)),
+        ]
+        ui_results += [
+            ("selfdrive/selfdrived/selfdrived.py (gps alert)", patch_selfdrived_gps_alert(targets["selfdrived.py"], args.check)),
+            ("system/loggerd/loggerd.h (hq video)", patch_loggerd_hq(targets["loggerd.h"], args.check)),
+        ]
 
     model_results = []
-    if SUB:
+    if not SUB:
         model_results = [
             ("common/params_keys.h (models)", patch_params_keys_models(targets["params_keys.h"], args.check)),
             ("system/manager/process_config.py (models)", patch_process_config_models(targets["process_config.py"], args.check)),
         ] + patch_modeld_models(tree, args.check)
     else:
-        model_results = [("model selector (1.0 pipeline only)", MODELS_SKIP)]
+        model_results = [("model selector (0.10.x pipeline only)", MODELS_SKIP)]
 
     results = [
         ((SUB + "/" if SUB else "") + "selfdrive/controls/lib/auto_lane_change.py", copy_module(tree, args.check)),
@@ -1256,10 +1614,11 @@ def main() -> int:
         ((SUB + "/" if SUB else "") + "common/params_keys.h (calib)", patch_params_keys_calib(targets["params_keys.h"], args.check)),
         ((SUB + "/" if SUB else "") + "system/manager/process_config.py (calib)", patch_process_config_calib(targets["process_config.py"], args.check)),
         ((SUB + "/" if SUB else "") + "common/params_keys.h (speed limit)", patch_params_keys_speed_limit(targets["params_keys.h"], args.check)),
+        ((SUB + "/" if SUB else "") + "common/params_keys.h (visuals)", patch_params_keys_visuals(targets["params_keys.h"], args.check)),
     ] + ui_results + model_results + patch_modeld_alc_edges(tree, args.check)
     copies = (copy_mads(tree, args.check) + copy_telemetry(tree, args.check)
               + copy_collector(tree, args.check) + copy_calib(tree, args.check))
-    if SUB:
+    if not SUB:
         copies += copy_models(tree, args.check)
     if not args.skip_ui:
         copies += copy_ui(tree, args.check)

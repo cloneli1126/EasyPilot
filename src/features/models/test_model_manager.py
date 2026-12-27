@@ -21,7 +21,12 @@ import epl_model_manager as mm  # noqa: E402
 from epl_model_manager import ModelManager  # noqa: E402
 
 MAIN = me.MAIN_PKL
-WARP = "driving_warp_1928x1208_tinygrad.pkl"
+WARP = "driving_warp_1928x1208_tinygrad.pkl"  # 额外可选文件，验证非四件套也能下载
+_EXTRA_FILES = {
+    "driving_policy_tinygrad.pkl": b"policy",
+    "driving_vision_metadata.pkl": b"vision-meta",
+    "driving_policy_metadata.pkl": b"policy-meta",
+}
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -133,8 +138,12 @@ class ModelManagerTestBase(unittest.TestCase):
         out_models = []
         files = {}
         for mid, spec in models.items():
+            file_spec = dict(spec["files"])
+            # 0.10.x 模型必须是四件套；测试只关心 MAIN 时自动补齐其余必需文件。
+            for name in me.REQUIRED_FILES:
+                file_spec.setdefault(name, _EXTRA_FILES.get(name, b"main"))
             file_list = []
-            for name, data in spec["files"].items():
+            for name, data in file_spec.items():
                 files[f"{mid}/{name}"] = data
                 file_list.append({
                     "name": name,
@@ -149,7 +158,7 @@ class ModelManagerTestBase(unittest.TestCase):
                 "version": spec.get("version", ""),
                 "files": file_list,
             })
-        catalog = {"schema": 1, "pipeline": "openpilot-1.0", "models": out_models}
+        catalog = {"schema": 1, "pipeline": me.PIPELINE, "models": out_models}
         return catalog, files
 
     def file_requests(self):
@@ -418,7 +427,7 @@ class RefreshTest(ModelManagerTestBase):
         self.assertEqual(out["error"], "")
 
     def test_bad_catalog_not_cached(self):
-        self.start_server({"pipeline": "openpilot-0.10", "models": []}, {})
+        self.start_server({"pipeline": "openpilot-1.0", "models": []}, {})
         params = FakeParams()
         mgr = self.new_manager(params)
         out = mgr.tick()

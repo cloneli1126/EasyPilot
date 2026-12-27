@@ -21,25 +21,32 @@ import epl_models as me  # noqa: E402
 BASE = "https://example.test/epl/models.json"
 SHA_A = hashlib.sha256(b"aaa").hexdigest()
 SHA_B = hashlib.sha256(b"bb").hexdigest()
+SHA_C = hashlib.sha256(b"c").hexdigest()
+SHA_D = hashlib.sha256(b"dd").hexdigest()
+SAMPLE_DATA = (b"aaa", b"bb", b"c", b"dd")
 
 
 def raw_catalog(models=None, **top):
+    files = [
+        {"name": "driving_vision_tinygrad.pkl",
+         "url": "models/m1/driving_vision_tinygrad.pkl", "sha256": SHA_A, "size": 3},
+        {"name": "driving_policy_tinygrad.pkl",
+         "url": "models/m1/driving_policy_tinygrad.pkl", "sha256": SHA_B, "size": 2},
+        {"name": "driving_vision_metadata.pkl",
+         "url": "models/m1/driving_vision_metadata.pkl", "sha256": SHA_C, "size": 1},
+        {"name": "driving_policy_metadata.pkl",
+         "url": "models/m1/driving_policy_metadata.pkl", "sha256": SHA_D, "size": 2},
+    ]
     cat = {
         "schema": 1,
-        "pipeline": "openpilot-1.0",
+        "pipeline": "openpilot-0.10",
         "models": models if models is not None else [
             {
                 "id": "m1",
                 "name": "一号模型",
                 "description": "说明",
                 "version": "2026-12",
-                "files": [
-                    {"name": "driving_tinygrad.pkl", "url": "models/m1/driving_tinygrad.pkl",
-                     "sha256": SHA_A, "size": 3},
-                    {"name": "driving_warp_1928x1208_tinygrad.pkl",
-                     "url": "models/m1/driving_warp_1928x1208_tinygrad.pkl",
-                     "sha256": SHA_B, "size": 2},
-                ],
+                "files": files,
             },
         ],
     }
@@ -55,9 +62,12 @@ class CatalogParseTest(unittest.TestCase):
         self.assertEqual(e.id, "m1")
         self.assertEqual(e.name, "一号模型")
         self.assertEqual(e.version, "2026-12")
-        self.assertEqual(e.total_size, 5)
+        self.assertEqual(e.total_size, 8)
         self.assertEqual(e.files[0].name, me.MAIN_PKL)
-        self.assertEqual(e.files[0].url, "https://example.test/epl/models/m1/driving_tinygrad.pkl")
+        self.assertEqual(e.files[0].name, "driving_vision_tinygrad.pkl")
+        self.assertEqual([f.name for f in e.files], list(me.REQUIRED_FILES))
+        self.assertEqual(e.files[0].url,
+                         "https://example.test/epl/models/m1/driving_vision_tinygrad.pkl")
         self.assertEqual(e.files[0].sha256, SHA_A)
 
     def test_absolute_file_url_kept(self):
@@ -70,7 +80,7 @@ class CatalogParseTest(unittest.TestCase):
         cases = [
             ("not dict", []),
             ("wrong schema", raw_catalog(schema=2)),
-            ("wrong pipeline", raw_catalog(pipeline="openpilot-0.10")),
+            ("wrong pipeline", raw_catalog(pipeline="openpilot-1.0")),
             ("empty models", raw_catalog(models=[])),
             ("too many models", raw_catalog(models=[raw_catalog()["models"][0]] * (me.MAX_MODELS + 1))),
         ]
@@ -89,9 +99,9 @@ class CatalogParseTest(unittest.TestCase):
             ("stock id reserved", mutate(lambda m: m.update(id="stock"))),
             ("empty name", mutate(lambda m: m.update(name=""))),
             ("missing files", mutate(lambda m: m.update(files=[]))),
-            ("missing main pkl", mutate(lambda m: m.update(files=[
-                {"name": "other.pkl", "url": "x", "sha256": SHA_A, "size": 3}]))),
-            ("bad file name", mutate(lambda m: m["files"][0].update(name="../driving_tinygrad.pkl"))),
+            ("missing required pkl", mutate(lambda m: m.update(files=[
+                {"name": "driving_vision_tinygrad.pkl", "url": "x", "sha256": SHA_A, "size": 3}]))),
+            ("bad file name", mutate(lambda m: m["files"][0].update(name="../driving_vision_tinygrad.pkl"))),
             ("bad sha", mutate(lambda m: m["files"][0].update(sha256="xyz"))),
             ("bool size", mutate(lambda m: m["files"][0].update(size=True))),
             ("zero size", mutate(lambda m: m["files"][0].update(size=0))),
@@ -124,7 +134,7 @@ class LocalStateTest(unittest.TestCase):
     def test_install_manifest_and_verify(self):
         d = me.model_dir(self.root, self.entry.id)
         os.makedirs(d)
-        for f, data in zip(self.entry.files, (b"aaa", b"bb")):
+        for f, data in zip(self.entry.files, SAMPLE_DATA):
             with open(os.path.join(d, f.name), "wb") as fh:
                 fh.write(data)
         self.assertFalse(me.is_installed(self.root, self.entry))
@@ -140,7 +150,7 @@ class LocalStateTest(unittest.TestCase):
     def test_manifest_sha_mismatch_not_installed(self):
         d = me.model_dir(self.root, self.entry.id)
         os.makedirs(d)
-        for f, data in zip(self.entry.files, (b"aaa", b"bb")):
+        for f, data in zip(self.entry.files, SAMPLE_DATA):
             with open(os.path.join(d, f.name), "wb") as fh:
                 fh.write(data)
         m = me.build_manifest(self.entry, 1)
@@ -186,11 +196,33 @@ class LocalStateTest(unittest.TestCase):
         self.assertIsNone(me.resolve_active_dir("m1", self.root))
         d = me.model_dir(self.root, "m1")
         os.makedirs(d)
-        self.assertIsNone(me.resolve_active_dir("m1", self.root))  # 缺主模型文件
-        with open(os.path.join(d, me.MAIN_PKL), "wb") as fh:
-            fh.write(b"x")
+        # 四件套任何一件缺失都不能激活（modeld 会同时打开它们）
+        for i, name in enumerate(me.REQUIRED_FILES):
+            with open(os.path.join(d, name), "wb") as fh:
+                fh.write(b"x")
+            if i < len(me.REQUIRED_FILES) - 1:
+                self.assertIsNone(me.resolve_active_dir("m1", self.root))
         self.assertEqual(me.resolve_active_dir("m1", self.root), d)
         self.assertEqual(me.resolve_active_dir(b"m1", self.root), d)
+        # 少任何一个文件都回落 None
+        for name in me.REQUIRED_FILES:
+            os.remove(os.path.join(d, name))
+            self.assertIsNone(me.resolve_active_dir("m1", self.root))
+            with open(os.path.join(d, name), "wb") as fh:
+                fh.write(b"x")
+
+    def test_resolve_model_paths(self):
+        self.assertIsNone(me.resolve_model_paths("stock", self.root))
+        self.assertIsNone(me.resolve_model_paths("m1", self.root))
+        d = me.model_dir(self.root, "m1")
+        os.makedirs(d)
+        for name in me.REQUIRED_FILES:
+            with open(os.path.join(d, name), "wb") as fh:
+                fh.write(b"x")
+        paths = me.resolve_model_paths("m1", self.root)
+        self.assertEqual(set(paths), set(me.MODEL_PATH_KEYS))
+        for key, name in zip(me.MODEL_PATH_KEYS, me.REQUIRED_FILES):
+            self.assertEqual(paths[key], os.path.join(d, name))
 
     def test_default_root_env(self):
         old = os.environ.get("EPL_MODELS_ROOT")

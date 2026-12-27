@@ -30,6 +30,7 @@ def install_stubs():
     rl.begin_scissor_mode = lambda *a, **k: None
     rl.end_scissor_mode = lambda *a, **k: None
     sys.modules["raylib_nb"] = rl
+    sys.modules["pyray"] = rl  # 0.10.x 树导入 pyray
 
     for pkg in ("openpilot", "openpilot.selfdrive", "openpilot.selfdrive.ui",
                 "openpilot.selfdrive.ui.layouts", "openpilot.system",
@@ -73,6 +74,8 @@ def install_stubs():
 
 def load_scroller(tree: str):
     path = os.path.join(tree, "openpilot", "system", "ui", "widgets", "scroller_tici.py")
+    if not os.path.isfile(path):
+        path = os.path.join(tree, "system", "ui", "widgets", "scroller_tici.py")  # 0.10.x
     spec = importlib.util.spec_from_file_location("scroller_tici", path)
     mod = importlib.util.module_from_spec(spec)
     sys.modules["scroller_tici"] = mod

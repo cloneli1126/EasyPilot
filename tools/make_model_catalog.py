@@ -8,12 +8,15 @@
       models/
         <id>/
           model.json               ← 可选：{"name": "...", "version": "...", "description": "..."}
-          driving_tinygrad.pkl     ← 必需：1.0 modeld 主模型
-          driving_warp_1928x1208_tinygrad.pkl   ← 可选：warp 模型
+          driving_vision_tinygrad.pkl    ← 必需：0.10.x 实车 vision 模型
+          driving_policy_tinygrad.pkl    ← 必需：0.10.x 实车 policy 模型
+          driving_vision_metadata.pkl    ← 必需：vision metadata
+          driving_policy_metadata.pkl    ← 必需：policy metadata
 
 规则：
   * 子目录名就是模型 id（字母数字开头，只含字母数字 . _ -，最长 64；`stock` 是保留名）；
-  * 目录里所有 *.pkl 都会进列表（driving_tinygrad.pkl 必须存在，排在第一个）；
+  * 四件套必须齐全，缺任何一个都拒绝生成（0.10.x modeld 启动时需要同时加载它们）；
+  * 目录里所有 *.pkl 都会进列表，四件套按固定顺序排在最前，其余按文件名排；
   * 文件 URL 写成相对路径 models/<id>/<file>，设备按 models.json 所在位置解析，
     所以发布目录可以挂在任意 URL 前缀下；
   * 生成后会用设备端同一套规则（src/features/models/epl_models.parse_catalog）校验一遍，
@@ -93,10 +96,12 @@ def scan(publish_dir: str) -> dict:
       if not em.FILE_RE.match(fname):
         raise em.CatalogError(f"模型 {model_id} 里有不合法的文件名：{fname!r}")
       names.append(fname)
-    if em.MAIN_PKL not in names:
-      raise em.CatalogError(f"模型 {model_id} 缺少主模型文件 {em.MAIN_PKL}")
-    # 主模型排第一，其余按名字排
-    names.sort(key=lambda n: (n != em.MAIN_PKL, n))
+    missing = [name for name in em.REQUIRED_FILES if name not in names]
+    if missing:
+      raise em.CatalogError(f"模型 {model_id} 缺少 0.10.x 模型文件: {', '.join(missing)}")
+    # 四件套按固定顺序排在最前，其余按名字排
+    required = {name: i for i, name in enumerate(em.REQUIRED_FILES)}
+    names.sort(key=lambda n: (required.get(n, len(required)), n))
 
     for fname in names:
       path = os.path.join(model_path, fname)
@@ -142,7 +147,7 @@ def main(argv=None) -> int:
   ap = argparse.ArgumentParser(
     description="从模型发布目录生成 models.json（设备端模型列表）",
     formatter_class=argparse.RawDescriptionHelpFormatter,
-    epilog="布局：<publish-dir>/models/<id>/driving_tinygrad.pkl（+ 可选 model.json 元数据）",
+    epilog="布局：<publish-dir>/models/<id>/ 下放 driving_{vision,policy}_{tinygrad,metadata}.pkl（+ 可选 model.json 元数据）",
   )
   ap.add_argument("publish_dir", help="模型发布目录（里面有 models/ 子目录）")
   ap.add_argument("--check", action="store_true",

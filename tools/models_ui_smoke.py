@@ -1,4 +1,4 @@
-"""用桩把 1.0 设置页「Models」面板构造 + 交互 + 渲染一帧走一遍。
+"""用桩把 0.10.3 设置页「Models」面板构造 + 交互 + 渲染一帧走一遍。
 
 本机没有 raylib、没有屏幕，真跑 UI 不可能；但 Params 键写错、属性名撞方法名
 （比如按钮叫 self._refresh 盖掉 _refresh()）、控件方法不存在这类问题只在运行期
@@ -21,7 +21,7 @@ import sys
 import tempfile
 import types
 
-DEFAULT_TREE = r"H:\Openpilot\official\openpilot-1.0"
+DEFAULT_TREE = r"H:\Openpilot\official\openpilot-0.10.3"
 
 
 class Rect:
@@ -270,30 +270,35 @@ def _write_json(path, obj):
 
 
 def _prepare_root(root: str):
-    """准备一份 catalog 缓存 + 已安装的 m1，未安装的 m2。"""
-    m1_main = b"aaa"
-    m2_main = b"bbbb"
-    m2_warp = b"ww"
+    """准备一份 catalog 缓存 + 已安装的 m1（0.10.x 四件套），未安装的 m2。"""
+    required = (
+        "driving_vision_tinygrad.pkl",
+        "driving_policy_tinygrad.pkl",
+        "driving_vision_metadata.pkl",
+        "driving_policy_metadata.pkl",
+    )
+    m1_files = {name: (b"a" * (3 + i)) for i, name in enumerate(required)}
+    m2_files = {name: (b"b" * (4 + i)) for i, name in enumerate(required)}
+    m2_files["driving_warp_1928x1208_tinygrad.pkl"] = b"ww"
+
+    def files_meta(mid, files):
+        return [
+            {"name": name, "url": f"models/{mid}/{name}",
+             "sha256": _sha(data), "size": len(data)}
+            for name, data in files.items()
+        ]
+
     data = {
         "schema": 1,
-        "pipeline": "openpilot-1.0",
+        "pipeline": "openpilot-0.10",
         "models": [
             {
                 "id": "m1", "name": "一号模型", "version": "2026-12", "description": "稳定版",
-                "files": [
-                    {"name": "driving_tinygrad.pkl", "url": "models/m1/driving_tinygrad.pkl",
-                     "sha256": _sha(m1_main), "size": len(m1_main)},
-                ],
+                "files": files_meta("m1", m1_files),
             },
             {
                 "id": "m2", "name": "二号模型", "version": "", "description": "激进版",
-                "files": [
-                    {"name": "driving_tinygrad.pkl", "url": "models/m2/driving_tinygrad.pkl",
-                     "sha256": _sha(m2_main), "size": len(m2_main)},
-                    {"name": "driving_warp_1928x1208_tinygrad.pkl",
-                     "url": "models/m2/driving_warp_1928x1208_tinygrad.pkl",
-                     "sha256": _sha(m2_warp), "size": len(m2_warp)},
-                ],
+                "files": files_meta("m2", m2_files),
             },
         ],
     }
@@ -303,17 +308,22 @@ def _prepare_root(root: str):
         "data": data,
     })
     os.makedirs(os.path.join(root, "m1"), exist_ok=True)
-    with open(os.path.join(root, "m1", "driving_tinygrad.pkl"), "wb") as f:
-        f.write(m1_main)
+    for name, content in m1_files.items():
+        with open(os.path.join(root, "m1", name), "wb") as f:
+            f.write(content)
     _write_json(os.path.join(root, "m1", "manifest.json"), {
         "schema": 1, "id": "m1", "name": "一号模型", "version": "2026-12", "installed_at": 123,
-        "files": [{"name": "driving_tinygrad.pkl", "sha256": _sha(m1_main), "size": len(m1_main)}],
+        "files": [{"name": name, "sha256": _sha(content), "size": len(content)}
+                  for name, content in m1_files.items()],
     })
 
 
 def run(tree: str) -> int:
-    ui_dir = os.path.join(tree, "openpilot", "selfdrive", "ui")
-    lib_dir = os.path.join(tree, "openpilot", "selfdrive", "controls", "lib")
+    drv = os.path.join(tree, "selfdrive")
+    if not os.path.isdir(drv):
+        drv = os.path.join(tree, "openpilot", "selfdrive")
+    ui_dir = os.path.join(drv, "ui")
+    lib_dir = os.path.join(drv, "controls", "lib")
     models_path = os.path.join(ui_dir, "layouts", "settings", "models.py")
     epl_models_path = os.path.join(lib_dir, "epl_models.py")
     for path in (models_path, epl_models_path):
@@ -492,7 +502,7 @@ def run(tree: str) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--tree", default=DEFAULT_TREE, help=f"openpilot 1.0 树路径（默认 {DEFAULT_TREE}）")
+    parser.add_argument("--tree", default=DEFAULT_TREE, help=f"openpilot 0.10.3 树路径（默认 {DEFAULT_TREE}）")
     args = parser.parse_args()
     return run(args.tree)
 

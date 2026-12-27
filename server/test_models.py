@@ -53,10 +53,10 @@ class ModelsRouteTest(unittest.TestCase):
     cls.data_dir = os.path.join(cls.tmp, "data")
     cls.models_dir = os.path.join(cls.data_dir, "_models")
     os.makedirs(os.path.join(cls.models_dir, "models", "m1"), exist_ok=True)
-    with open(os.path.join(cls.models_dir, "models", "m1", "driving_tinygrad.pkl"), "wb") as f:
+    with open(os.path.join(cls.models_dir, "models", "m1", "driving_vision_tinygrad.pkl"), "wb") as f:
       f.write(cls.FILE_BYTES)
     with open(os.path.join(cls.models_dir, "models.json"), "w", encoding="utf-8") as f:
-      json.dump({"schema": 1, "pipeline": "openpilot-1.0", "models": [{"id": "m1"}]}, f)
+      json.dump({"schema": 1, "pipeline": "openpilot-0.10", "models": [{"id": "m1"}]}, f)
     with open(os.path.join(cls.tmp, "secret.txt"), "w", encoding="utf-8") as f:
       f.write("TOP SECRET")
 
@@ -113,31 +113,31 @@ class ModelsRouteTest(unittest.TestCase):
   # ---------------------------------------------------------------- 文件 + Range
 
   def test_file_full(self):
-    code, body, hdrs = self.req("/models/m1/driving_tinygrad.pkl")
+    code, body, hdrs = self.req("/models/m1/driving_vision_tinygrad.pkl")
     self.assertEqual(code, 200)
     self.assertEqual(body, self.FILE_BYTES)
     self.assertEqual(hdrs.get("Accept-Ranges"), "bytes")
     self.assertEqual(hdrs.get("Content-Length"), str(len(self.FILE_BYTES)))
 
   def test_range_open_ended(self):
-    code, body, hdrs = self.req("/models/m1/driving_tinygrad.pkl", {"Range": "bytes=4-"})
+    code, body, hdrs = self.req("/models/m1/driving_vision_tinygrad.pkl", {"Range": "bytes=4-"})
     self.assertEqual(code, 206)
     self.assertEqual(body, self.FILE_BYTES[4:])
     self.assertEqual(hdrs.get("Content-Range"), f"bytes 4-{len(self.FILE_BYTES) - 1}/{len(self.FILE_BYTES)}")
 
   def test_range_closed(self):
-    code, body, hdrs = self.req("/models/m1/driving_tinygrad.pkl", {"Range": "bytes=4-9"})
+    code, body, hdrs = self.req("/models/m1/driving_vision_tinygrad.pkl", {"Range": "bytes=4-9"})
     self.assertEqual(code, 206)
     self.assertEqual(body, self.FILE_BYTES[4:10])
     self.assertEqual(hdrs.get("Content-Range"), f"bytes 4-9/{len(self.FILE_BYTES)}")
 
   def test_range_suffix(self):
-    code, body, _ = self.req("/models/m1/driving_tinygrad.pkl", {"Range": "bytes=-4"})
+    code, body, _ = self.req("/models/m1/driving_vision_tinygrad.pkl", {"Range": "bytes=-4"})
     self.assertEqual(code, 206)
     self.assertEqual(body, self.FILE_BYTES[-4:])
 
   def test_range_unsatisfiable_416(self):
-    code, _, hdrs = self.req("/models/m1/driving_tinygrad.pkl", {"Range": "bytes=99-"})
+    code, _, hdrs = self.req("/models/m1/driving_vision_tinygrad.pkl", {"Range": "bytes=99-"})
     self.assertEqual(code, 416)
     self.assertEqual(hdrs.get("Content-Range"), f"bytes */{len(self.FILE_BYTES)}")
 
@@ -150,11 +150,11 @@ class ModelsRouteTest(unittest.TestCase):
       "/models/m1/..%2f..%2fsecret.txt",
       "/models/m1/../../secret.txt",
       "/models/m1/sub/file.pkl",
-      "/models/.hidden/driving_tinygrad.pkl",
+      "/models/.hidden/driving_vision_tinygrad.pkl",
       "/models/m1/.hidden",
       "/models/m1/",
       "/models/m1/missing.pkl",
-      "/models/unknown/driving_tinygrad.pkl",
+      "/models/unknown/driving_vision_tinygrad.pkl",
       "/models.json/../secret.txt",
     ]
     for path in cases:
@@ -175,9 +175,17 @@ class CatalogGenTest(unittest.TestCase):
     self.main_bytes = b"alpha-main-model"
     self.warp_bytes = b"warp-model-bytes"
     self.beta_bytes = b"beta-main"
-    self._write("alpha/driving_tinygrad.pkl", self.main_bytes)
+    self.required = {
+      "driving_vision_tinygrad.pkl": self.main_bytes,
+      "driving_policy_tinygrad.pkl": b"alpha-policy",
+      "driving_vision_metadata.pkl": b"alpha-vmeta",
+      "driving_policy_metadata.pkl": b"alpha-pmeta",
+    }
+    for name, data in self.required.items():
+      self._write(f"alpha/{name}", data)
     self._write("alpha/driving_warp_1928x1208_tinygrad.pkl", self.warp_bytes)
-    self._write("beta/driving_tinygrad.pkl", self.beta_bytes)
+    for name in self.required:
+      self._write(f"beta/{name}", (self.beta_bytes if name == "driving_vision_tinygrad.pkl" else b"beta-" + name.encode()))
     with open(os.path.join(self.root, "models", "alpha", "model.json"), "w", encoding="utf-8") as f:
       json.dump({"name": "阿尔法", "version": "2026-12", "description": "稳定"}, f, ensure_ascii=False)
 
@@ -197,7 +205,7 @@ class CatalogGenTest(unittest.TestCase):
     catalog_path = os.path.join(self.root, "models.json")
     with open(catalog_path, "r", encoding="utf-8") as f:
       cat = json.load(f)
-    self.assertEqual((cat["schema"], cat["pipeline"]), (1, "openpilot-1.0"))
+    self.assertEqual((cat["schema"], cat["pipeline"]), (1, "openpilot-0.10"))
     self.assertIn("updated_at", cat)
     self.assertEqual([m["id"] for m in cat["models"]], ["alpha", "beta"])
 
@@ -205,12 +213,12 @@ class CatalogGenTest(unittest.TestCase):
     self.assertEqual(alpha["name"], "阿尔法")
     self.assertEqual(alpha["version"], "2026-12")
     self.assertEqual(alpha["description"], "稳定")
-    # 主模型必须排第一
-    self.assertEqual(alpha["files"][0]["name"], "driving_tinygrad.pkl")
-    self.assertEqual(alpha["files"][0]["url"], "models/alpha/driving_tinygrad.pkl")
+    # 0.10.x 四件套按固定顺序排在最前，额外文件随后
+    self.assertEqual([f["name"] for f in alpha["files"][:4]], list(self.required))
+    self.assertEqual(alpha["files"][0]["url"], "models/alpha/driving_vision_tinygrad.pkl")
     self.assertEqual(alpha["files"][0]["sha256"], hashlib.sha256(self.main_bytes).hexdigest())
     self.assertEqual(alpha["files"][0]["size"], len(self.main_bytes))
-    self.assertEqual(alpha["files"][1]["name"], "driving_warp_1928x1208_tinygrad.pkl")
+    self.assertEqual(alpha["files"][4]["name"], "driving_warp_1928x1208_tinygrad.pkl")
     self.assertEqual(beta["name"], "beta")  # 没 model.json 时名字用 id
 
     # 生成的列表能被设备端解析器接受
@@ -220,14 +228,14 @@ class CatalogGenTest(unittest.TestCase):
       sys.path.insert(0, models_src)
     import epl_models as em
     entries = em.parse_catalog(cat, "https://example.test/epl/models.json")
-    self.assertEqual(entries[0].files[0].url, "https://example.test/epl/models/alpha/driving_tinygrad.pkl")
+    self.assertEqual(entries[0].files[0].url, "https://example.test/epl/models/alpha/driving_vision_tinygrad.pkl")
 
     code, out = self.run_main("--check")
     self.assertEqual(code, 0, out)
 
   def test_check_detects_change(self):
     self.assertEqual(self.run_main()[0], 0)
-    self._write("beta/driving_tinygrad.pkl", b"beta-main-v2")
+    self._write("beta/driving_vision_tinygrad.pkl", b"beta-main-v2")
     code, out = self.run_main("--check")
     self.assertEqual(code, 1, out)
     self.assertIn("OUTDATED", out)
@@ -240,12 +248,14 @@ class CatalogGenTest(unittest.TestCase):
     self.assertEqual(code, 1)
     self.assertIn("OUTDATED", out)
 
-  def test_missing_main_pkl_rejected(self):
+  def test_missing_required_pkl_rejected(self):
     os.makedirs(os.path.join(self.root, "models", "broken"), exist_ok=True)
-    self._write("broken/other.pkl", b"xx")
+    for name in ("driving_vision_tinygrad.pkl", "driving_policy_tinygrad.pkl",
+                 "driving_vision_metadata.pkl"):
+      self._write(f"broken/{name}", b"xx")
     code, out = self.run_main()
     self.assertEqual(code, 1)
-    self.assertIn("driving_tinygrad.pkl", out)
+    self.assertIn("driving_policy_metadata.pkl", out)
     self.assertFalse(os.path.exists(os.path.join(self.root, "models.json")))
 
   def test_empty_models_dir_rejected(self):
@@ -258,7 +268,7 @@ class CatalogGenTest(unittest.TestCase):
 
   def test_bad_model_dir_name_rejected(self):
     os.makedirs(os.path.join(self.root, "models", "-bad"), exist_ok=True)
-    self._write("-bad/driving_tinygrad.pkl", b"x")
+    self._write("-bad/driving_vision_tinygrad.pkl", b"x")
     code, out = self.run_main()
     self.assertEqual(code, 1, out)
 

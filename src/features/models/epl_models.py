@@ -20,9 +20,18 @@ from dataclasses import dataclass, field
 from urllib.parse import urljoin
 
 DEFAULT_CATALOG_URL = "https://119.29.232.132:8787/epl/models.json"
-PIPELINE = "openpilot-1.0"
+PIPELINE = "openpilot-0.10"            # 实车 0.10.3 modeld 的 vision/policy 分体管线
 STOCK_ID = "stock"                     # 官方内置模型的保留 id
-MAIN_PKL = "driving_tinygrad.pkl"      # 1.0 modeld 的主模型文件名
+VISION_PKL = "driving_vision_tinygrad.pkl"
+POLICY_PKL = "driving_policy_tinygrad.pkl"
+VISION_METADATA = "driving_vision_metadata.pkl"
+POLICY_METADATA = "driving_policy_metadata.pkl"
+# 0.10.x modeld 启动时必须同时拿到四件套，缺任何一个都只能回落官方内置模型。
+REQUIRED_FILES = (VISION_PKL, POLICY_PKL, VISION_METADATA, POLICY_METADATA)
+# 供旧调用/展示用的主文件名（0.10.x 以 vision 为主入口）。
+MAIN_PKL = VISION_PKL
+# resolve_model_paths() 返回字典的键与文件顺序一一对应。
+MODEL_PATH_KEYS = ("vision_pkl", "policy_pkl", "vision_metadata", "policy_metadata")
 
 SCHEMA = 1
 MAX_MODELS = 64
@@ -182,8 +191,9 @@ def _parse_entry(raw, idx: int, base_url: str, seen_ids: set) -> ModelEntry:
 
     if total > MAX_TOTAL_BYTES:
         raise CatalogError(f"模型 {model_id} 总大小超过 {human_size(MAX_TOTAL_BYTES)}")
-    if MAIN_PKL not in seen_files:
-        raise CatalogError(f"模型 {model_id} 缺少主模型文件 {MAIN_PKL}")
+    missing = [name for name in REQUIRED_FILES if name not in seen_files]
+    if missing:
+        raise CatalogError(f"模型 {model_id} 缺少 0.10.x 模型文件: {', '.join(missing)}")
 
     return ModelEntry(id=model_id, name=name, description=description,
                       version=version, files=tuple(files))
@@ -342,9 +352,10 @@ def is_installed(root: str, entry: ModelEntry) -> bool:
 
 
 def resolve_active_dir(active_id, root: str | None = None) -> str | None:
-    """EplModelActive → 自定义模型目录；内置/非法/目录缺失/主文件缺失都返回 None。
+    """EplModelActive → 自定义模型目录；内置/非法/目录缺失/四件套不全都返回 None。
 
-    modeld 的 helpers 会调用它：返回 None 时走树里自带的官方模型。
+    0.10.x modeld 启动时必须同时有 vision/policy 的 pkl 与 metadata，少任何一个
+    都宁可回落官方内置模型，也不能让 modeld 半途起不来。
     """
     model_id = decode_str(active_id)
     if not model_id or model_id == STOCK_ID or not ID_RE.match(model_id):
@@ -352,11 +363,19 @@ def resolve_active_dir(active_id, root: str | None = None) -> str | None:
     base = root or default_root()
     d = os.path.join(base, model_id)
     try:
-        if os.path.isdir(d) and os.path.isfile(os.path.join(d, MAIN_PKL)):
+        if os.path.isdir(d) and all(os.path.isfile(os.path.join(d, name)) for name in REQUIRED_FILES):
             return d
     except OSError:
         return None
     return None
+
+
+def resolve_model_paths(active_id, root: str | None = None) -> dict[str, str] | None:
+    """EplModelActive → 0.10.x modeld 四件套绝对路径；不可用时返回 None。"""
+    d = resolve_active_dir(active_id, root)
+    if d is None:
+        return None
+    return {key: os.path.join(d, name) for key, name in zip(MODEL_PATH_KEYS, REQUIRED_FILES)}
 
 
 # --------------------------------------------------------------------------- 清理缓存

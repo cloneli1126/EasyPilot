@@ -113,7 +113,8 @@ class SpeedRing:
     return speed_to_progress(self.speed, self.max_kmh)
 
   def render(self, center: rl.Vector2, outer_radius: float, font_display: rl.Font,
-             font_caption: rl.Font, unit: str = "KM/H", font_size: int = FONT_DISPLAY) -> None:
+             font_caption: rl.Font, unit: str = "KM/H", font_size: int = FONT_DISPLAY,
+             show_value: bool = True) -> None:
     inner = outer_radius * 0.82
     track_inner = outer_radius * 0.86
 
@@ -132,16 +133,17 @@ class SpeedRing:
         # 多画一点点避免段间缝隙（0.6° 重叠在视觉上不可察）
         rl.draw_ring(center, inner, outer_radius, a0, a0 + step_deg * 1.15, 3, color)
 
-    # 中心数字
-    text = speed_text(self.speed)
-    size = measure_text_cached(font_display, text, font_size)
-    rl.draw_text_ex(font_display, text, rl.Vector2(center.x - size.x / 2, center.y - size.y * 0.62),
-                    font_size, 0, TEXT_PRIMARY)
+    if show_value:
+      # 中心数字
+      text = speed_text(self.speed)
+      size = measure_text_cached(font_display, text, font_size)
+      rl.draw_text_ex(font_display, text, rl.Vector2(center.x - size.x / 2, center.y - size.y * 0.62),
+                      font_size, 0, TEXT_PRIMARY)
 
-    # 单位
-    u_size = measure_text_cached(font_caption, unit, FONT_MICRO)
-    rl.draw_text_ex(font_caption, unit, rl.Vector2(center.x - u_size.x / 2, center.y + size.y * 0.28),
-                    FONT_MICRO, 0, TEXT_TERTIARY)
+      # 单位
+      u_size = measure_text_cached(font_caption, unit, FONT_MICRO)
+      rl.draw_text_ex(font_caption, unit, rl.Vector2(center.x - u_size.x / 2, center.y + size.y * 0.28),
+                      FONT_MICRO, 0, TEXT_TERTIARY)
 
 
 SPEED_LIMIT_FILL = rl.Color(255, 255, 255, 240)
