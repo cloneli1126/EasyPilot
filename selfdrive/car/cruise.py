@@ -3,6 +3,7 @@ import numpy as np
 
 from cereal import car
 from openpilot.common.constants import CV
+from openpilot.selfdrive.car.epl_acc_step import epl_acc_step  # EPL acc speed step
 
 
 # WARNING: this value was determined based on the model's training distribution,
@@ -99,7 +100,7 @@ class VCruiseHelper:
     if not self.button_change_states[button_type]["enabled"]:
       return
 
-    v_cruise_delta = v_cruise_delta * (5 if long_press else 1)
+    v_cruise_delta = epl_acc_step(self, is_metric, long_press, imperial_step=IMPERIAL_INCREMENT)  # EPL acc speed step
     if long_press and self.v_cruise_kph % v_cruise_delta != 0:  # partial interval
       self.v_cruise_kph = CRUISE_NEAREST_FUNC[button_type](self.v_cruise_kph / v_cruise_delta) * v_cruise_delta
     else:

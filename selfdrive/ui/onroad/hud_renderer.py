@@ -320,7 +320,8 @@ class HudRenderer(Widget):
     unit = tr("KM/H") if ui_state.is_metric else tr("MPH")
     self._speed_ring.render(center, radius, self._font_bold, self._font_medium, unit=unit, font_size=160,
                             show_value=not visual.hide_speed)
-    self._speed_limit_badge.render(center, radius, self._font_bold, metric=ui_state.is_metric)
+    self._speed_limit_badge.render(center, radius, self._font_bold, metric=ui_state.is_metric,
+                                   speed_kph=self.speed)
 
   def _draw_turn_signals(self, rect: rl.Rectangle) -> None:
     """顶部左右转向灯箭头：跟随 carState 转向灯，约 1.4 Hz 闪烁。"""

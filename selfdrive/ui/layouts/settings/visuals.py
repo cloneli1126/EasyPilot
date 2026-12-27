@@ -27,7 +27,9 @@ from openpilot.selfdrive.ui.epl_visual_settings import (
   PARAM_BLINDSPOT_WARNING, PARAM_DEV_UI_POS, PARAM_DISABLE_GPS_ALERT,
   PARAM_HIDE_SPEED, PARAM_HIGH_QUALITY_VIDEO, PARAM_LEAD_DATA_MODE,
   PARAM_LEAD_START_ALERT, PARAM_RAINBOW_MODE, PARAM_SHOW_TRUE_SPEED,
-  PARAM_SHOW_TURN_SIGNALS, PARAM_STANDSTILL_TIMER, read_visual_settings,
+  PARAM_SHOW_TURN_SIGNALS, PARAM_SPEED_LIMIT_ALERT, PARAM_SPEED_LIMIT_OFFSET,
+  PARAM_STANDSTILL_TIMER, SPEED_LIMIT_OFFSET_LABELS, SPEED_LIMIT_OFFSET_PRESETS,
+  read_visual_settings, speed_limit_offset_index,
 )
 
 DESC = {
@@ -43,6 +45,10 @@ DESC = {
   "GpsAlert": tr_noop("关闭「GPS 无信号」提示。只隐藏该条提醒，不影响定位数据。"),
   "HighQuality": tr_noop("录像使用更高码率（约 2 倍）。会占用更多存储、增加车机负载；"
                          "重启 openpilot 后生效（下次上电或切换设置时）。"),
+  "LimitOffset": tr_noop("限速圆标显示的限速值加上这个偏移（km/h）。"
+                         "0 表示按原车限速显示；偏移也会影响超速判断。"),
+  "LimitAlert": tr_noop("车速超过「限速 + 偏移 + 2 km/h」时，限速圆标变成红底白字并呼吸闪烁。"
+                        "关闭时只显示限速，不提醒超速。"),
 }
 
 
@@ -88,13 +94,21 @@ class VisualsLayout(Widget):
                                   icon="network.png")
     self._hq_video = toggle_item(lambda: tr("录制高清视频"), lambda: tr(DESC["HighQuality"]),
                                  False, callback=self._on_high_quality, icon="wifi_uploading.png")
+    self._limit_offset = multiple_button_item(
+      lambda: tr("限速偏移"), lambda: tr(DESC["LimitOffset"]),
+      buttons=[lambda s=s: s for s in SPEED_LIMIT_OFFSET_LABELS], button_width=110,
+      callback=self._on_limit_offset, selected_index=2, icon="speed_limit.png")
+    self._limit_alert = toggle_item(
+      lambda: tr("超速提醒"), lambda: tr(DESC["LimitAlert"]), False,
+      callback=lambda s: self._on_bool(PARAM_SPEED_LIMIT_ALERT, s), icon="warning.png")
 
     self._scroller = Scroller(
       [self._turn_signals, self._hide_speed, self._true_speed, self._lead_data,
+       self._limit_offset, self._limit_alert,
        self._blindspot, self._rainbow, self._standstill, self._lead_start,
        self._dev_ui, self._gps_alert, self._hq_video],
       line_separator=True, spacing=0,
-      group_breaks=[self._lead_data, self._lead_start])
+      group_breaks=[self._lead_data, self._limit_alert, self._lead_start])
     self._refresh()
 
   # ------------------------------------------------------------ 参数读写
@@ -112,11 +126,19 @@ class VisualsLayout(Widget):
     self._dev_ui.action_item.set_selected_button(min(s.dev_ui_pos, DEV_UI_MAX))
     self._gps_alert.action_item.set_state(s.disable_gps_alert)
     self._hq_video.action_item.set_state(s.high_quality_video)
+    self._limit_offset.action_item.set_selected_button(
+      speed_limit_offset_index(s.speed_limit_offset_kph))
+    self._limit_alert.action_item.set_state(s.speed_limit_alert)
 
   # ------------------------------------------------------------ 回调
 
   def _on_bool(self, key: str, state: bool) -> None:
     self._params.put_bool(key, state)
+    self._refresh()
+
+  def _on_limit_offset(self, index: int) -> None:
+    self._params.put(PARAM_SPEED_LIMIT_OFFSET,
+                     SPEED_LIMIT_OFFSET_PRESETS[max(0, min(index, len(SPEED_LIMIT_OFFSET_PRESETS) - 1))])
     self._refresh()
 
   def _on_lead_data(self, index: int) -> None:

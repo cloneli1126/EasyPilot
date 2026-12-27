@@ -32,6 +32,17 @@ PARAM_STANDSTILL_TIMER = "EplStandstillTimer"
 PARAM_LEAD_START_ALERT = "EplLeadStartAlert"
 PARAM_DISABLE_GPS_ALERT = "EplDisableNoGpsAlert"
 PARAM_HIGH_QUALITY_VIDEO = "EplHighQualityVideo"
+PARAM_SPEED_LIMIT_OFFSET = "EplSpeedLimitOffset"
+PARAM_SPEED_LIMIT_ALERT = "EplSpeedLimitAlert"
+
+# 限速偏移（km/h）：默认 0；UI 预设 -10/-5/0/+5/+10，参数允许更宽再夹紧
+SPEED_LIMIT_OFFSET_MIN = -20
+SPEED_LIMIT_OFFSET_MAX = 20
+SPEED_LIMIT_OFFSET_PRESETS = (-10, -5, 0, 5, 10)
+SPEED_LIMIT_OFFSET_LABELS = ("-10", "-5", "0", "+5", "+10")
+# 超过有效限速多少 km/h 才判超速（避免 GPS/车速微小波动一直闪红）
+OVERSPEED_MARGIN_KPH = 2.0
+MPH_PER_KPH = 0.621371
 
 # 追踪车辆数据：关 / 距离 / 速度 / 时间 / 全部
 LEAD_DATA_OFF = 0
@@ -100,6 +111,8 @@ class VisualSettings:
   lead_start_alert: bool = False
   disable_gps_alert: bool = False
   high_quality_video: bool = False
+  speed_limit_offset_kph: int = 0
+  speed_limit_alert: bool = False
 
 
 DEFAULT_VISUAL_SETTINGS = VisualSettings()
@@ -131,7 +144,54 @@ def read_visual_settings(params) -> VisualSettings:
     lead_start_alert=get_bool(PARAM_LEAD_START_ALERT),
     disable_gps_alert=get_bool(PARAM_DISABLE_GPS_ALERT),
     high_quality_video=get_bool(PARAM_HIGH_QUALITY_VIDEO),
+    speed_limit_offset_kph=_clamp_int(_as_int(get(PARAM_SPEED_LIMIT_OFFSET)),
+                                      SPEED_LIMIT_OFFSET_MIN, SPEED_LIMIT_OFFSET_MAX),
+    speed_limit_alert=get_bool(PARAM_SPEED_LIMIT_ALERT),
   )
+
+
+# ---------------------------------------------------------------- 限速偏移 / 超速提醒
+
+def effective_speed_limit_kph(limit_kph, offset_kph=0) -> int:
+  """原车限速 + 用户偏移；未知限速（<=0）返回 0。"""
+  limit = _clamp_int(limit_kph, 0, 1000)
+  if limit <= 0:
+    return 0
+  offset = _clamp_int(offset_kph, SPEED_LIMIT_OFFSET_MIN, SPEED_LIMIT_OFFSET_MAX)
+  # 偏移后不能小于 0（例如 5 km/h 限速 + -10 => 0，视作无有效限速）
+  return max(0, limit + offset)
+
+
+def speed_limit_text(limit_kph, offset_kph=0, metric: bool = True) -> str:
+  """限速圆标文字；未知/调整后为 0 返回空串。"""
+  eff = effective_speed_limit_kph(limit_kph, offset_kph)
+  if eff <= 0:
+    return ""
+  if metric:
+    return str(int(eff))
+  return str(int(round(eff * MPH_PER_KPH)))
+
+
+def speed_limit_overspeed(speed_kph, limit_kph, offset_kph=0,
+                          alert_enabled: bool = False) -> bool:
+  """当前速度是否超过「限速 + 偏移 + 2 km/h」；提醒关闭或限速未知返回 False。"""
+  if not alert_enabled:
+    return False
+  eff = effective_speed_limit_kph(limit_kph, offset_kph)
+  if eff <= 0:
+    return False
+  try:
+    speed = float(speed_kph)
+  except (TypeError, ValueError):
+    return False
+  return speed > eff + OVERSPEED_MARGIN_KPH
+
+
+def speed_limit_offset_index(offset_kph) -> int:
+  """参数值 -> 设置页分段控件下标（就近吸附到预设）。"""
+  value = _clamp_int(offset_kph, SPEED_LIMIT_OFFSET_MIN, SPEED_LIMIT_OFFSET_MAX)
+  return min(range(len(SPEED_LIMIT_OFFSET_PRESETS)),
+             key=lambda i: abs(SPEED_LIMIT_OFFSET_PRESETS[i] - value))
 
 
 # ---------------------------------------------------------------- 追踪车辆数据

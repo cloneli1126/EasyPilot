@@ -37,6 +37,27 @@ from openpilot.selfdrive.ui.epl_theme import (
   TEXT_PRIMARY,
   TEXT_TERTIARY,
 )
+try:
+  from openpilot.selfdrive.ui.epl_visual_settings import (
+    PARAM_SPEED_LIMIT_ALERT,
+    PARAM_SPEED_LIMIT_OFFSET,
+    effective_speed_limit_kph,
+    speed_limit_overspeed,
+    speed_limit_text,
+  )
+except ImportError:                                # 源树单测：按同目录加载纯逻辑模块
+  import os
+  import sys
+  _HERE = os.path.dirname(os.path.abspath(__file__))
+  if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+  from epl_visual_settings import (  # type: ignore  # noqa: E402
+    PARAM_SPEED_LIMIT_ALERT,
+    PARAM_SPEED_LIMIT_OFFSET,
+    effective_speed_limit_kph,
+    speed_limit_overspeed,
+    speed_limit_text,
+  )
 
 # 弧的几何：raylib 角度约定 0° = 3 点钟方向、顺时针为正
 ARC_START_DEG = 135.0
@@ -150,13 +171,9 @@ SPEED_LIMIT_FILL = rl.Color(255, 255, 255, 240)
 MPH_PER_KPH = 0.621371
 
 
-def speed_limit_display(limit_kph: int, metric: bool = True) -> str:
+def speed_limit_display(limit_kph: int, metric: bool = True, offset_kph: int = 0) -> str:
   """限速值 -> 圆标文字；<=0 或无效返回空串（不画）。英制按 mph 四舍五入。"""
-  if not limit_kph or limit_kph <= 0:
-    return ""
-  if metric:
-    return str(int(round(limit_kph)))
-  return str(int(round(limit_kph * MPH_PER_KPH)))
+  return speed_limit_text(limit_kph, offset_kph, metric)
 
 
 def speed_limit_badge_geometry(center: rl.Vector2, outer_radius: float) -> tuple[rl.Vector2, float]:
@@ -195,9 +212,34 @@ class SpeedLimitBadge:
   def __init__(self, period: float = 0.5):
     self.period = period
     self.limit_kph = 0
+    self.offset_kph = 0
+    self.alert_enabled = False
+    self.effective_limit_kph = 0
+    self.overspeed = False
     self._params = None
     self._next_read = 0.0
     self._reads = 0
+
+  def _read_int(self, key: str, default: int = 0) -> int:
+    try:
+      raw = self._params.get(key)
+      if isinstance(raw, (bytes, bytearray)):
+        raw = raw.decode("utf-8", "replace")
+      return int(str(raw).strip() or default) if raw is not None else default
+    except Exception:
+      return default
+
+  def _read_bool(self, key: str) -> bool:
+    try:
+      return bool(self._params.get_bool(key))
+    except Exception:
+      try:
+        raw = self._params.get(key)
+        if isinstance(raw, (bytes, bytearray)):
+          raw = raw.decode("utf-8", "replace")
+        return str(raw).strip().lower() in ("1", "true", "yes", "on")
+      except Exception:
+        return False
 
   def update(self, now: float) -> int:
     if now < self._next_read:
@@ -208,19 +250,33 @@ class SpeedLimitBadge:
       if self._params is None:
         from openpilot.common.params import Params
         self._params = Params()
-      raw = self._params.get(self.KEY)
-      if isinstance(raw, (bytes, bytearray)):
-        raw = raw.decode("utf-8", "replace")
-      self.limit_kph = int(str(raw).strip() or 0) if raw is not None else 0
+      self.limit_kph = self._read_int(self.KEY, 0)
+      self.offset_kph = self._read_int(PARAM_SPEED_LIMIT_OFFSET, 0)
+      self.offset_kph = max(-20, min(20, self.offset_kph))
+      self.alert_enabled = self._read_bool(PARAM_SPEED_LIMIT_ALERT)
+      self.effective_limit_kph = effective_speed_limit_kph(self.limit_kph, self.offset_kph)
     except Exception:
       self.limit_kph = 0
+      self.offset_kph = 0
+      self.alert_enabled = False
+      self.effective_limit_kph = 0
     return self.limit_kph
 
   def render(self, center: rl.Vector2, outer_radius: float, font: rl.Font,
-             metric: bool = True, now: float | None = None) -> None:
-    limit = self.update(time.monotonic() if now is None else now)
-    text = speed_limit_display(limit, metric)
+             metric: bool = True, now: float | None = None,
+             speed_kph: float = 0.0) -> None:
+    now = time.monotonic() if now is None else now
+    limit = self.update(now)
+    text = speed_limit_display(limit, metric, self.offset_kph)
     if not text:
+      self.overspeed = False
       return
+    self.overspeed = speed_limit_overspeed(speed_kph, limit, self.offset_kph, self.alert_enabled)
     pos, radius = speed_limit_badge_geometry(center, outer_radius)
-    draw_speed_limit_badge(pos, radius, text, font, ACCENT_DANGER, SPEED_LIMIT_FILL, TEXT_INVERSE)
+    if self.overspeed:
+      # 超速：红底白字 + 呼吸边框，和正常白底红圈明显区分
+      pulse = 0.55 + 0.45 * (0.5 + 0.5 * math.sin(now * 6.0))
+      fill = rl.Color(ACCENT_DANGER.r, ACCENT_DANGER.g, ACCENT_DANGER.b, int(255 * pulse))
+      draw_speed_limit_badge(pos, radius, text, font, SPEED_LIMIT_FILL, fill, TEXT_PRIMARY)
+    else:
+      draw_speed_limit_badge(pos, radius, text, font, ACCENT_DANGER, SPEED_LIMIT_FILL, TEXT_INVERSE)

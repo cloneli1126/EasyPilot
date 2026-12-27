@@ -41,9 +41,21 @@ MAX_TOTAL_BYTES = 4 * 1024 ** 3        # 单个模型 4 GB
 MAX_NAME_LEN = 80
 MAX_VERSION_LEN = 40
 MAX_DESC_LEN = 500
+MAX_DATE_LEN = 40
+MAX_CAR_LEN = 64
+MAX_CARS = 32
 CATALOG_CACHE_NAME = "catalog.json"
 STATE_NAME = "state.json"
 CACHE_DIR_NAME = ".cache"
+
+PARAM_FAVORITES = "EplModelFavorites"
+PARAM_FILTER = "EplModelFilter"
+
+MODEL_FILTER_ALL = 0
+MODEL_FILTER_FAVORITE = 1
+MODEL_FILTER_MATCH = 2
+MODEL_FILTER_MAX = MODEL_FILTER_MATCH
+MODEL_FILTER_LABELS = ("全部", "收藏", "匹配本车")
 
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$")
@@ -69,6 +81,8 @@ class ModelEntry:
     description: str = ""
     version: str = ""
     files: tuple[ModelFile, ...] = field(default_factory=tuple)
+    updated_at: str = ""
+    cars: tuple[str, ...] = field(default_factory=tuple)
 
     @property
     def total_size(self) -> int:
@@ -152,6 +166,32 @@ def _parse_entry(raw, idx: int, base_url: str, seen_ids: set) -> ModelEntry:
     if len(description) > MAX_DESC_LEN:
         raise CatalogError(f"模型 {model_id} 的 description 超过 {MAX_DESC_LEN} 字")
 
+    # 可选元数据（向后兼容：老 catalog 没有这两个字段也能正常解析）
+    raw_date = raw.get("updated_at", raw.get("date", ""))
+    if raw_date is None:
+        raw_date = ""
+    if not isinstance(raw_date, str):
+        raise CatalogError(f"模型 {model_id} 的 updated_at 必须是字符串")
+    updated_at = raw_date.strip()
+    if len(updated_at) > MAX_DATE_LEN:
+        raise CatalogError(f"模型 {model_id} 的 updated_at 超过 {MAX_DATE_LEN} 字")
+
+    raw_cars = raw.get("cars", [])
+    if raw_cars is None:
+        raw_cars = []
+    if not isinstance(raw_cars, list):
+        raise CatalogError(f"模型 {model_id} 的 cars 必须是数组")
+    if len(raw_cars) > MAX_CARS:
+        raise CatalogError(f"模型 {model_id} 的 cars 超过 {MAX_CARS} 个")
+    cars: list[str] = []
+    for cidx, rc in enumerate(raw_cars):
+        car = decode_str(rc)
+        if not car or len(car) > MAX_CAR_LEN:
+            raise CatalogError(f"模型 {model_id} 的 cars[{cidx}] 为空或超过 {MAX_CAR_LEN} 字")
+        car = car.upper()
+        if car not in cars:
+            cars.append(car)
+
     raw_files = raw.get("files")
     if not isinstance(raw_files, list) or not raw_files:
         raise CatalogError(f"模型 {model_id} 没有 files")
@@ -196,7 +236,8 @@ def _parse_entry(raw, idx: int, base_url: str, seen_ids: set) -> ModelEntry:
         raise CatalogError(f"模型 {model_id} 缺少 0.10.x 模型文件: {', '.join(missing)}")
 
     return ModelEntry(id=model_id, name=name, description=description,
-                      version=version, files=tuple(files))
+                      version=version, files=tuple(files),
+                      updated_at=updated_at, cars=tuple(cars))
 
 
 def parse_catalog(data, base_url: str = DEFAULT_CATALOG_URL) -> list[ModelEntry]:
@@ -236,6 +277,92 @@ def load_cached_catalog(root: str) -> list[ModelEntry]:
         return parse_catalog(cache["data"], decode_str(cache.get("catalog_url")) or DEFAULT_CATALOG_URL)
     except CatalogError:
         return []
+
+
+# --------------------------------------------------------------------------- 收藏 / 筛选 / 元数据
+
+def parse_favorites(raw) -> tuple[str, ...]:
+    """Params 里的逗号分隔收藏 id -> 去重、只保留合法 id（保持顺序）。"""
+    text = decode_str(raw)
+    out: list[str] = []
+    for part in text.split(","):
+        mid = part.strip()
+        if safe_model_id(mid) and mid not in out:
+            out.append(mid)
+    return tuple(out)
+
+
+def format_favorites(ids) -> str:
+    out: list[str] = []
+    for mid in ids or ():
+        mid = decode_str(mid)
+        if safe_model_id(mid) and mid not in out:
+            out.append(mid)
+    return ",".join(out)
+
+
+def is_favorite(raw, model_id) -> bool:
+    return decode_str(model_id) in parse_favorites(raw)
+
+
+def toggle_favorite(raw, model_id) -> str:
+    """切换收藏状态，返回可直接写回 `EplModelFavorites` 的字符串。"""
+    mid = decode_str(model_id)
+    favs = list(parse_favorites(raw))
+    if not safe_model_id(mid):
+        return format_favorites(favs)
+    if mid in favs:
+        favs.remove(mid)
+    else:
+        favs.append(mid)
+    return format_favorites(favs)
+
+
+def normalize_updated_at(raw) -> str:
+    """把 ISO 时间/日期规范成显示用 YYYY-MM-DD；认不出则原样返回。"""
+    text = decode_str(raw)
+    if not text:
+        return ""
+    head = text.split("T", 1)[0].split(" ", 1)[0]
+    parts = head.split("-")
+    if len(parts) == 3 and all(p.isdigit() for p in parts):
+        y, m, d = parts
+        if len(y) == 4 and len(m) in (1, 2) and len(d) in (1, 2):
+            return f"{y}-{int(m):02d}-{int(d):02d}"
+    return text[:MAX_DATE_LEN]
+
+
+def updated_text(entry: ModelEntry) -> str:
+    date = normalize_updated_at(entry.updated_at)
+    return f"更新 {date}" if date else ""
+
+
+def car_match_label(entry: ModelEntry, current_car) -> str:
+    """车型匹配标记：没有 cars 信息返回空串；当前车型未知也不乱标。"""
+    car = decode_str(current_car).upper()
+    if not entry.cars or not car:
+        return ""
+    return "匹配本车" if car in entry.cars else "不匹配"
+
+
+def filter_entries(entries, mode, favorites_raw="", current_car=""):
+    """按 全部/收藏/匹配本车 过滤；非法 mode 当全部。返回新列表不修改输入。"""
+    try:
+        mode = int(mode or 0)
+    except (TypeError, ValueError):
+        mode = MODEL_FILTER_ALL
+    if mode < MODEL_FILTER_ALL or mode > MODEL_FILTER_MAX:
+        mode = MODEL_FILTER_ALL
+    entries = list(entries)
+    if mode == MODEL_FILTER_ALL:
+        return entries
+    if mode == MODEL_FILTER_FAVORITE:
+        favs = set(parse_favorites(favorites_raw))
+        return [e for e in entries if e.id in favs]
+    car = decode_str(current_car).upper()
+    if not car:
+        return []
+    return [e for e in entries if car in e.cars]
 
 
 # --------------------------------------------------------------------------- 本地文件
