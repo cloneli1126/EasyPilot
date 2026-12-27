@@ -52,9 +52,11 @@ def _install_raylib():
     for name in ("draw_rectangle_rounded", "draw_rectangle_rounded_lines_ex", "draw_text_ex",
                  "draw_line", "draw_rectangle", "draw_texture_pro", "draw_texture_ex",
                  "begin_scissor_mode", "end_scissor_mode", "draw_ring", "draw_circle_v",
-                 "draw_circle", "draw_rectangle_gradient_v"):
+                 "draw_circle", "draw_rectangle_gradient_v", "draw_triangle"):
         setattr(rl, name, lambda *a, **k: None)
     rl.measure_text_ex = lambda font, text, size, spacing=0: Vec2(len(str(text)) * size * 0.5, size)
+    rl.check_collision_point_rec = lambda point, rect: (
+        rect.x <= point.x <= rect.x + rect.width and rect.y <= point.y <= rect.y + rect.height)
     rl.get_frame_time = lambda: 1.0 / 60.0
     rl.get_time = lambda: 0.0
     rl.WHITE = Color(255, 255, 255)
@@ -221,7 +223,54 @@ def _install_stubs():
 
     widgets.Widget = Widget
 
+    app = types.ModuleType("openpilot.system.ui.lib.application")
+    app.gui_app = types.SimpleNamespace(font=lambda weight: object())
+    app.FontWeight = types.SimpleNamespace(THIN=0, LIGHT=1, NORMAL=2, MEDIUM=3, BOLD=4)
+    sys.modules["openpilot.system.ui.lib.application"] = app
+
+    tm = types.ModuleType("openpilot.system.ui.lib.text_measure")
+    tm.measure_text_cached = lambda font, text, size: Vec2(len(str(text)) * size * 0.5, size)
+    sys.modules["openpilot.system.ui.lib.text_measure"] = tm
+
     list_view = types.ModuleType("openpilot.system.ui.widgets.list_view")
+
+    class ItemAction(Widget):
+        def __init__(self, width=100, enabled=True):
+            super().__init__()
+            self._rect = Rect(0, 0, width, 0)
+            self._enabled = enabled
+
+        def get_width_hint(self):
+            return self._rect.width
+
+        def set_enabled(self, enabled):
+            self._enabled = enabled
+
+        @property
+        def enabled(self):
+            return self._enabled() if callable(self._enabled) else bool(self._enabled)
+
+        def _handle_mouse_release(self, mouse_pos):
+            pass
+
+    class ListItem(FakeListItem):
+        def __init__(self, title=None, icon=None, description=None, description_visible=False,
+                     callback=None, action_item=None):
+            super().__init__(title=title, description=description, action_item=action_item, callback=callback)
+            self.icon = icon
+
+    class FakeMultipleAction(FakeAction):
+        def __init__(self, buttons, selected_index, callback):
+            super().__init__("")
+            self.buttons = buttons
+            self.selected_button = selected_index
+            self.callback = callback
+
+        def set_selected_button(self, index):
+            self.selected_button = index
+
+        def get_selected_button(self):
+            return self.selected_button
 
     def button_item(title, button_text, description=None, callback=None, enabled=True):
         return FakeListItem(title=title, description=description,
@@ -233,8 +282,16 @@ def _install_stubs():
                             action_item=FakeAction(value, enabled),
                             callback=callback, enabled=enabled)
 
+    def multiple_button_item(title, description, buttons, selected_index=0, callback=None,
+                             button_width=250, icon=""):
+        action = FakeMultipleAction(buttons, selected_index, callback)
+        return FakeListItem(title=title, description=description, action_item=action)
+
+    list_view.ItemAction = ItemAction
+    list_view.ListItem = ListItem
     list_view.button_item = button_item
     list_view.text_item = text_item
+    list_view.multiple_button_item = multiple_button_item
     sys.modules["openpilot.system.ui.widgets.list_view"] = list_view
 
     scroller = types.ModuleType("openpilot.system.ui.widgets.scroller_tici")
@@ -247,7 +304,7 @@ def _install_stubs():
     sys.modules["openpilot.system.ui.lib.multilang"] = ml
 
     ui_state_mod = types.ModuleType("openpilot.selfdrive.ui.ui_state")
-    ui_state_mod.ui_state = types.SimpleNamespace(update_params=lambda: None)
+    ui_state_mod.ui_state = types.SimpleNamespace(update_params=lambda: None, CP=None)
     sys.modules["openpilot.selfdrive.ui.ui_state"] = ui_state_mod
 
 
@@ -294,10 +351,12 @@ def _prepare_root(root: str):
         "models": [
             {
                 "id": "m1", "name": "一号模型", "version": "2026-12", "description": "稳定版",
+                "updated_at": "2026-11-20T08:30:00Z", "cars": ["BYD_TANG_DMI_21"],
                 "files": files_meta("m1", m1_files),
             },
             {
                 "id": "m2", "name": "二号模型", "version": "", "description": "激进版",
+                "updated_at": "2026-12-01", "cars": ["BYD_SONG_PLUS"],
                 "files": files_meta("m2", m2_files),
             },
         ],
@@ -342,7 +401,7 @@ def run(tree: str) -> int:
             keys_text = open(params_keys_path, encoding="utf-8").read()
             for key in ("EplModelActive", "EplModelCatalogUrl", "EplModelDownloading", "EplModelError",
                         "EplModelProgress", "EplModelRefresh", "EplModelRequest", "EplModelWant",
-                        "EplModelClearCache"):
+                        "EplModelClearCache", "EplModelFavorites", "EplModelFilter"):
                 if f'"{key}"' not in keys_text:
                     failures.append(f"params_keys.h 未注册 {key}")
         else:
@@ -495,6 +554,53 @@ def run(tree: str) -> int:
         if layout._cache_clearable():
             failures.append("下载进行中时清理按钮应禁用")
         params.data["EplModelDownloading"] = ""
+
+        # 12. 收藏 / 更新时间 / 车型匹配 / 筛选
+        layout._installed_at = 0.0
+        layout._refresh()
+        if "更新 2026-11-20" not in layout._row_desc(0):
+            failures.append(f"行描述缺更新时间: {layout._row_desc(0)!r}")
+        row_action = layout._rows[0].action_item
+        row_action.set_rect(Rect(0, 0, 346, 100))
+        row_action.render(Rect(0, 0, 346, 100))
+        row_action._handle_mouse_release(Vec2(42, 50))  # 点星标
+        layout._refresh()
+        if params.data.get("EplModelFavorites") != "m1":
+            failures.append(f"点星标后 Favorites={params.data.get('EplModelFavorites')!r}")
+        if not layout._row_fav(0) or not layout._row_title(0).startswith("★ "):
+            failures.append(f"收藏后标题未带星: {layout._row_title(0)!r}")
+        if layout._row_title(0) != "★ 一号模型 (2026-12)":
+            failures.append(f"收藏后标题不对: {layout._row_title(0)!r}")
+
+        ui_state_stub = sys.modules["openpilot.selfdrive.ui.ui_state"].ui_state
+        ui_state_stub.CP = types.SimpleNamespace(carFingerprint="BYD_TANG_DMI_21")
+        layout._on_filter(2)  # 匹配本车
+        if len(layout._visible) != 1 or layout._entry(0) is None or layout._entry(0).id != "m1":
+            failures.append(f"匹配本车筛选结果不对: {[e.id for e in layout._visible]}")
+        if "匹配本车" not in layout._row_title(0):
+            failures.append(f"匹配标记未显示: {layout._row_title(0)!r}")
+        if layout._rows[1].is_visible:
+            failures.append("筛选后多余行应隐藏")
+        ui_state_stub.CP = None
+        layout._on_filter(1)  # 收藏
+        if [e.id for e in layout._visible] != ["m1"]:
+            failures.append(f"收藏筛选结果不对: {[e.id for e in layout._visible]}")
+        if params.data.get("EplModelFilter") != 1:
+            failures.append(f"筛选参数未写入: {params.data.get('EplModelFilter')!r}")
+        layout._on_filter(0)  # 全部
+        if len(layout._visible) != 2 or not layout._rows[1].is_visible:
+            failures.append("切回全部后两行应可见")
+        layout._on_fav(0)  # 取消收藏
+        if params.data.get("EplModelFavorites") != "" or layout._row_fav(0):
+            failures.append("取消收藏后状态不对")
+        if layout._row_title(0) != "一号模型 (2026-12)":
+            failures.append(f"取消收藏后标题不对: {layout._row_title(0)!r}")
+        # 收藏筛选下空列表也能安全渲染/点击
+        layout._on_filter(1)
+        if layout._visible:
+            failures.append("无收藏时收藏筛选应为空")
+        layout._on_fav(0)
+        layout._on_filter(0)
     finally:
         if old_env is None:
             os.environ.pop("EPL_MODELS_ROOT", None)

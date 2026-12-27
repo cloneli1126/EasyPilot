@@ -209,9 +209,9 @@ def run(tree: str) -> int:
     # 1. 构造 / 默认全关 / 分组与项数
     if layout._turn_signals.action_item.get_state():
         failures.append("默认状态应为全关")
-    if len(layout._scroller.items) != 11:
-        failures.append(f"面板应有 11 项，实际 {len(layout._scroller.items)}")
-    if len(layout._scroller.kwargs.get("group_breaks") or []) != 2:
+    if len(layout._scroller.items) != 13:
+        failures.append(f"面板应有 13 项，实际 {len(layout._scroller.items)}")
+    if len(layout._scroller.kwargs.get("group_breaks") or []) != 3:
         failures.append("应分三组（两处 group_breaks）")
     if len(layout._lead_data.buttons) != len(vs.LEAD_DATA_LABELS):
         failures.append("追踪车辆数据分段按钮数不对")

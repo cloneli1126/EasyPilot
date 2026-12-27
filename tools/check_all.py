@@ -83,6 +83,8 @@ def main() -> int:
         ([py, os.path.join("src", "features", "mads", "test_mads.py")], "MADS 状态机"),
         ([py, os.path.join("src", "features", "mads", "test_bridge.py")], "MADS 映射层"),
         ([py, os.path.join("src", "features", "auto_lane_change", "test_auto_lane_change.py")], "打灯变道"),
+        ([py, os.path.join("src", "features", "cruise", "test_acc_speed_step.py")], "ACC 速度步进"),
+        ([py, os.path.join("src", "features", "lane_offset", "test_lane_offset.py")], "车道偏移"),
         ([py, os.path.join("src", "features", "telemetry", "test_telemetry.py")], "遥测/日志"),
         ([py, os.path.join("src", "features", "collector", "test_collector.py")], "数据采集器内核"),
         ([py, os.path.join("src", "features", "collector", "test_fileserver.py")], "采集器导出服务"),
@@ -108,6 +110,9 @@ def main() -> int:
             # ui_smoke 针对 0.10.x 的面板路径；1.0 的 raylib UI 用 hud_smoke
             if kind == "0.10":
                 checks.append(([py, os.path.join("tools", "ui_smoke.py"), "--tree", args.tree], "UI 桩渲染"))
+                checks.append(([py, os.path.join("tools", "hud_smoke.py"), "--tree", args.tree], "HUD 冒烟"))
+                checks.append(([py, os.path.join("tools", "visuals_ui_smoke.py"), "--tree", args.tree], "视觉面板冒烟"))
+                checks.append(([py, os.path.join("tools", "assist_ui_smoke.py"), "--tree", args.tree], "辅助面板冒烟"))
                 checks.append(([py, os.path.join("tools", "models_ui_smoke.py"), "--tree", args.tree], "模型面板冒烟"))
             elif kind == "1.0":
                 checks.append(([py, os.path.join("tools", "hud_smoke.py"), "--tree", args.tree], "HUD 冒烟"))

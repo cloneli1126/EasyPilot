@@ -101,8 +101,22 @@ def _install_stubs():
         def __init__(self, x=0, y=0, w=0, h=0):
             self.x, self.y, self.width, self.height = x, y, w, h
 
+    class Vector2:
+        def __init__(self, x=0, y=0):
+            self.x, self.y = x, y
+
+    class Color:
+        def __init__(self, r=0, g=0, b=0, a=255):
+            self.r, self.g, self.b, self.a = r, g, b, a
+
     rl.Rectangle = Rectangle
+    rl.Vector2 = Vector2
+    rl.Color = Color
+    for name in ("draw_text_ex", "draw_triangle", "draw_circle_v", "draw_rectangle_rounded",
+                 "draw_line", "draw_ring"):
+        setattr(rl, name, lambda *a, **k: None)
     sys.modules["raylib_nb"] = rl
+    sys.modules["pyray"] = rl
 
     for name in ("openpilot", "openpilot.common", "openpilot.selfdrive",
                  "openpilot.selfdrive.ui", "openpilot.selfdrive.ui.layouts",
@@ -144,7 +158,53 @@ def _install_stubs():
 
     widgets.Widget = Widget
 
+    button_mod = types.ModuleType("openpilot.system.ui.widgets.button")
+
+    class ButtonStyle:
+        LIST_ACTION = "list_action"
+
+    class Button(Widget):
+        def __init__(self, text="", button_style=None, text_padding=0, click_callback=None, **kwargs):
+            super().__init__()
+            self.text = text
+            self.click_callback = click_callback
+            self.enabled = True
+
+        def render(self, rect=None):
+            return None
+
+    button_mod.Button = Button
+    button_mod.ButtonStyle = ButtonStyle
+    sys.modules["openpilot.system.ui.widgets.button"] = button_mod
+
     list_view = types.ModuleType("openpilot.system.ui.widgets.list_view")
+
+    class ItemAction(Widget):
+        def __init__(self, width=100, enabled=True):
+            super().__init__()
+            self._rect = Rectangle(0, 0, width, 0)
+            self.enabled = enabled
+
+        def get_width_hint(self):
+            return self._rect.width
+
+        def set_enabled(self, enabled):
+            self.enabled = enabled
+
+        def _handle_mouse_release(self, mouse_pos):
+            pass
+
+    class ListItem(Widget):
+        def __init__(self, title=None, icon=None, description=None, description_visible=False,
+                     callback=None, action_item=None):
+            super().__init__()
+            self.title = title
+            self.description = description
+            self.icon = icon
+            self.action_item = action_item
+            self.callback = callback
+            self.is_visible = True
+
 
     def make_item(state=False):
         return FakeItem(FakeAction(state))
@@ -170,11 +230,22 @@ def _install_stubs():
     def text_item(*args, **kwargs):
         return make_item(False)
 
+    list_view.ItemAction = ItemAction
+    list_view.ListItem = ListItem
     list_view.toggle_item = toggle_item
     list_view.multiple_button_item = multiple_button_item
     list_view.button_item = button_item
     list_view.text_item = text_item
     sys.modules["openpilot.system.ui.widgets.list_view"] = list_view
+
+    app = types.ModuleType("openpilot.system.ui.lib.application")
+    app.gui_app = types.SimpleNamespace(font=lambda weight: object())
+    app.FontWeight = types.SimpleNamespace(THIN=0, LIGHT=1, NORMAL=2, MEDIUM=3, BOLD=4)
+    sys.modules["openpilot.system.ui.lib.application"] = app
+
+    tm = types.ModuleType("openpilot.system.ui.lib.text_measure")
+    tm.measure_text_cached = lambda font, text, size: Vector2(len(str(text)) * size * 0.5, size)
+    sys.modules["openpilot.system.ui.lib.text_measure"] = tm
 
     scroller = types.ModuleType("openpilot.system.ui.widgets.scroller_tici")
     scroller.Scroller = FakeScroller
@@ -210,8 +281,8 @@ def run(tree: str) -> int:
     layout = mod.AssistLayout()
     failures = []
 
-    if len(layout._scroller.items) != 21:
-        failures.append(f"辅助页应有 21 项，实际 {len(layout._scroller.items)}")
+    if len(layout._scroller.items) != 25:
+        failures.append(f"辅助页应有 25 项，实际 {len(layout._scroller.items)}")
     if layout._mads_main.action_item.get_state():
         failures.append("MadsMainCruiseAllowed 默认应为关")
     if layout._mads_uem.action_item.get_state():

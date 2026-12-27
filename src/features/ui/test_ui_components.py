@@ -311,9 +311,9 @@ def test_speed_limit_badge_reads_param_with_throttle():
     b = SR.SpeedLimitBadge(period=0.5)
     assert b.update(100.0) == 80
     assert b.update(100.1) == 80
-    assert len(reads) == 1          # 节流：周期内不重复读
+    assert reads.count("EplSpeedLimit") == 1   # 节流：周期内不重复读限速
     b.update(100.6)
-    assert len(reads) == 2
+    assert reads.count("EplSpeedLimit") == 2
   finally:
     sys.modules.pop("openpilot.common.params", None)
 

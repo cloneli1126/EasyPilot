@@ -201,6 +201,43 @@ def test_lead_start_alert_handles_bad_input():
   assert a.update(0.1, 0.0, True, "bad", "bad") is False
 
 
+def test_speed_limit_offset_and_overspeed():
+  # 默认关闭：原值显示，不报超速
+  assert VS.effective_speed_limit_kph(80, 0) == 80
+  assert VS.speed_limit_text(80, 0) == "80"
+  assert VS.speed_limit_overspeed(100, 80, 0, False) is False
+  # 偏移 +10 后限速 90，超速阈值 92
+  assert VS.effective_speed_limit_kph(80, 10) == 90
+  assert VS.speed_limit_text(80, 10) == "90"
+  assert VS.speed_limit_overspeed(91, 80, 10, True) is False
+  assert VS.speed_limit_overspeed(93, 80, 10, True) is True
+  # 负偏移
+  assert VS.speed_limit_text(80, -10) == "70"
+  # 未知限速 / 偏移后 <=0 不显示、不报超速
+  assert VS.speed_limit_text(0, 10) == ""
+  assert VS.speed_limit_text(5, -10) == ""
+  assert VS.speed_limit_overspeed(100, 5, -10, True) is False
+  # 越界输入夹紧
+  assert VS.effective_speed_limit_kph(80, 999) == 100
+  assert VS.effective_speed_limit_kph(80, -999) == 60
+  assert VS.speed_limit_text(80, 0, metric=False) == "50"
+
+
+def test_read_speed_limit_settings():
+  p = _Params({
+    VS.PARAM_SPEED_LIMIT_OFFSET: "15",
+    VS.PARAM_SPEED_LIMIT_ALERT: "1",
+  })
+  s = VS.read_visual_settings(p)
+  assert s.speed_limit_offset_kph == 15
+  assert s.speed_limit_alert is True
+  p2 = _Params({VS.PARAM_SPEED_LIMIT_OFFSET: "99"})
+  assert VS.read_visual_settings(p2).speed_limit_offset_kph == VS.SPEED_LIMIT_OFFSET_MAX
+  assert VS.speed_limit_offset_index(5) == 3
+  assert VS.speed_limit_offset_index(999) == 4
+  assert VS.speed_limit_offset_index(-999) == 0
+
+
 def main():
   tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
   failed = 0

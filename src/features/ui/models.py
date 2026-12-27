@@ -7,6 +7,7 @@
 行车中切换不会打断当前已加载的模型。
 """
 
+import math
 import os
 import time
 
@@ -16,8 +17,12 @@ except ImportError:                                # 0.10.x 的 UI 桩/老树只
   import pyray as rl
 
 from openpilot.common.params import Params
+from openpilot.system.ui.lib.application import gui_app, FontWeight
+from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.widgets import Widget
-from openpilot.system.ui.widgets.list_view import button_item, text_item
+from openpilot.system.ui.widgets.list_view import (
+  ItemAction, ListItem, button_item, multiple_button_item, text_item,
+)
 from openpilot.system.ui.widgets.scroller_tici import Scroller
 from openpilot.system.ui.lib.multilang import tr, tr_noop
 from openpilot.selfdrive.ui.ui_state import ui_state
@@ -33,7 +38,81 @@ DESC = {
   "Stock": tr_noop("切回 openpilot 自带的官方模型；已下载的模型文件会保留，方便再切回来。"),
   "ClearCache": tr_noop("删除未使用模型的目录和未完成的下载缓存（.cache），释放存储空间。"
                         "当前正在使用的模型不受影响；下载进行中时不可清理。"),
+  "Filter": tr_noop("全部：显示服务器列表；收藏：只显示星标收藏的模型；"
+                    "匹配本车：只显示服务器标注支持当前车型的模型。"
+                    "筛选只影响显示，不会取消已下载的模型或改变当前选择。"),
+  "Favorite": tr_noop("点模型左侧的星标收藏/取消收藏，收藏状态保存在本机。"),
 }
+
+
+class StarAction(ItemAction):
+  """模型行右侧的 星标 + 主按钮 组合操作。
+
+  星标独立于主按钮：即使当前模型正在使用/下载中（主按钮置灰），也能收藏。
+  """
+
+  STAR_W = 84
+  BUTTON_W = 250
+  GAP = 12
+  BUTTON_H = 100
+  STAR_R = 25
+
+  def __init__(self, is_fav, on_fav, text, on_main, main_enabled):
+    super().__init__(width=self.STAR_W + self.GAP + self.BUTTON_W, enabled=True)
+    self._is_fav = is_fav
+    self._on_fav = on_fav
+    self._text_fn = text
+    self._on_main = on_main
+    self._main_enabled = main_enabled
+    self._font = gui_app.font(FontWeight.MEDIUM)
+
+  def _star_center(self):
+    return rl.Vector2(self._rect.x + self.STAR_W / 2,
+                      self._rect.y + self._rect.height / 2)
+
+  def _star_rect(self):
+    h = self.STAR_W
+    return rl.Rectangle(self._rect.x, self._rect.y + (self._rect.height - h) / 2,
+                        self.STAR_W, h)
+
+  def _button_rect(self):
+    return rl.Rectangle(self._rect.x + self.STAR_W + self.GAP,
+                        self._rect.y + (self._rect.height - self.BUTTON_H) / 2,
+                        self.BUTTON_W, self.BUTTON_H)
+
+  def _draw_star(self, center, color):
+    pts = []
+    for i in range(10):
+      r = self.STAR_R if i % 2 == 0 else self.STAR_R * 0.45
+      ang = -math.pi / 2 + i * math.pi / 5
+      pts.append(rl.Vector2(center.x + r * math.cos(ang), center.y + r * math.sin(ang)))
+    for i in range(10):
+      rl.draw_triangle(center, pts[i], pts[(i + 1) % 10], color)
+
+  def _render(self, rect):
+    fav = bool(self._is_fav())
+    enabled = bool(self._main_enabled())
+    center = self._star_center()
+    rl.draw_circle_v(center, 34, rl.Color(255, 255, 255, 18))
+    self._draw_star(center, rl.Color(255, 196, 0, 255) if fav else rl.Color(135, 140, 150, 255))
+
+    btn = self._button_rect()
+    bg = rl.Color(57, 57, 57, 255) if enabled else rl.Color(57, 57, 57, 120)
+    rl.draw_rectangle_rounded(btn, 0.5, 12, bg)
+    text = self._text_fn()
+    size = measure_text_cached(self._font, text, 35)
+    color = rl.Color(228, 228, 228, 255) if enabled else rl.Color(150, 150, 150, 160)
+    rl.draw_text_ex(self._font, text,
+                    rl.Vector2(btn.x + (btn.width - size.x) / 2,
+                               btn.y + (btn.height - size.y) / 2),
+                    35, 0, color)
+    return None
+
+  def _handle_mouse_release(self, mouse_pos):
+    if rl.check_collision_point_rec(mouse_pos, self._star_rect()):
+      self._on_fav()
+    elif self._main_enabled() and rl.check_collision_point_rec(mouse_pos, self._button_rect()):
+      self._on_main()
 
 
 def _epl_models():
@@ -49,6 +128,10 @@ class ModelsLayout(Widget):
     self._frame = 0
     self._note = ""
     self._entries = []
+    self._visible = []
+    self._favorites = ""
+    self._filter_mode = 0
+    self._car = ""
     self._installed = {}
     self._catalog_mtime = -1.0
     self._installed_at = 0.0
@@ -79,23 +162,32 @@ class ModelsLayout(Widget):
     self._stock = button_item(lambda: tr("官方内置模型"), lambda: self._stock_button(),
                               lambda: tr(DESC["Stock"]), callback=self._on_stock,
                               enabled=lambda: self._active not in ("", STOCK_ID))
+    self._filter_item = multiple_button_item(
+      lambda: tr("模型筛选"), lambda: tr(DESC["Filter"]),
+      buttons=[lambda s=s: tr(s) for s in _model_filter_labels()], button_width=150,
+      callback=self._on_filter, selected_index=0, icon="settings.png")
 
     self._rows = []
     for i in range(MAX_ROWS):
-      row = button_item(
-        lambda i=i: self._row_title(i),
-        lambda i=i: self._row_button(i),
-        lambda i=i: self._row_desc(i),
-        callback=lambda i=i: self._on_row(i),
-        enabled=lambda i=i: self._row_enabled(i),
+      action = StarAction(
+        is_fav=lambda i=i: self._row_fav(i),
+        on_fav=lambda i=i: self._on_fav(i),
+        text=lambda i=i: self._row_button(i),
+        on_main=lambda i=i: self._on_row(i),
+        main_enabled=lambda i=i: self._row_enabled(i),
+      )
+      row = ListItem(
+        title=lambda i=i: self._row_title(i),
+        description=lambda i=i: self._row_desc(i),
+        action_item=action,
       )
       row.set_visible(False)
       self._rows.append(row)
 
-    # 分组卡片：第一组 = 当前模型/状态/刷新；第二组 = 可用模型…/官方内置（stock 是组尾的 break）
+    # 分组卡片：第一组 = 当前模型/状态/刷新/缓存；第二组 = 筛选/模型列表/官方内置
     self._scroller = Scroller(
-      [self._current, self._status, self._refresh_btn, self._cache, self._clear_btn]
-      + self._rows + [self._stock],
+      [self._current, self._status, self._refresh_btn, self._cache, self._clear_btn,
+       self._filter_item] + self._rows + [self._stock],
       line_separator=True, spacing=0,
       group_breaks=[self._clear_btn, self._stock],
     )
@@ -141,12 +233,45 @@ class ModelsLayout(Widget):
       self._entries = _epl_models().load_cached_catalog(self._root_path)
     except Exception:
       self._entries = []
+    self._recompute_visible()
     self._installed = {}
     self._installed_at = 0.0
 
+  def _current_car_fingerprint(self) -> str:
+    try:
+      cp = getattr(ui_state, "CP", None)
+      if cp is not None:
+        return str(getattr(cp, "carFingerprint", "") or "")
+    except Exception:
+      pass
+    try:
+      raw = self._params.get("CarParamsPersistent")
+      if raw:
+        from cereal import car
+        from openpilot.common import messaging
+        cp = messaging.log_from_bytes(raw, car.CarParams)
+        return str(cp.carFingerprint or "")
+    except Exception:
+      pass
+    return ""
+
+  def _recompute_visible(self) -> None:
+    self._favorites = self._str_param("EplModelFavorites")
+    try:
+      mode = int(self._str_param("EplModelFilter") or 0)
+    except ValueError:
+      mode = 0
+    self._filter_mode = max(0, min(2, mode))
+    self._car = self._current_car_fingerprint()
+    try:
+      em = _epl_models()
+      self._visible = em.filter_entries(self._entries, self._filter_mode, self._favorites, self._car)
+    except Exception:
+      self._visible = list(self._entries)
+
   def _entry(self, i: int):
-    if 0 <= i < len(self._entries) and i < MAX_ROWS:
-      return self._entries[i]
+    if 0 <= i < len(self._visible) and i < MAX_ROWS:
+      return self._visible[i]
     return None
 
   def _name_of(self, model_id: str) -> str:
@@ -188,7 +313,9 @@ class ModelsLayout(Widget):
     fetched = int(cache.get("fetched_at", 0) or 0)
     when = time.strftime("%m-%d %H:%M", time.localtime(fetched)) if fetched else ""
     text = tr("已获取 {n} 个模型（{t}）").format(n=len(self._entries), t=when)
-    if len(self._entries) > MAX_ROWS:
+    if self._filter_mode != 0:
+      text += tr("，筛选后 {n} 个").format(n=len(self._visible))
+    if len(self._visible) > MAX_ROWS:
       text += tr("，仅显示前 {n} 个").format(n=MAX_ROWS)
     return text
 
@@ -197,11 +324,29 @@ class ModelsLayout(Widget):
       return tr("当前")
     return tr("切换")
 
+  def _row_fav(self, i: int) -> bool:
+    e = self._entry(i)
+    if e is None:
+      return False
+    try:
+      return _epl_models().is_favorite(self._favorites, e.id)
+    except Exception:
+      return False
+
   def _row_title(self, i: int) -> str:
     e = self._entry(i)
     if e is None:
       return ""
-    return f"{e.name} ({e.version})" if e.version else e.name
+    title = f"{e.name} ({e.version})" if e.version else e.name
+    if self._row_fav(i):
+      title = "★ " + title
+    try:
+      match = _epl_models().car_match_label(e, self._car)
+    except Exception:
+      match = ""
+    if match:
+      title += f" · {match}"
+    return title
 
   def _row_button(self, i: int) -> str:
     e = self._entry(i)
@@ -219,15 +364,28 @@ class ModelsLayout(Widget):
     e = self._entry(i)
     if e is None:
       return ""
+    parts = []
+    if e.description:
+      parts.append(e.description)
     try:
       size = _epl_models().human_size(e.total_size)
     except Exception:
       size = ""
-    if e.description and size:
-      return f"{e.description} · {size}"
-    if e.description:
-      return e.description
-    return tr("大小 {s}").format(s=size) if size else ""
+    if size:
+      parts.append(size)
+    try:
+      updated = _epl_models().updated_text(e)
+    except Exception:
+      updated = ""
+    if updated:
+      parts.append(updated)
+    try:
+      match = _epl_models().car_match_label(e, self._car)
+    except Exception:
+      match = ""
+    if match == "不匹配":
+      parts.append(tr("不匹配本车"))
+    return " · ".join(parts)
 
   def _row_enabled(self, i: int) -> bool:
     e = self._entry(i)
@@ -245,6 +403,11 @@ class ModelsLayout(Widget):
     self._error = self._str_param("EplModelError")
     self._progress = self._int_param("EplModelProgress")
     self._reload_if_changed()
+    self._recompute_visible()
+    try:
+      self._filter_item.action_item.set_selected_button(self._filter_mode)
+    except Exception:
+      pass
 
     now = time.monotonic()
     dirty = (self._downloading != self._prev_downloading) or (now - self._installed_at >= 3.0)
@@ -254,7 +417,7 @@ class ModelsLayout(Widget):
       self._installed = {}
       try:
         em = _epl_models()
-        for e in self._entries[:MAX_ROWS]:
+        for e in self._visible[:MAX_ROWS]:
           self._installed[e.id] = em.is_installed(self._root_path, e)
       except Exception:
         self._installed = {}
@@ -268,9 +431,31 @@ class ModelsLayout(Widget):
       self._prev_cache_bytes = cache_bytes
 
     for i, row in enumerate(self._rows):
-      row.set_visible(i < len(self._entries) and i < MAX_ROWS)
+      row.set_visible(i < len(self._visible) and i < MAX_ROWS)
 
   # ------------------------------------------------------------ 回调
+
+  def _on_filter(self, index: int) -> None:
+    index = max(0, min(index, 2))
+    try:
+      self._params.put("EplModelFilter", index)
+    except Exception:
+      pass
+    self._refresh()
+
+  def _on_fav(self, i: int) -> None:
+    e = self._entry(i)
+    if e is None:
+      return
+    try:
+      raw = _epl_models().toggle_favorite(self._favorites, e.id)
+    except Exception:
+      return
+    try:
+      self._params.put("EplModelFavorites", raw)
+    except Exception:
+      return
+    self._refresh()
 
   def _select(self, model_id: str) -> None:
     try:
@@ -346,6 +531,13 @@ class ModelsLayout(Widget):
 
   def _render(self, rect) -> None:
     self._scroller.render(rect)
+
+
+def _model_filter_labels():
+  try:
+    return _epl_models().MODEL_FILTER_LABELS
+  except Exception:
+    return ("全部", "收藏", "匹配本车")
 
 
 def _pct(pct) -> str:

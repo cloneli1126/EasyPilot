@@ -1536,6 +1536,158 @@ def patch_card(path: str, check_only: bool = False) -> str:
     return "patched"
 
 
+def copy_p1(tree: str, check_only: bool = False) -> list[str]:
+    """拷 P1 小功能纯逻辑模块：ACC 步进 / 车道偏移。"""
+    out = []
+    pairs = (
+        (("src", "features", "cruise", "acc_speed_step.py"), ("selfdrive", "car", "epl_acc_step.py")),
+        (("src", "features", "lane_offset", "lane_offset.py"),
+         ("selfdrive", "controls", "lib", "epl_lane_offset.py")),
+    )
+    for src_parts, dst_parts in pairs:
+        src = os.path.join(REPO, *src_parts)
+        dst = os.path.join(tree, SUB, *dst_parts)
+        rel = "/".join(dst_parts)
+        if os.path.exists(dst) and read(dst) == read(src):
+            out.append(f"up to date   {rel}")
+            continue
+        if not check_only:
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.copyfile(src, dst)
+        out.append(f"copied       {rel}")
+    return out
+
+
+def patch_params_keys_p1(path: str, check_only: bool = False) -> str:
+    """注册 P1 小功能的参数键（自定义 ACC 步进 / 车道偏移 / 限速偏移 / 模型收藏筛选）。"""
+    src = read(path)
+    keys = (
+        '{"EplAccSpeedStepEnabled", {PERSISTENT, BOOL}},',
+        '{"EplAccShortStep", {PERSISTENT, INT}},',
+        '{"EplAccLongStep", {PERSISTENT, INT}},',
+        '{"EplLaneOffsetCm", {PERSISTENT, INT}},',
+        '{"EplSpeedLimitOffset", {PERSISTENT, INT}},',
+        '{"EplSpeedLimitAlert", {PERSISTENT, BOOL}},',
+        '{"EplModelFavorites", {PERSISTENT, STRING}},',
+        '{"EplModelFilter", {PERSISTENT, INT}},',
+    )
+    missing = [key for key in keys if key not in src]
+    if not missing:
+        return "already wired"
+    anchor = '    {"EplModelClearCache", {PERSISTENT, INT}},'
+    if anchor in src:
+        block = "\n".join("    " + key for key in missing)
+        out = src.replace(anchor, anchor + "\n" + block, 1)
+    else:
+        anchor = '    {"EplModelWant", {PERSISTENT, STRING}},'
+        if anchor in src:
+            block = "\n".join("    " + key for key in missing)
+            out = src.replace(anchor, anchor + "\n" + block, 1)
+        else:
+            anchor = '    {"BootCount", {PERSISTENT, INT}},'
+            if anchor not in src:
+                raise SystemExit("params_keys.h: EplModel / BootCount anchor not found")
+            block = "\n".join("    " + key for key in missing)
+            out = src.replace(anchor, block + "\n" + anchor, 1)
+    if not check_only:
+        write(path, out)
+    return "patched"
+
+
+def patch_cruise_acc_step(tree: str, check_only: bool = False) -> list[tuple[str, str]]:
+    """把 cruise.py 的加减速步进接到 epl_acc_step（默认关闭 = 官方行为）。"""
+    name = "selfdrive/car/cruise.py (acc speed step)"
+    if SUB:
+        return [(name, MODELS_SKIP)]
+    path = tpath(tree, "selfdrive", "car", "cruise.py")
+    src = read(path)
+    if "epl_acc_step" in src and "epl_acc_step(self, is_metric, long_press" in src:
+        return [(name, "already wired")]
+    import_anchor = "from openpilot.common.constants import CV"
+    if import_anchor not in src:
+        raise SystemExit("cruise.py: CV import anchor not found")
+    old = "    v_cruise_delta = v_cruise_delta * (5 if long_press else 1)"
+    if old not in src:
+        raise SystemExit("cruise.py: v_cruise_delta anchor not found")
+    if "import epl_acc_step" not in src:
+        src = src.replace(
+            import_anchor,
+            import_anchor + "\nfrom openpilot.selfdrive.car.epl_acc_step import epl_acc_step  # EPL acc speed step",
+            1,
+        )
+    src = src.replace(
+        old,
+        "    v_cruise_delta = epl_acc_step(self, is_metric, long_press, "
+        "imperial_step=IMPERIAL_INCREMENT)  # EPL acc speed step",
+        1,
+    )
+    if not check_only:
+        write(path, src)
+    return [(name, "patched")]
+
+
+def patch_modeld_lane_offset(tree: str, check_only: bool = False) -> list[tuple[str, str]]:
+    """modeld 的 desiredCurvature 叠加车道偏移量（0 = 原样，不改官方路径）。"""
+    name = "selfdrive/modeld/modeld.py (lane offset)"
+    if SUB:
+        return [(name, MODELS_SKIP)]
+    path = tpath(tree, "selfdrive", "modeld", "modeld.py")
+    src = read(path)
+    if "epl_lane_offset" in src and "lane_offset_cm: float = 0.0" in src \
+            and "read_lane_offset_cm(params)" in src and "epl_lane_offset_cm" in src:
+        return [(name, "already wired")]
+    import_anchor = "from openpilot.common.params import Params"
+    if import_anchor not in src:
+        raise SystemExit("modeld.py: Params import anchor not found")
+    if "import read_lane_offset_cm" not in src:
+        src = src.replace(
+            import_anchor,
+            import_anchor + "\nfrom openpilot.selfdrive.controls.lib.epl_lane_offset import "
+                           "lane_offset_curvature, read_lane_offset_cm  # EPL lane offset",
+            1,
+        )
+    sig_old = "                          lat_action_t: float, long_action_t: float, v_ego: float) -> log.ModelDataV2.Action:"
+    sig_new = ("                          lat_action_t: float, long_action_t: float, v_ego: float, "
+               "lane_offset_cm: float = 0.0) -> log.ModelDataV2.Action:")
+    if sig_old in src:
+        src = src.replace(sig_old, sig_new, 1)
+    elif sig_new not in src:
+        raise SystemExit("modeld.py: get_action_from_model signature anchor not found")
+    bias_old = ("                                                v_ego,\n"
+                "                                                lat_action_t)\n"
+                "    if v_ego > MIN_LAT_CONTROL_SPEED:")
+    bias_new = ("                                                v_ego,\n"
+                "                                                lat_action_t)\n"
+                "    if lane_offset_cm:\n"
+                "      desired_curvature += lane_offset_curvature(lane_offset_cm, v_ego)  # EPL lane offset\n"
+                "    if v_ego > MIN_LAT_CONTROL_SPEED:")
+    if bias_old in src:
+        src = src.replace(bias_old, bias_new, 1)
+    elif bias_new not in src:
+        raise SystemExit("modeld.py: desired_curvature anchor not found")
+    init_old = "  prev_action = log.ModelDataV2.Action()"
+    init_new = ("  prev_action = log.ModelDataV2.Action()\n"
+                "  epl_lane_offset_cm = 0.0  # EPL lane offset\n"
+                "  epl_lane_offset_tick = 0")
+    if init_old in src and "epl_lane_offset_cm = 0.0" not in src:
+        src = src.replace(init_old, init_new, 1)
+    elif "epl_lane_offset_cm = 0.0" not in src:
+        raise SystemExit("modeld.py: prev_action anchor not found")
+    call_old = "      action = get_action_from_model(model_output, prev_action, lat_delay + DT_MDL, long_delay + DT_MDL, v_ego)"
+    call_new = ("      epl_lane_offset_tick += 1\n"
+                "      if epl_lane_offset_tick % 20 == 1:\n"
+                "        epl_lane_offset_cm = float(read_lane_offset_cm(params))\n"
+                "      action = get_action_from_model(model_output, prev_action, lat_delay + DT_MDL, "
+                "long_delay + DT_MDL, v_ego, epl_lane_offset_cm)")
+    if call_old in src:
+        src = src.replace(call_old, call_new, 1)
+    elif call_new not in src:
+        raise SystemExit("modeld.py: get_action_from_model call anchor not found")
+    if not check_only:
+        write(path, src)
+    return [(name, "patched")]
+
+
 def main() -> int:
     global SUB
 
@@ -1625,9 +1777,12 @@ def main() -> int:
         ((SUB + "/" if SUB else "") + "system/manager/process_config.py (calib)", patch_process_config_calib(targets["process_config.py"], args.check)),
         ((SUB + "/" if SUB else "") + "common/params_keys.h (speed limit)", patch_params_keys_speed_limit(targets["params_keys.h"], args.check)),
         ((SUB + "/" if SUB else "") + "common/params_keys.h (visuals)", patch_params_keys_visuals(targets["params_keys.h"], args.check)),
-    ] + ui_results + model_results + patch_modeld_alc_edges(tree, args.check)
+        ((SUB + "/" if SUB else "") + "common/params_keys.h (p1)", patch_params_keys_p1(targets["params_keys.h"], args.check)),
+    ] + ui_results + model_results + patch_modeld_alc_edges(tree, args.check) \
+      + patch_cruise_acc_step(tree, args.check) + patch_modeld_lane_offset(tree, args.check)
     copies = (copy_mads(tree, args.check) + copy_telemetry(tree, args.check)
-              + copy_collector(tree, args.check) + copy_calib(tree, args.check))
+              + copy_collector(tree, args.check) + copy_calib(tree, args.check)
+              + copy_p1(tree, args.check))
     if not SUB:
         copies += copy_models(tree, args.check)
     if not args.skip_ui:

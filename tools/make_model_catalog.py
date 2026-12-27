@@ -62,7 +62,12 @@ def _read_meta(model_path: str) -> dict:
 
 
 def scan(publish_dir: str) -> dict:
-  """扫描发布目录，返回 models.json 的数据结构（不含 updated_at）。"""
+  """扫描发布目录，返回 models.json 的数据结构（不含顶层 updated_at）。
+
+  每个模型条目自带：
+    * updated_at：model.json 的 updated_at/date 优先，否则取四件套最新 mtime（UTC 日期）；
+    * cars：model.json 的 cars（车型指纹数组，可省略；设备端用来显示「匹配本车」）。
+  """
   models_dir = os.path.join(publish_dir, "models")
   if not os.path.isdir(models_dir):
     raise em.CatalogError(f"找不到目录：{models_dir}")
@@ -88,6 +93,7 @@ def scan(publish_dir: str) -> dict:
 
     files = []
     names = []
+    newest_mtime = 0.0
     for fname in sorted(os.listdir(model_path)):
       if fname.startswith(".") or not fname.endswith(".pkl"):
         continue
@@ -108,6 +114,7 @@ def scan(publish_dir: str) -> dict:
       try:
         size = os.path.getsize(path)
         sha = em.sha256_file(path)
+        newest_mtime = max(newest_mtime, os.path.getmtime(path))
       except OSError as exc:
         raise em.CatalogError(f"读取 {path} 失败：{exc}") from exc
       if size <= 0:
@@ -119,11 +126,19 @@ def scan(publish_dir: str) -> dict:
         "size": size,
       })
 
+    updated_at = em.decode_str(meta.get("updated_at", meta.get("date", "")))
+    if not updated_at:
+      updated_at = time.strftime("%Y-%m-%d", time.gmtime(newest_mtime or 0))
+    cars = meta.get("cars", [])
+    if cars is None:
+      cars = []
     entries.append({
       "id": model_id,
       "name": name,
       "version": version,
       "description": description.strip(),
+      "updated_at": updated_at,
+      "cars": cars,
       "files": files,
     })
 

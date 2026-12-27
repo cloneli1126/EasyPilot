@@ -15,7 +15,10 @@ except ImportError:                                # 0.10.x 的 UI 桩/老树只
 
 from openpilot.common.params import Params
 from openpilot.system.ui.widgets import Widget
-from openpilot.system.ui.widgets.list_view import button_item, multiple_button_item, text_item, toggle_item
+from openpilot.system.ui.widgets.list_view import (
+  ItemAction, ListItem, button_item, multiple_button_item, text_item, toggle_item,
+)
+from openpilot.system.ui.widgets.button import Button, ButtonStyle
 from openpilot.system.ui.widgets.scroller_tici import Scroller
 from openpilot.system.ui.lib.multilang import tr, tr_noop
 from openpilot.selfdrive.ui.ui_state import ui_state
@@ -34,6 +37,12 @@ DELAY_LABELS = ("0", "0.5s", "1s", "2s", "3s")
 
 BLINDSPOT_WAIT_MS = (0, 500, 1000, 2000)
 BLINDSPOT_WAIT_LABELS = ("0", "0.5s", "1s", "2s")
+
+ACC_SHORT_PRESETS = (1, 2, 5, 10)
+ACC_LONG_PRESETS = (5, 10, 20, 30)
+LANE_OFFSET_MIN = -20
+LANE_OFFSET_MAX = 20
+LANE_OFFSET_STEP = 5
 
 DESC = {
   "Mads": tr_noop("MADS 接管横向：ACC 激活时由 openpilot 决定方向盘，而不是简单地跟随原车状态。"
@@ -63,7 +72,53 @@ DESC = {
   "Calib": tr_noop("原地标定：按提示在原地打方向盘、踩油门/刹车、按按键、打转向灯，记录转向角、扭矩、"
                    "踏板与按键信号，用于标定参考。标定过程必须挂 P 挡且车辆静止；"
                    "导出与手机动画提示复用数据采集器的网页（需打开数据采集器）。"),
+  "LaneOffset": tr_noop("在车道内整体偏移本车位置：正值向左、负值向右，步进 5 cm，范围 ±20 cm。"
+                        "0 表示完全居中（与官方一致）。"),
+  "AccStep": tr_noop("自定义 ACC 速度步进：开启后短按 / 长按巡航加减键使用自定义步进值，"
+                     "关闭时与官方一致（短按 1、长按 5 km/h）。"),
+  "AccShort": tr_noop("短按一次 ACC 加/减速键的步进（km/h）。"),
+  "AccLong": tr_noop("长按一次 ACC 加/减速键的步进（km/h，按 0.5 秒触发）。"),
 }
+
+
+class _StepAction(ItemAction):
+  """紧凑的 - 值 + 步进器（车道内偏移用），不依赖图标字体。"""
+
+  BUTTON_W = 90
+  BUTTON_H = 84
+  VALUE_W = 150
+  GAP = 10
+
+  def __init__(self, value_fn, on_minus, on_plus):
+    super().__init__(width=self.BUTTON_W * 2 + self.VALUE_W + self.GAP * 2, enabled=True)
+    self._value_fn = value_fn
+    self._on_minus = on_minus
+    self._on_plus = on_plus
+    self._minus = Button("-", button_style=ButtonStyle.LIST_ACTION, text_padding=0, click_callback=on_minus)
+    self._plus = Button("+", button_style=ButtonStyle.LIST_ACTION, text_padding=0, click_callback=on_plus)
+
+  def _rects(self, rect):
+    y = rect.y + (rect.height - self.BUTTON_H) / 2
+    left = rl.Rectangle(rect.x, y, self.BUTTON_W, self.BUTTON_H)
+    value = rl.Rectangle(rect.x + self.BUTTON_W + self.GAP, y, self.VALUE_W, self.BUTTON_H)
+    right = rl.Rectangle(rect.x + self.BUTTON_W + self.GAP + self.VALUE_W + self.GAP, y,
+                         self.BUTTON_W, self.BUTTON_H)
+    return left, value, right
+
+  def _render(self, rect):
+    left, value, right = self._rects(rect)
+    self._minus.render(left)
+    self._plus.render(right)
+    from openpilot.system.ui.lib.text_measure import measure_text_cached
+    from openpilot.system.ui.lib.application import gui_app, FontWeight
+    font = gui_app.font(FontWeight.MEDIUM)
+    text = self._value_fn()
+    size = measure_text_cached(font, text, 44)
+    rl.draw_text_ex(font, text,
+                    rl.Vector2(value.x + (value.width - size.x) / 2,
+                               value.y + (value.height - size.y) / 2),
+                    44, 0, rl.Color(242, 244, 247, 255))
+    return None
 
 
 class _CollectorQR(Widget):
@@ -173,6 +228,24 @@ class AssistLayout(Widget):
       self._params.get_bool("EplPauseLatOnBlinker"),
       callback=self._on_pause_lat, icon="chffr_wheel.png")
 
+    self._lane_offset = ListItem(
+      title=lambda: tr("车道内偏移"), description=lambda: tr(DESC["LaneOffset"]),
+      icon="chffr_wheel.png",
+      action_item=_StepAction(self._lane_offset_text, self._on_lane_minus, self._on_lane_plus))
+
+    self._acc_step = toggle_item(
+      lambda: tr("自定义 ACC 速度步进"), lambda: tr(DESC["AccStep"]),
+      self._params.get_bool("EplAccSpeedStepEnabled"),
+      callback=self._on_acc_step, icon="speed_limit.png")
+    self._acc_short = multiple_button_item(
+      lambda: tr("ACC 短按步进"), lambda: tr(DESC["AccShort"]),
+      buttons=[f"{v}" for v in ACC_SHORT_PRESETS], button_width=110,
+      callback=self._on_acc_short, selected_index=0, icon="speed_limit.png")
+    self._acc_long = multiple_button_item(
+      lambda: tr("ACC 长按步进"), lambda: tr(DESC["AccLong"]),
+      buttons=[f"{v}" for v in ACC_LONG_PRESETS], button_width=110,
+      callback=self._on_acc_long, selected_index=0, icon="speed_limit.png")
+
     self._log = toggle_item(lambda: tr("功能日志"), lambda: tr(DESC["Log"]),
                             self._params.get_bool("EplLogEnabled"),
                             callback=self._on_log, icon="monitoring.png")
@@ -201,7 +274,9 @@ class AssistLayout(Widget):
     self._scroller = Scroller([self._mads, self._mads_main, self._mads_uem, self._mads_lat_only,
                                self._brake, self._alc,
                                self._alc_delay, self._alc_edge, self._alc_bs_wait,
-                               self._pause_lat, self._log, self._upload, self._status,
+                               self._pause_lat, self._lane_offset,
+                               self._acc_step, self._acc_short, self._acc_long,
+                               self._log, self._upload, self._status,
                                self._collector, self._collector_url, self._collector_size,
                                self._collector_qr,
                                self._calib, self._calib_step, self._calib_summary, self._calib_url],
@@ -238,6 +313,23 @@ class AssistLayout(Widget):
     nearest = min(range(len(BLINDSPOT_WAIT_MS)), key=lambda i: abs(BLINDSPOT_WAIT_MS[i] - ms))
     return nearest
 
+  def _lane_offset_cm(self) -> int:
+    v = self._int_param("EplLaneOffsetCm", 0)
+    return max(LANE_OFFSET_MIN, min(LANE_OFFSET_MAX, v))
+
+  def _lane_offset_text(self) -> str:
+    v = self._lane_offset_cm()
+    return f"{v:+d} cm" if v else "0 cm"
+
+  def _acc_preset_index(self, value: int, presets: tuple[int, ...]) -> int:
+    return min(range(len(presets)), key=lambda i: abs(presets[i] - value))
+
+  def _acc_short_index(self) -> int:
+    return self._acc_preset_index(self._int_param("EplAccShortStep", 1), ACC_SHORT_PRESETS)
+
+  def _acc_long_index(self) -> int:
+    return self._acc_preset_index(self._int_param("EplAccLongStep", 5), ACC_LONG_PRESETS)
+
   # ------------------------------------------------------------ 刷新
 
   def _refresh(self) -> None:
@@ -264,6 +356,13 @@ class AssistLayout(Widget):
     self._alc_bs_wait.action_item.set_enabled(alc)
     # 打灯暂停横向与打灯自动变道互斥：ALC 开启时置灰
     self._pause_lat.action_item.set_enabled(not alc)
+
+    acc_step = self._params.get_bool("EplAccSpeedStepEnabled")
+    self._acc_step.action_item.set_state(acc_step)
+    self._acc_short.action_item.set_enabled(acc_step)
+    self._acc_long.action_item.set_enabled(acc_step)
+    self._acc_short.action_item.set_selected_button(self._acc_short_index())
+    self._acc_long.action_item.set_selected_button(self._acc_long_index())
     self._upload.action_item.set_enabled(log)
 
     self._brake.action_item.set_selected_button(self._int_param("MadsSteeringModeOnBrake") % 3)
@@ -395,6 +494,28 @@ class AssistLayout(Widget):
 
   def _on_pause_lat(self, state: bool) -> None:
     self._params.put_bool("EplPauseLatOnBlinker", state)
+    self._refresh()
+
+  def _on_lane_minus(self) -> None:
+    v = max(LANE_OFFSET_MIN, self._lane_offset_cm() - LANE_OFFSET_STEP)
+    self._params.put("EplLaneOffsetCm", v)
+    self._refresh()
+
+  def _on_lane_plus(self) -> None:
+    v = min(LANE_OFFSET_MAX, self._lane_offset_cm() + LANE_OFFSET_STEP)
+    self._params.put("EplLaneOffsetCm", v)
+    self._refresh()
+
+  def _on_acc_step(self, state: bool) -> None:
+    self._params.put_bool("EplAccSpeedStepEnabled", state)
+    self._refresh()
+
+  def _on_acc_short(self, index: int) -> None:
+    self._params.put("EplAccShortStep", ACC_SHORT_PRESETS[max(0, min(index, len(ACC_SHORT_PRESETS) - 1))])
+    self._refresh()
+
+  def _on_acc_long(self, index: int) -> None:
+    self._params.put("EplAccLongStep", ACC_LONG_PRESETS[max(0, min(index, len(ACC_LONG_PRESETS) - 1))])
     self._refresh()
 
   def _on_log(self, state: bool) -> None:

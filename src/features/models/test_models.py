@@ -300,5 +300,72 @@ class CacheCleanupTest(unittest.TestCase):
         self.assertEqual(me.clear_unused_models(missing, "m1")["removed_models"], [])
 
 
+class FavoritesFilterMetadataTest(unittest.TestCase):
+    def _entries(self):
+        base = raw_catalog()["models"][0]
+        m1 = dict(base, id="m1", name="一号", updated_at="2026-11-20T08:30:00Z",
+                  cars=["BYD_TANG_DMI_21", "BYD_HAN"])
+        m2 = dict(base, id="m2", name="二号", updated_at="2026-12-01",
+                  cars=["BYD_SONG_PLUS"])
+        m3 = dict(base, id="m3", name="三号")
+        return me.parse_catalog(raw_catalog([m1, m2, m3]), BASE)
+
+    def test_optional_metadata_parsed(self):
+        entries = self._entries()
+        self.assertEqual(entries[0].updated_at, "2026-11-20T08:30:00Z")
+        self.assertEqual(entries[0].cars, ("BYD_TANG_DMI_21", "BYD_HAN"))
+        self.assertEqual(entries[2].updated_at, "")
+        self.assertEqual(entries[2].cars, ())
+        self.assertEqual(me.normalize_updated_at(entries[0].updated_at), "2026-11-20")
+        self.assertEqual(me.updated_text(entries[0]), "更新 2026-11-20")
+        self.assertEqual(me.updated_text(entries[2]), "")
+        self.assertEqual(me.car_match_label(entries[0], "byd_tang_dmi_21"), "匹配本车")
+        self.assertEqual(me.car_match_label(entries[0], "BYD_SONG_PLUS"), "不匹配")
+        self.assertEqual(me.car_match_label(entries[2], "BYD_TANG_DMI_21"), "")
+        self.assertEqual(me.car_match_label(entries[0], ""), "")
+
+    def test_bad_metadata_rejected(self):
+        cat = raw_catalog()
+        cat["models"][0]["updated_at"] = 123
+        with self.assertRaises(me.CatalogError):
+            me.parse_catalog(cat, BASE)
+        cat = raw_catalog()
+        cat["models"][0]["cars"] = "BYD_TANG"
+        with self.assertRaises(me.CatalogError):
+            me.parse_catalog(cat, BASE)
+        cat = raw_catalog()
+        cat["models"][0]["cars"] = [""]
+        with self.assertRaises(me.CatalogError):
+            me.parse_catalog(cat, BASE)
+
+    def test_favorites_toggle_and_parse(self):
+        raw = ""
+        self.assertEqual(me.parse_favorites(raw), ())
+        raw = me.toggle_favorite(raw, "m1")
+        self.assertEqual(raw, "m1")
+        raw = me.toggle_favorite(raw, "stock")  # 保留 id 不允许收藏
+        self.assertEqual(raw, "m1")
+        raw = me.toggle_favorite(raw, "m2")
+        self.assertEqual(raw, "m1,m2")
+        self.assertTrue(me.is_favorite(raw, "m2"))
+        raw = me.toggle_favorite(raw, "m1")
+        self.assertEqual(raw, "m2")
+        self.assertFalse(me.is_favorite(raw, "m1"))
+        # 解析去重 / 丢弃非法值
+        self.assertEqual(me.parse_favorites(" m2,bad id,m2,,m1 "), ("m2", "m1"))
+        self.assertEqual(me.parse_favorites(b"m1,m3"), ("m1", "m3"))
+
+    def test_filter_entries_all_favorite_match(self):
+        entries = self._entries()
+        self.assertEqual([e.id for e in me.filter_entries(entries, 0)], ["m1", "m2", "m3"])
+        self.assertEqual([e.id for e in me.filter_entries(entries, 1, "m3,m1")], ["m1", "m3"])
+        self.assertEqual([e.id for e in me.filter_entries(entries, 2, "", "BYD_TANG_DMI_21")], ["m1"])
+        self.assertEqual([e.id for e in me.filter_entries(entries, 2, "", "BYD_SONG_PLUS")], ["m2"])
+        self.assertEqual(me.filter_entries(entries, 2, "", ""), [])
+        # 非法 mode 当全部；旧 catalog 无 cars 也不崩
+        self.assertEqual(len(me.filter_entries(entries, "bad")), 3)
+        self.assertEqual(len(me.filter_entries(entries, 99)), 3)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
