@@ -746,24 +746,34 @@ def copy_models(tree: str, check_only: bool = False) -> list[str]:
 
 def patch_params_keys_models(path: str, check_only: bool = False) -> str:
     src = read(path)
-    if '"EplModelActive"' in src and '"EplModelRequest"' in src:
-        return "already wired"
-    anchor = '    {"EplCollectorPort", {PERSISTENT, INT}},'
-    if anchor not in src:
-        anchor = '    {"BootCount", {PERSISTENT, INT}},'
-    if anchor not in src:
-        raise SystemExit("params_keys.h: BootCount anchor not found")
-    block = (
-        '\n    {"EplModelActive", {PERSISTENT, STRING}},'
-        '\n    {"EplModelCatalogUrl", {PERSISTENT, STRING}},'
-        '\n    {"EplModelDownloading", {PERSISTENT, STRING}},'
-        '\n    {"EplModelError", {PERSISTENT, STRING}},'
-        '\n    {"EplModelProgress", {PERSISTENT, INT}},'
-        '\n    {"EplModelRefresh", {PERSISTENT, INT}},'
-        '\n    {"EplModelRequest", {PERSISTENT, INT}},'
-        '\n    {"EplModelWant", {PERSISTENT, STRING}},'
+    keys = (
+        '{"EplModelActive", {PERSISTENT, STRING}},',
+        '{"EplModelCatalogUrl", {PERSISTENT, STRING}},',
+        '{"EplModelDownloading", {PERSISTENT, STRING}},',
+        '{"EplModelError", {PERSISTENT, STRING}},',
+        '{"EplModelProgress", {PERSISTENT, INT}},',
+        '{"EplModelRefresh", {PERSISTENT, INT}},',
+        '{"EplModelRequest", {PERSISTENT, INT}},',
+        '{"EplModelWant", {PERSISTENT, STRING}},',
+        '{"EplModelClearCache", {PERSISTENT, INT}},',
     )
-    out = src.replace(anchor, anchor + block, 1)
+    missing = [key for key in keys if key not in src]
+    if not missing:
+        return "already wired"
+    # 已装过旧版模型选择器的树可能已有前 8 个键、只缺后来补的 EplModelClearCache；
+    # 插到 EplModelWant 之后保持整块连续；全新树则插到 collector/BootCount 锚点后。
+    want = '    {"EplModelWant", {PERSISTENT, STRING}},'
+    if want in src:
+        block = "\n".join("    " + key for key in missing)
+        out = src.replace(want, want + "\n" + block, 1)
+    else:
+        anchor = '    {"EplCollectorPort", {PERSISTENT, INT}},'
+        if anchor not in src:
+            anchor = '    {"BootCount", {PERSISTENT, INT}},'
+        if anchor not in src:
+            raise SystemExit("params_keys.h: BootCount anchor not found")
+        block = "\n" + "\n".join("    " + key for key in keys)
+        out = src.replace(anchor, anchor + block, 1)
     if not check_only:
         write(path, out)
     return "patched"

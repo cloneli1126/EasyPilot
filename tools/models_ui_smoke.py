@@ -336,6 +336,18 @@ def run(tree: str) -> int:
     os.environ["EPL_MODELS_ROOT"] = root
     failures = []
     try:
+        # 参数键必须真的存在于 params_keys.h；桩 Params 不校验键名，曾漏掉 EplModelClearCache。
+        params_keys_path = os.path.join(os.path.dirname(drv), "common", "params_keys.h")
+        if os.path.isfile(params_keys_path):
+            keys_text = open(params_keys_path, encoding="utf-8").read()
+            for key in ("EplModelActive", "EplModelCatalogUrl", "EplModelDownloading", "EplModelError",
+                        "EplModelProgress", "EplModelRefresh", "EplModelRequest", "EplModelWant",
+                        "EplModelClearCache"):
+                if f'"{key}"' not in keys_text:
+                    failures.append(f"params_keys.h 未注册 {key}")
+        else:
+            failures.append(f"找不到参数键表: {params_keys_path}")
+
         _install_raylib()
         _install_stubs()
         _prepare_root(root)
