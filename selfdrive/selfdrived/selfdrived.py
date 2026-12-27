@@ -384,7 +384,12 @@ class SelfdriveD:
     # GPS checks
     gps_ok = self.sm.recv_frame[self.gps_location_service] > 0 and (self.sm.frame - self.sm.recv_frame[self.gps_location_service]) * DT_CTRL < 2.0
     if not gps_ok and self.sm['livePose'].inputsOK and (self.distance_traveled > 1500):
-      self.events.add(EventName.noGps)
+      try:
+        disable_gps_alert = self.params.get_bool('EplDisableNoGpsAlert')
+      except Exception:
+        disable_gps_alert = False
+      if not disable_gps_alert:
+        self.events.add(EventName.noGps)
     if gps_ok:
       self.distance_traveled = 0
     self.distance_traveled += abs(CS.vEgo) * DT_CTRL

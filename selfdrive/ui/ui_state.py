@@ -9,6 +9,9 @@ from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.ui.lib.prime_state import PrimeState
+from openpilot.selfdrive.ui.epl_visual_settings import (
+  DEFAULT_VISUAL_SETTINGS, read_visual_settings,
+)
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.hardware import HARDWARE, PC
 
@@ -79,6 +82,7 @@ class UIState:
     self.has_longitudinal_control: bool = False
     self.CP: car.CarParams | None = None
     self.light_sensor: float = -1.0
+    self.epl_visual = DEFAULT_VISUAL_SETTINGS
     self._param_update_time: float = 0.0
 
     # Callbacks
@@ -108,8 +112,12 @@ class UIState:
     self.sm.update(0)
     self._update_state()
     self._update_status()
-    if time.monotonic() - self._param_update_time > 5.0:
+    now = time.monotonic()
+    if now - self._param_update_time > 5.0:
       self.update_params()
+    if now - getattr(self, '_epl_visual_time', 0.0) > 0.2:
+      self.epl_visual = read_visual_settings(self.params)
+      self._epl_visual_time = now
     device.update()
 
   def _update_state(self) -> None:
@@ -181,6 +189,7 @@ class UIState:
       else:
         self.has_longitudinal_control = self.CP.openpilotLongitudinalControl
     self._param_update_time = time.monotonic()
+    self.epl_visual = read_visual_settings(self.params)
 
 
 class Device:

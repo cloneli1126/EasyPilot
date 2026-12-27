@@ -14,6 +14,7 @@ from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car import Bus, create_button_events, structs
 from opendbc.car.interfaces import CarStateBase
 from opendbc.car.byd.values import DBC, CanBus, LKASConfig, CarControllerParams
+from opendbc.car.byd.speed_limit import parse_speed_limit_kph
 
 ButtonType = structs.CarState.ButtonEvent.Type
 
@@ -26,6 +27,11 @@ class CarState(CarStateBase):
     self.shifter_values = can_define.dv["DRIVE_STATE"]["Gear"]
 
     self.speed_kph = 0
+
+    # 限速圆标的数据源：ACC_MPC_STATE 的限速牌识别结果（0 = 未知）
+    self.speed_limit_kph = 0
+    self._speed_limit_published = -1   # 上次写进 Params 的值（-1 = 还没写过）
+    self._speed_limit_params = None
 
     self.mpc_lkas_config = 0
 
@@ -68,6 +74,23 @@ class CarState(CarStateBase):
 
 
 
+  def _publish_speed_limit(self, limit_kph: int) -> None:
+    """限速变化时写 `EplSpeedLimit`（km/h，0 = 未知），供 HUD 画限速圆标。
+
+    carstate 在 car 进程里按 CAN 频率跑，但限速变化很慢，所以只在值变了才落盘。
+    openpilot 的 Params 在离线环境不可用（或键没注册），失败就静默跳过，不影响控车。
+    """
+    if limit_kph == self._speed_limit_published:
+      return
+    self._speed_limit_published = limit_kph
+    try:
+      if self._speed_limit_params is None:
+        from openpilot.common.params import Params
+        self._speed_limit_params = Params()
+      self._speed_limit_params.put("EplSpeedLimit", int(limit_kph))
+    except Exception:
+      self._speed_limit_params = None
+
   def update(self, can_parsers):  # type: ignore
     cp = can_parsers[Bus.pt]
     cp_cam = can_parsers[Bus.cam]
@@ -76,7 +99,11 @@ class CarState(CarStateBase):
 
     self.lkas_prepared = cp.vl["ACC_EPS_STATE"]["LKAS_Prepared"]
 
-    self.mpc_lkas_config = int(cp_cam.vl["ACC_MPC_STATE"]["LKAS_Config"])
+    mpc_state = cp_cam.vl["ACC_MPC_STATE"]
+    self.mpc_lkas_config = int(mpc_state["LKAS_Config"])
+    self.speed_limit_kph = parse_speed_limit_kph(
+        mpc_state["TrafficSignRecognition_OnOff"], mpc_state["TrafficSignRecognition_Result"])
+    self._publish_speed_limit(self.speed_limit_kph)
     lkas_config_isAccOn = (self.mpc_lkas_config != LKASConfig.DISABLE)
     lkas_isMainSwOn = bool(cp.vl["PCM_BUTTONS"]["BTN_TOGGLE_ACC_OnOff"])
 

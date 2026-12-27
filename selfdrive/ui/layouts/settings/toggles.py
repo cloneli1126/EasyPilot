@@ -136,7 +136,11 @@ class TogglesLayout(Widget):
         self._toggles["LongitudinalPersonality"] = self._long_personality_setting
 
     self._update_experimental_mode_icon()
-    self._scroller = Scroller(list(self._toggles.values()), line_separator=True, spacing=0)
+    self._scroller = Scroller(
+      list(self._toggles.values()), line_separator=True, spacing=0,
+      group_breaks=[self._toggles[k] for k in ('LongitudinalPersonality', 'RecordAudio')
+                    if k in self._toggles],
+    )
 
     ui_state.add_engaged_transition_callback(self._update_toggles)
 

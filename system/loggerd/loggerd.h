@@ -35,10 +35,16 @@ struct EncoderSettings {
   int b_frames = 0; // we don't use b frames
 
   static EncoderSettings MainEncoderSettings(int in_width) {
+    int bitrate_scale = 1;
+    try {
+      if (Params().getBool("EplHighQualityVideo")) {
+        bitrate_scale = 2;
+      }
+    } catch (...) {}
     if (in_width <= 1344) {
-      return EncoderSettings{.encode_type = MAIN_ENCODE_TYPE, .bitrate = 5'000'000, .gop_size = 20};
+      return EncoderSettings{.encode_type = MAIN_ENCODE_TYPE, .bitrate = 5'000'000 * bitrate_scale, .gop_size = 20};
     } else {
-      return EncoderSettings{.encode_type = MAIN_ENCODE_TYPE, .bitrate = 10'000'000, .gop_size = 30};
+      return EncoderSettings{.encode_type = MAIN_ENCODE_TYPE, .bitrate = 10'000'000 * bitrate_scale, .gop_size = 30};
     }
   }
 

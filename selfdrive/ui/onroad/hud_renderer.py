@@ -1,13 +1,31 @@
+"""EasyPilot 0.10.x 行车 HUD：速度环 + 视觉设置 + 限速圆标 + 角标。
+
+0.10.x 与 1.0 的 HUD 布局 API 基本一致，但有几处树间差异，所以单独留一份模板：
+  * 导入的是 pyray，不是 raylib_nb
+  * 设定速度取 carState.vCruiseCluster，0 时退回 controlsState.vCruiseDEPRECATED
+  * 校准消息是 liveCalibration（1.0 改名为 extrinsicsCalibration）
+  * 保留 0.10.x 的 Experimental 按钮（ExpButton）
+  * 消息新鲜度用 sm.recv_frame >= ui_state.started_frame 判断
+
+视觉设置全部默认关闭；关闭时行为与官方 0.10.x HUD 一致（除右下角速度环外）。
+"""
+
+import time
 import pyray as rl
 from dataclasses import dataclass
 from openpilot.common.constants import CV
 from openpilot.selfdrive.ui.onroad.exp_button import ExpButton
-from openpilot.selfdrive.ui.onroad.epl_chip import EplChipRenderer
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
 from openpilot.system.ui.lib.application import gui_app, FontWeight
 from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.widgets import Widget
+from openpilot.selfdrive.ui.onroad.epl_chip import EplChipRenderer
+from openpilot.selfdrive.ui.speed_ring import SpeedRing, SpeedLimitBadge, hud_ring_geometry
+from openpilot.selfdrive.ui.epl_visual_settings import (
+  DEFAULT_VISUAL_SETTINGS, DEV_UI_RIGHT, DEV_UI_RIGHT_BOTTOM, LeadStartAlert,
+  blindspot_warning_side, calibration_overlay_text, standstill_text,
+)
 
 # Constants
 SET_SPEED_NA = 255
@@ -50,6 +68,8 @@ class Colors:  # EPL theme: 取值见 design/tokens/design_tokens.json
   BORDER_TRANSLUCENT = rl.Color(255, 255, 255, 31)
   HEADER_GRADIENT_START = rl.Color(0, 0, 0, 115)
   HEADER_GRADIENT_END = rl.BLANK
+  WARNING = rl.Color(255, 176, 32, 255)
+  OVERLAY_BG = rl.Color(18, 20, 24, 214)
 
 
 UI_CONFIG = UIConfig()
@@ -66,21 +86,61 @@ class HudRenderer(Widget):
     self.set_speed: float = SET_SPEED_NA
     self.speed: float = 0.0
     self.v_ego_cluster_seen: bool = False
+    # EPL 视觉设置相关状态（默认全关，行为和改造前一致）
+    self.v_ego_raw: float = 0.0
+    self.turn_left: bool = False
+    self.turn_right: bool = False
+    self.left_blindspot: bool = False
+    self.right_blindspot: bool = False
+    self.cal_status: int = 1
+    self.cal_perc: int = 100
+    self._standstill_since: float | None = None
+    self.standstill_seconds: float = 0.0
+    self._lead_start_alert: LeadStartAlert = LeadStartAlert()
+    self.lead_start_active: bool = False
+    self._dev_lines: list[str] = []
+    self._frame_dt: float = 1.0 / 60.0
 
     self._font_semi_bold: rl.Font = gui_app.font(FontWeight.SEMI_BOLD)
     self._font_bold: rl.Font = gui_app.font(FontWeight.BOLD)
     self._font_medium: rl.Font = gui_app.font(FontWeight.MEDIUM)
-
     self._exp_button: ExpButton = ExpButton(UI_CONFIG.button_size, UI_CONFIG.wheel_icon_size)
     self._epl_chip: EplChipRenderer = EplChipRenderer()
+    self._speed_ring: SpeedRing = SpeedRing(max_kmh=180.0 if ui_state.is_metric else 110.0)
+    self._speed_limit_badge: SpeedLimitBadge = SpeedLimitBadge()
+
+  @staticmethod
+  def _fresh(key: str) -> bool:
+    """该消息是否在本行程开始后收到过（0.10.x 没有 received_since_started）。"""
+    try:
+      if hasattr(ui_state, "received_since_started"):
+        return bool(ui_state.received_since_started(key))
+      return ui_state.sm.recv_frame[key] >= ui_state.started_frame
+    except Exception:
+      try:
+        return key in ui_state.sm
+      except Exception:
+        return False
 
   def _update_state(self) -> None:
     """Update HUD state based on car state and controls state."""
     sm = ui_state.sm
-    if sm.recv_frame["carState"] < ui_state.started_frame:
+    visual = getattr(ui_state, "epl_visual", DEFAULT_VISUAL_SETTINGS)
+    try:
+      self._frame_dt = max(1e-3, float(rl.get_frame_time()))
+    except Exception:
+      self._frame_dt = 1.0 / 60.0
+    if not self._fresh("carState"):
       self.is_cruise_set = False
       self.set_speed = SET_SPEED_NA
       self.speed = 0.0
+      self.v_ego_raw = 0.0
+      self.turn_left = self.turn_right = False
+      self.left_blindspot = self.right_blindspot = False
+      self._standstill_since = None
+      self.standstill_seconds = 0.0
+      self._lead_start_alert.reset()
+      self.lead_start_active = False
       return
 
     controls_state = sm['controlsState']
@@ -98,12 +158,78 @@ class HudRenderer(Widget):
 
     v_ego_cluster = car_state.vEgoCluster
     self.v_ego_cluster_seen = self.v_ego_cluster_seen or v_ego_cluster != 0.0
-    v_ego = v_ego_cluster if self.v_ego_cluster_seen else car_state.vEgo
+    # 默认沿用仪表车速；开启「始终显示真实速度」后强制使用 vEgo
+    v_ego = car_state.vEgo if (visual.show_true_speed or not self.v_ego_cluster_seen) else v_ego_cluster
     speed_conversion = CV.MS_TO_KPH if ui_state.is_metric else CV.MS_TO_MPH
     self.speed = max(0.0, v_ego * speed_conversion)
+    self.v_ego_raw = max(0.0, float(getattr(car_state, "vEgo", 0.0) or 0.0))
+
+    # 转向灯 / 盲点（carState 字段缺失时按 False 处理）
+    self.turn_left = bool(getattr(car_state, "leftBlinker", False))
+    self.turn_right = bool(getattr(car_state, "rightBlinker", False))
+    self.left_blindspot = bool(getattr(car_state, "leftBlindspot", False))
+    self.right_blindspot = bool(getattr(car_state, "rightBlindspot", False))
+
+    # 静止计时器
+    now = time.monotonic()
+    if self.v_ego_raw < 0.3:
+      if self._standstill_since is None:
+        self._standstill_since = now
+      self.standstill_seconds = now - self._standstill_since
+    else:
+      self._standstill_since = None
+      self.standstill_seconds = 0.0
+
+    # 前车起步提醒：仅在开关开启时维护状态机
+    if visual.lead_start_alert:
+      lead_present, d_rel, v_rel = False, 0.0, 0.0
+      try:
+        if self._fresh("radarState"):
+          lead = sm["radarState"].leadOne
+          # 0.10.x 是 status，1.0 是 present
+          lead_present = bool(getattr(lead, "present", False) or getattr(lead, "status", False))
+          d_rel = float(getattr(lead, "dRel", 0.0) or 0.0)
+          v_rel = float(getattr(lead, "vRel", 0.0) or 0.0)
+      except Exception:
+        lead_present, d_rel, v_rel = False, 0.0, 0.0
+      self.lead_start_active = self._lead_start_alert.update(
+        self._frame_dt, self.v_ego_raw, lead_present, d_rel, v_rel)
+    else:
+      self._lead_start_alert.reset()
+      self.lead_start_active = False
+
+    # 校准进度（0.10.x 用 liveCalibration）
+    self.cal_status = 1
+    self.cal_perc = 100
+    try:
+      if self._fresh("liveCalibration"):
+        cal = sm["liveCalibration"]
+        self.cal_status = int(getattr(cal, "calStatus", 1))
+        self.cal_perc = int(getattr(cal, "calPerc", 100))
+    except Exception:
+      self.cal_status, self.cal_perc = 1, 100
+
+    self._dev_lines = self._build_dev_lines()
+
+  def _build_dev_lines(self) -> list[str]:
+    fps = int(round(1.0 / max(self._frame_dt, 1e-3)))
+    lines = [f"fps {fps}", f"v {self.speed:.0f}"]
+    try:
+      cc = ui_state.sm["carControl"]
+      lines.append(f"lat {int(bool(getattr(cc, 'latActive', False)))}")
+    except Exception:
+      pass
+    try:
+      sd = ui_state.sm["selfdriveState"]
+      lines.append(f"acc {int(bool(getattr(sd, 'active', False)))}")
+    except Exception:
+      pass
+    lines.append(f"bsd L{int(self.left_blindspot)} R{int(self.right_blindspot)}")
+    return lines
 
   def _render(self, rect: rl.Rectangle) -> None:
     """Render HUD elements to the screen."""
+    visual = getattr(ui_state, "epl_visual", DEFAULT_VISUAL_SETTINGS)
     # Draw the header background
     rl.draw_rectangle_gradient_v(
       int(rect.x),
@@ -117,7 +243,18 @@ class HudRenderer(Widget):
     if self.is_cruise_available:
       self._draw_set_speed(rect)
 
-    self._draw_current_speed(rect)
+    if visual.blindspot_warning:
+      self._draw_blindspot(rect)
+    self._draw_speed_ring(rect, visual)
+    if visual.show_turn_signals:
+      self._draw_turn_signals(rect)
+    if visual.standstill_timer:
+      self._draw_standstill(rect)
+    if self.lead_start_active and visual.lead_start_alert:
+      self._draw_lead_start_alert(rect)
+    self._draw_calibration_overlay(rect)
+    if visual.dev_ui_pos in (DEV_UI_RIGHT, DEV_UI_RIGHT_BOTTOM):
+      self._draw_dev_ui(rect, visual.dev_ui_pos)
 
     button_x = rect.x + rect.width - UI_CONFIG.border_size - UI_CONFIG.button_size
     button_y = rect.y + UI_CONFIG.border_size
@@ -171,14 +308,114 @@ class HudRenderer(Widget):
       set_speed_color,
     )
 
-  def _draw_current_speed(self, rect: rl.Rectangle) -> None:
-    """Draw the current vehicle speed and unit."""
-    speed_text = str(round(self.speed))
-    speed_text_size = measure_text_cached(self._font_bold, speed_text, FONT_SIZES.current_speed)
-    speed_pos = rl.Vector2(rect.x + rect.width / 2 - speed_text_size.x / 2, 180 - speed_text_size.y / 2)
-    rl.draw_text_ex(self._font_bold, speed_text, speed_pos, FONT_SIZES.current_speed, 0, COLORS.WHITE)
+  def _draw_speed_ring(self, rect: rl.Rectangle, visual=None) -> None:
+    """右下角环形速度表（造型见 design/preview/shots/onroad.png）。"""
+    if visual is None:
+      visual = getattr(ui_state, "epl_visual", DEFAULT_VISUAL_SETTINGS)
+    center, radius = hud_ring_geometry(rect)
 
-    unit_text = tr("km/h") if ui_state.is_metric else tr("mph")
-    unit_text_size = measure_text_cached(self._font_medium, unit_text, FONT_SIZES.speed_unit)
-    unit_pos = rl.Vector2(rect.x + rect.width / 2 - unit_text_size.x / 2, 290 - unit_text_size.y / 2)
-    rl.draw_text_ex(self._font_medium, unit_text, unit_pos, FONT_SIZES.speed_unit, 0, COLORS.WHITE_TRANSLUCENT)
+    self._speed_ring.max_kmh = 180.0 if ui_state.is_metric else 110.0
+    self._speed_ring.update(self.speed, rl.get_frame_time())
+
+    unit = tr("KM/H") if ui_state.is_metric else tr("MPH")
+    self._speed_ring.render(center, radius, self._font_bold, self._font_medium, unit=unit, font_size=160,
+                            show_value=not visual.hide_speed)
+    self._speed_limit_badge.render(center, radius, self._font_bold, metric=ui_state.is_metric)
+
+  def _draw_turn_signals(self, rect: rl.Rectangle) -> None:
+    """顶部左右转向灯箭头：跟随 carState 转向灯，约 1.4 Hz 闪烁。"""
+    if not (self.turn_left or self.turn_right):
+      return
+    if (time.monotonic() % 0.7) > 0.45:
+      return
+    cx = rect.x + rect.width / 2
+    y = rect.y + 96
+    if self.turn_left:
+      x = cx - 76
+      pts = [(x - 23, y - 26), (x - 23, y + 26), (x + 24, y)]
+      rl.draw_triangle_fan(pts, 3, COLORS.ENGAGED)
+    if self.turn_right:
+      x = cx + 76
+      pts = [(x + 23, y - 26), (x + 23, y + 26), (x - 24, y)]
+      rl.draw_triangle_fan(pts, 3, COLORS.ENGAGED)
+
+  def _draw_blindspot(self, rect: rl.Rectangle) -> None:
+    """盲点警示：屏幕左右边缘的琥珀色竖条，不遮挡中间行车画面。"""
+    side = blindspot_warning_side(self.left_blindspot, self.right_blindspot)
+    if side is None:
+      return
+    bar_w, bar_h = 28, 280
+    y = rect.y + (rect.height - bar_h) / 2
+    pulse = int(190 + 45 * ((time.monotonic() * 2.5) % 1.0))
+    color = rl.Color(255, 176, 32, pulse)
+    if side in ("left", "both"):
+      bar = rl.Rectangle(rect.x + 24, y, bar_w, bar_h)
+      rl.draw_rectangle_rounded(bar, 1.0, 12, color)
+    if side in ("right", "both"):
+      bar = rl.Rectangle(rect.x + rect.width - 24 - bar_w, y, bar_w, bar_h)
+      rl.draw_rectangle_rounded(bar, 1.0, 12, color)
+
+  def _draw_standstill(self, rect: rl.Rectangle) -> None:
+    """静止计时：速度环上方的小胶囊。"""
+    if self._standstill_since is None:
+      return
+    text = standstill_text(self.standstill_seconds)
+    size = measure_text_cached(self._font_medium, text, 30)
+    center, radius = hud_ring_geometry(rect)
+    pill_w = size.x + 40
+    pill_h = 52
+    x = center.x - pill_w / 2
+    y = center.y - radius - 72
+    rl.draw_rectangle_rounded(rl.Rectangle(x, y, pill_w, pill_h), 1.0, 12, COLORS.OVERLAY_BG)
+    rl.draw_text_ex(self._font_medium, text, rl.Vector2(x + 20, y + (pill_h - size.y) / 2),
+                    30, 0, COLORS.WHITE)
+
+  def _draw_lead_start_alert(self, rect: rl.Rectangle) -> None:
+    """前车起步提醒：顶部中央琥珀色胶囊。"""
+    text = "前车起步 ↑"
+    size = measure_text_cached(self._font_semi_bold, text, 38)
+    pad_x, pad_y = 28, 14
+    pill_w = size.x + pad_x * 2
+    pill_h = size.y + pad_y * 2
+    x = rect.x + (rect.width - pill_w) / 2
+    y = rect.y + 190
+    pill = rl.Rectangle(x, y, pill_w, pill_h)
+    rl.draw_rectangle_rounded(pill, 0.8, 12, COLORS.OVERLAY_BG)
+    rl.draw_rectangle_rounded_lines_ex(pill, 0.8, 12, 3, COLORS.WARNING)
+    rl.draw_text_ex(self._font_semi_bold, text, rl.Vector2(x + pad_x, y + pad_y), 38, 0, COLORS.WARNING)
+
+  def _draw_calibration_overlay(self, rect: rl.Rectangle) -> None:
+    """校准进度提示：未校准且 calPerc<100% 时自动显示，无需开关。"""
+    text = calibration_overlay_text(self.cal_status, self.cal_perc, self.speed, metric=ui_state.is_metric)
+    if not text:
+      return
+    size = measure_text_cached(self._font_semi_bold, text, 32)
+    pad_x, pad_y = 26, 12
+    pill_w = size.x + pad_x * 2
+    pill_h = size.y + pad_y * 2
+    x = rect.x + (rect.width - pill_w) / 2
+    y = rect.y + 318
+    pill = rl.Rectangle(x, y, pill_w, pill_h)
+    rl.draw_rectangle_rounded(pill, 0.8, 12, COLORS.OVERLAY_BG)
+    rl.draw_rectangle_rounded_lines_ex(pill, 0.8, 12, 2, COLORS.WARNING)
+    rl.draw_text_ex(self._font_semi_bold, text, rl.Vector2(x + pad_x, y + pad_y), 32, 0, COLORS.WHITE)
+
+  def _draw_dev_ui(self, rect: rl.Rectangle, pos: int) -> None:
+    """开发人员 UI：右侧 / 右侧+下方的小状态块。"""
+    lines = self._dev_lines
+    if not lines:
+      return
+    font_size, line_h, pad = 26, 34, 16
+    max_w = max(measure_text_cached(self._font_medium, line, font_size).x for line in lines)
+    box_w = max_w + pad * 2
+    box_h = len(lines) * line_h + pad * 2
+
+    def draw_block(x: float, y: float) -> None:
+      rl.draw_rectangle_rounded(rl.Rectangle(x, y, box_w, box_h), 0.25, 12, COLORS.OVERLAY_BG)
+      for i, line in enumerate(lines):
+        rl.draw_text_ex(self._font_medium, line, rl.Vector2(x + pad, y + pad + i * line_h),
+                        font_size, 0, COLORS.WHITE)
+
+    draw_block(rect.x + rect.width - box_w - 40, rect.y + 330)
+    if pos == DEV_UI_RIGHT_BOTTOM:
+      draw_block(rect.x + 60, rect.y + rect.height - box_h - 60)

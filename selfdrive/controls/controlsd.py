@@ -18,6 +18,7 @@ from openpilot.selfdrive.controls.lib.latcontrol_angle import LatControlAngle, S
 from openpilot.selfdrive.controls.lib.latcontrol_torque import LatControlTorque
 from openpilot.selfdrive.controls.lib.longcontrol import LongControl
 from openpilot.selfdrive.controls.lib.mads_bridge import BridgeSignals, MadsBridge
+from openpilot.selfdrive.controls.lib.auto_lane_change import should_pause_lat
 from openpilot.selfdrive.controls.lib.epl_telemetry import EplTelemetry
 from openpilot.selfdrive.modeld.modeld import LAT_SMOOTH_SECONDS
 from openpilot.selfdrive.locationd.helpers import PoseCalibrator, Pose
@@ -36,11 +37,13 @@ class Controls:
     self.CP = messaging.log_from_bytes(self.params.get("CarParams", block=True), car.CarParams)
     cloudlog.info("controlsd got CarParams")
     self.mads = MadsBridge()
-    self._mads_params = (False, 0, False)   # (Mads, 刹车策略, MadsLatOnly)
+    self._mads_params = (False, 0, False, False, False)   # (Mads, 刹车策略, MadsLatOnly, MainCruise, UEM)
     self._mads_out = None
     self._mads_state_prev = None
     self._mads_param_prev = None
     self._mads_tick = 0
+    self._epl_pause_params = (False, False)   # (EplPauseLatOnBlinker, AutoLaneChangeEnabled)
+    self._epl_pause_tick = 99
     self.epl = EplTelemetry(self.params, self.CP)
     self._epl_lc_prev = 0
 
@@ -80,15 +83,20 @@ class Controls:
     if self._mads_tick % 100 == 0:
       self._mads_params = (self.params.get_bool("Mads"),
                            self.params.get_int("MadsSteeringModeOnBrake"),
-                           self.params.get_bool("MadsLatOnly"))
-    param_on, brake_mode, lat_only = self._mads_params
+                           self.params.get_bool("MadsLatOnly"),
+                           self.params.get_bool("MadsMainCruiseAllowed"),
+                           self.params.get_bool("MadsUnifiedEngagementMode"))
+    param_on, brake_mode, lat_only, main_cruise, uem = self._mads_params
     if not param_on:
       self._mads_out = None
       return None
-    if (param_on, brake_mode, lat_only) != self._mads_param_prev:
-      self.epl.event('param', mads=int(param_on), brake=brake_mode, lat_only=int(lat_only))
-      self._mads_param_prev = (param_on, brake_mode, lat_only)
+    if (param_on, brake_mode, lat_only, main_cruise, uem) != self._mads_param_prev:
+      self.epl.event('param', mads=int(param_on), brake=brake_mode, lat_only=int(lat_only),
+                     main=int(main_cruise), uem=int(uem))
+      self._mads_param_prev = (param_on, brake_mode, lat_only, main_cruise, uem)
     self.mads.brake_mode = brake_mode
+    self.mads.main_cruise_allowed = main_cruise
+    self.mads.unified = uem
     # MadsLatOnly 让安全层放开'ACC 关也能横向'（byd.h 的 param bit 0x20）。
     # 该位只在 card 启动时下发，所以中途改这个参数要等下一次上电/新行程。
     self.mads.require_long = not lat_only
@@ -108,7 +116,8 @@ class Controls:
                             cancel_pressed=cancel_pressed,
                             steer_ratio_ok=self.sm['liveParameters'].steerRatio > 0,
                             steer_fault_temp=CS.steerFaultTemporary,
-                            steer_fault_perm=CS.steerFaultPermanent)
+                            steer_fault_perm=CS.steerFaultPermanent,
+                            cruise_available=CS.cruiseState.available)
     out = self.mads.update(DT_CTRL, signals)
     self._mads_out = out
     if out.state != self._mads_state_prev:
@@ -119,36 +128,14 @@ class Controls:
       self._mads_state_prev = out.state
     return out.lat_active
 
-  def _epl_tick(self, CS, CC) -> None:
-    """Record one line of context per loop. Field names are short on purpose.
-
-    Nothing here is allowed to raise: a broken logger must never break control.
-    """
-    try:
-      panda = self.sm['pandaStates'][0] if self.sm.valid['pandaStates'] and self.sm['pandaStates'] else None
-      allowed = int(bool(panda.controlsAllowed)) if panda is not None else 1
-      out = self._mads_out
-      lc = int(self.sm['modelV2'].meta.laneChangeState)
-      if lc != self._epl_lc_prev:
-        self.epl.event('lc', frm=self._epl_lc_prev, to=lc)
-        self._epl_lc_prev = lc
-      self.epl.tick({
-        'v': round(CS.vEgo, 1),
-        'acc': int(bool(self.sm['selfdriveState'].active)),
-        'sd': int(bool(CC.enabled)),
-        'lat': int(bool(CC.latActive)),
-        'mads': out.state.name if out is not None else None,
-        'alt': out.alert if out is not None else None,
-        'tq': round(CC.actuators.torque, 2),
-        'out': round(self.sm['carOutput'].actuatorsOutput.torque, 2),
-        'lim': int(bool(self.steer_limited_by_safety)),
-        'allowed': allowed,
-        'lc': lc,
-        'bsd': int(bool(CS.leftBlindspot)) * 2 + int(bool(CS.rightBlindspot)),
-        'ev': [e.alertType for e in self.sm['onroadEvents']][:4],
-      })
-    except Exception:
-      pass
+  def _epl_pause_lat(self, CS) -> bool:
+    """打灯暂停横向：开启打灯自动变道时互斥不生效。"""
+    self._epl_pause_tick += 1
+    if self._epl_pause_tick % 100 == 0:
+      self._epl_pause_params = (self.params.get_bool("EplPauseLatOnBlinker"),
+                                self.params.get_bool("AutoLaneChangeEnabled"))
+    pause, alc = self._epl_pause_params
+    return should_pause_lat(pause, alc, CS.leftBlinker, CS.rightBlinker)
 
   def update(self):
     self.sm.update(15)
@@ -191,6 +178,8 @@ class Controls:
     # latActive True for as long as ACC is engaged and no MADS state could ever end it.
     CC.latActive = (self.sm['selfdriveState'].active if mads_lat_active is None else mads_lat_active) and not CS.steerFaultTemporary and not CS.steerFaultPermanent and \
                    (not standstill or self.CP.steerAtStandstill)
+    if self._epl_pause_lat(CS):
+      CC.latActive = False
     CC.longActive = CC.enabled and not any(e.overrideLongitudinal for e in self.sm['onroadEvents']) and self.CP.openpilotLongitudinalControl
 
     actuators = CC.actuators

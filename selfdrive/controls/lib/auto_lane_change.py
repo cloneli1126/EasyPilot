@@ -29,10 +29,22 @@ The openpilot-side adapter lives in ``desire_helper.py`` after running
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 # Speed floor used by upstream DesireHelper (20 mph).
 LANE_CHANGE_SPEED_MIN = 8.9408  # m/s == 20 mph
+
+# Selectable extra hold after a blind-spot clears before firing (0 == stock ALC).
+AUTO_LANE_CHANGE_BLINDSPOT_WAITS = (0.0, 0.5, 1.0, 2.0)
+
+# Road-edge guard.  Only points 5..35 m ahead are inspected; an edge closer than
+# 4.5 m to the centreline on the target side means the adjacent lane is gone
+# (shoulder / road end) and an automatic change must not start.
+ROAD_EDGE_X_MIN = 5.0
+ROAD_EDGE_X_MAX = 35.0
+ROAD_EDGE_BLOCK_GAP = 4.5
+ROAD_EDGE_MIN_HITS = 2
 
 # Nm of steering torque against the target direction treated as "driver veto".
 DRIVER_VETO_TORQUE = 0.5
@@ -58,13 +70,17 @@ class AutoLaneChangeState:
 
 
 class AutoLaneChange:
-    def __init__(self, enabled: bool = False, delay: float = 1.0) -> None:
+    def __init__(self, enabled: bool = False, delay: float = 1.0,
+                 road_edge_check: bool = False, blindspot_wait: float = 0.0) -> None:
         self.enabled = bool(enabled)
         self.delay = float(delay)
+        self.road_edge_check = bool(road_edge_check)
+        self.blindspot_wait = max(0.0, float(blindspot_wait))
         self.timer = 0.0
         self.blocker = "disabled" if not self.enabled else "idle"
         self._direction = DIR_NONE
         self._latched = False
+        self._blindspot_hold = 0.0
 
     # ------------------------------------------------------------------ utils
     @property
@@ -75,6 +91,7 @@ class AutoLaneChange:
     def reset(self, blocker: str = "idle") -> None:
         self.timer = 0.0
         self._direction = DIR_NONE
+        self._blindspot_hold = 0.0
         self.blocker = blocker
 
     def snapshot(self) -> AutoLaneChangeState:
@@ -84,13 +101,16 @@ class AutoLaneChange:
     def update(self, dt: float, *, one_blinker: bool, direction: int, blindspot: bool,
                steering_torque: float, v_ego: float,
                min_speed: float = LANE_CHANGE_SPEED_MIN,
-               lateral_active: bool = True) -> bool:
+               lateral_active: bool = True,
+               road_edges=None) -> bool:
         """Advance one control tick and report whether a change may start now.
 
         ``direction`` is +1 for left, -1 for right (use DIR_LEFT / DIR_RIGHT).
         ``steering_torque`` follows openpilot's sign convention: positive pulls
-        left.  Returns True only on the tick the delay has fully elapsed, and
-        only when every gate passes.
+        left.  ``road_edges`` is the modelV2 roadEdges list (objects with x/y or
+        (xs, ys) pairs) and is only inspected when ``road_edge_check`` is on.
+        Returns True only on the tick the delay has fully elapsed, and only
+        when every gate passes.
         """
         if not self.is_auto:
             self.blocker = "disabled"
@@ -131,8 +151,20 @@ class AutoLaneChange:
 
         # ---- gates that only block this tick (timer keeps running) ---------
         self.timer = min(self.timer + dt, 10.0)
+        if self.road_edge_check and road_edge_blocked(road_edges, direction):
+            # 道路边缘出现时需要重新等满 delay，避免边缘刚消失就立刻打方向
+            self.timer = 0.0
+            self._blindspot_hold = 0.0
+            self.blocker = "road_edge"
+            return False
         if blindspot:
+            # 盲区有车只拦不重置计时；清空后如配置了等待时间，再稳定 hold 秒
+            self._blindspot_hold = self.blindspot_wait
             self.blocker = "blindspot"
+            return False
+        if self._blindspot_hold > 0.0:
+            self._blindspot_hold = max(0.0, self._blindspot_hold - dt)
+            self.blocker = "blindspot_wait"
             return False
         if self.timer < self.delay:
             self.blocker = "arming"
@@ -163,7 +195,78 @@ class AutoLaneChange:
         delay = delay_ms / 1000.0
         if delay not in AUTO_LANE_CHANGE_DELAYS:
             delay = min(AUTO_LANE_CHANGE_DELAYS, key=lambda d: abs(d - delay))
-        return cls(enabled, delay)
+        road_edge_check = _safe_get(params, "AutoLaneChangeRoadEdgeCheck", "0") in ("1", "true", "True")
+        try:
+            wait_ms = int(float(_safe_get(params, "AutoLaneChangeBlindspotWaitMs", "0")))
+        except (TypeError, ValueError):
+            wait_ms = 0
+        wait = wait_ms / 1000.0
+        if wait not in AUTO_LANE_CHANGE_BLINDSPOT_WAITS:
+            wait = min(AUTO_LANE_CHANGE_BLINDSPOT_WAITS, key=lambda d: abs(d - wait))
+        return cls(enabled, delay, road_edge_check, wait)
+
+
+def _edge_xy(edge):
+    """Accept modelV2 XYZTData objects (x/y attrs) or plain (xs, ys) pairs."""
+    if edge is None:
+        return (), ()
+    if hasattr(edge, "x") and hasattr(edge, "y"):
+        return edge.x, edge.y
+    try:
+        xs, ys = edge
+        return xs, ys
+    except (TypeError, ValueError):
+        return (), ()
+
+
+def road_edge_blocked(road_edges, direction: int, *,
+                      x_min: float = ROAD_EDGE_X_MIN,
+                      x_max: float = ROAD_EDGE_X_MAX,
+                      min_gap: float = ROAD_EDGE_BLOCK_GAP,
+                      min_hits: int = ROAD_EDGE_MIN_HITS) -> bool:
+    """Return True when the target side's road edge is closer than one lane.
+
+    modelV2.roadEdges[0] is the left edge (y > 0), [1] the right one (y < 0).
+    Missing / all-zero edges or edges on the opposite side are ignored, so a
+    model with no edge output never blocks a change.
+    """
+    if direction not in (DIR_LEFT, DIR_RIGHT) or not road_edges:
+        return False
+    idx = 0 if direction == DIR_LEFT else 1
+    try:
+        edge = road_edges[idx]
+    except (IndexError, TypeError):
+        return False
+    xs, ys = _edge_xy(edge)
+    hits = 0
+    for x_raw, y_raw in zip(xs, ys):
+        try:
+            x = float(x_raw)
+            y = float(y_raw)
+        except (TypeError, ValueError):
+            continue
+        if not (math.isfinite(x) and math.isfinite(y)):
+            continue
+        if x < x_min or x > x_max:
+            continue
+        if direction == DIR_LEFT:
+            if y <= 0.0:
+                continue
+        else:
+            if y >= 0.0:
+                continue
+        if abs(y) < min_gap:
+            hits += 1
+            if hits >= min_hits:
+                return True
+    return False
+
+
+def should_pause_lat(pause_enabled: bool, alc_enabled: bool,
+                     left_blinker: bool, right_blinker: bool) -> bool:
+    """Blinker pause policy: exclusive with auto lane change (ALC needs lateral)."""
+    return bool(pause_enabled) and not bool(alc_enabled) and (
+        bool(left_blinker) != bool(right_blinker))
 
 
 def _safe_get(params, key: str, default: str) -> str:

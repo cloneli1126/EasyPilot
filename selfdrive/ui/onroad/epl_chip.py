@@ -17,7 +17,10 @@
 
 from __future__ import annotations
 
-import pyray as rl
+try:
+  import raylib_nb as rl
+except ImportError:                                # 0.10.x 的 UI 桩/老树只有 pyray
+  import pyray as rl
 
 from openpilot.system.ui.lib.application import FontWeight, gui_app
 from openpilot.system.ui.lib.multilang import tr
@@ -28,13 +31,14 @@ from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.selfdrive.ui.epl_theme import (
   ACCENT_INFO, ACCENT_SUCCESS, ACCENT_WARNING, FONT_TITLE, GLASS_FILL_STRONG, GLASS_STROKE, TEXT_PRIMARY,
 )
-from openpilot.selfdrive.ui.onroad.chip_logic import compute_chips
+from openpilot.selfdrive.ui.onroad.chip_logic import compute_chips, update_latch
 
 ACCENT = {
   "lat_only": ACCENT_SUCCESS,   # 绿：方向盘在 openpilot 手里
   "changing": ACCENT_SUCCESS,
   "waiting": ACCENT_INFO,       # 蓝：已受理、还没动
   "blindspot": ACCENT_WARNING,  # 黄：被拦，不是故障
+  "latched": ACCENT_INFO,       # 蓝：提示要松杆才能再变
 }
 DEFAULT_ACCENT = TEXT_PRIMARY
 
@@ -42,6 +46,7 @@ LABELS = {
   "changing": "变道中",
   "waiting": "等待变道",
   "blindspot": "盲区有车",
+  "latched": "已变道·松杆解锁",
   "lat_only": "横向独立",
 }
 
@@ -70,6 +75,9 @@ class EplChipRenderer(Widget):
     super().__init__()
     self._chips: list[dict] = []
     self._font = gui_app.font(FontWeight.MEDIUM)
+    self._prev_lane_change_state = None
+    self._latched = False
+    self._latch_dir = None
 
   # ---------------------------------------------------------------- 状态
 
@@ -105,7 +113,15 @@ class EplChipRenderer(Widget):
     return out
 
   def _update_state(self) -> None:
-    self._chips = compute_chips(self.snapshot())
+    snap = self.snapshot()
+    state = snap.get("lane_change_state")
+    self._latched, self._latch_dir = update_latch(
+      self._prev_lane_change_state, state, snap.get("lane_change_direction"),
+      snap.get("left_blinker"), snap.get("right_blinker"), self._latched, self._latch_dir)
+    self._prev_lane_change_state = state
+    snap["latched"] = self._latched
+    snap["latch_dir"] = self._latch_dir
+    self._chips = compute_chips(snap)
 
   # ---------------------------------------------------------------- 绘制
 

@@ -19,6 +19,11 @@ Behaviour contract (each rule has a test):
 * A soft-disable condition (e.g. a warning that forces attention) runs a
   countdown; if it clears the state returns to ``enabled``, otherwise it ends
   in ``disabled``. Hard disables are immediate and never recover on their own.
+* ``unified`` (UEM): once latched via a cruise engagement, a cruise cancel
+  (``disengage`` / ``user_disable``) no longer drops lateral; only an explicit
+  ``manual_disable`` edge, a fault, or turning the master param off ends it.
+* ``manual_disable`` is always a hard reset, UEM or not (MADS button / main
+  cruise off).
 
 What this module deliberately does *not* do: read Params, emit selfdrive events,
 compute currents. The adapter in selfdrived translates events into the input
@@ -76,6 +81,8 @@ class MadsInputs:
     immediate_disable: bool = False
     user_disable: bool = False
     brake_mode: int = BrakeMode.PAUSE
+    unified: bool = False          # UEM: cruise cancel keeps lateral latched
+    manual_disable: bool = False   # explicit MADS-off button / main cruise off
 
 
 @dataclass
@@ -129,20 +136,27 @@ class MadsController:
             return self._out()
 
         # ---- hard disables always win -----------------------------------
-        if i.user_disable:
-            # "user" here is the *system* user-cancel (LKAS off), which under
-            # MADS may only pause lateral; the adapter decides which is which.
-            self.state = MadsState.disabled if not i.long_active else MadsState.paused
-            self.alert = ALERT_NONE
+        if i.manual_disable:
+            self.reset()
             return self._out()
         if i.immediate_disable:
             self.reset()
             return self._out()
 
-        if i.disengage:
-            if self.state in ACTIVE_STATES:
-                self.state = MadsState.paused if i.long_active else MadsState.disabled
-            return self._out()
+        # UEM latches lateral across a cruise cancel: only manual_disable (or
+        # fault/param off above) may end the engagement.
+        if not i.unified:
+            if i.user_disable:
+                # "user" here is the *system* user-cancel (LKAS off), which under
+                # MADS may only pause lateral; the adapter decides which is which.
+                self.state = MadsState.disabled if not i.long_active else MadsState.paused
+                self.alert = ALERT_NONE
+                return self._out()
+
+            if i.disengage:
+                if self.state in ACTIVE_STATES:
+                    self.state = MadsState.paused if i.long_active else MadsState.disabled
+                return self._out()
 
         if self.state == MadsState.disabled:
             if i.engage:

@@ -8,12 +8,22 @@
 controlsd / safety 里。
 """
 
+try:
+  import raylib_nb as rl
+except ImportError:                                # 0.10.x 的 UI 桩/老树只有 pyray（这里只用到 Rectangle）
+  import pyray as rl
+
 from openpilot.common.params import Params
 from openpilot.system.ui.widgets import Widget
-from openpilot.system.ui.widgets.list_view import button_item, multiple_button_item, simple_item, toggle_item
+from openpilot.system.ui.widgets.list_view import button_item, multiple_button_item, text_item, toggle_item
 from openpilot.system.ui.widgets.scroller_tici import Scroller
 from openpilot.system.ui.lib.multilang import tr, tr_noop
 from openpilot.selfdrive.ui.ui_state import ui_state
+
+try:
+  from openpilot.common.qrcode import make_texture
+except Exception:                                  # 没有 qrcode 模块的树/桩环境：只显示文字地址
+  make_texture = None
 
 # 与 controlsd 侧读的枚举保持一致（0 保持 / 1 暂停 / 2 退出）
 BRAKE_MODE_KEYS = (0, 1, 2)
@@ -22,19 +32,91 @@ BRAKE_MODE_LABELS = (tr_noop("保持"), tr_noop("暂停"), tr_noop("退出"))
 DELAY_MS = (0, 500, 1000, 2000, 3000)
 DELAY_LABELS = ("0", "0.5s", "1s", "2s", "3s")
 
+BLINDSPOT_WAIT_MS = (0, 500, 1000, 2000)
+BLINDSPOT_WAIT_LABELS = ("0", "0.5s", "1s", "2s")
+
 DESC = {
   "Mads": tr_noop("MADS 接管横向：ACC 激活时由 openpilot 决定方向盘，而不是简单地跟随原车状态。"
                   "关闭时行为与官方 openpilot 完全一致。"),
   "MadsLatOnly": tr_noop("允许 ACC 关闭后继续保持横向。需要重新上电生效（安全层的开关只在启动时下发）。"
                          "关闭时 ACC 一退出，方向盘立刻回到原车。"),
+  "MadsMainCruise": tr_noop("用原车巡航 Main 键开关 MADS：按下 Main 键即请求横向辅助，关闭 Main 键结束 MADS。"
+                            "唐 DM-i 没有独立 LKAS 键，需要此项来手动开关；关闭时沿用原有逻辑。"),
+  "MadsUEM": tr_noop("统一激活模式：开启巡航时同时接管横向与纵向；之后取消巡航，横向仍保持接管，"
+                     "直到关闭 Main 巡航或松开 MADS 才退出。"),
   "Brake": tr_noop("踩刹车时的横向策略：保持 = 继续扶着方向；暂停 = 暂时松开，松刹车后恢复；退出 = 结束本次 MADS。"),
   "Alc": tr_noop("打灯自动变道：打转向灯后等待设定时间，条件满足时自动并入相邻车道。"
                  "一次打灯最多变一条道。"),
   "AlcDelay": tr_noop("打完灯到开始变道之间的等待时间。0 表示与原车行为完全一致。"),
+  "AlcEdge": tr_noop("变道道路边缘检测：模型识别到目标侧道路边缘离本车不足一条车道时，不自动变道"
+                     "（边缘消失后需重新等满等待时间）。关闭时不做边缘检查。"),
+  "AlcBlindspotWait": tr_noop("盲区有车时不取消变道，只等待；盲区清空后再稳定这段时间才开始变道。"
+                              "0 表示盲区一清空就立刻开始。"),
+  "PauseLat": tr_noop("打转向灯时暂停横向控制（车道保持）：打灯期间松开方向盘控制，回灯后恢复。"
+                      "与「打灯自动变道」互斥——开启自动变道时本项自动失效。"),
   "Log": tr_noop("记录功能日志（MADS 状态、变道事件、固件是否放行横向），用于事后分析。"
                  "只有车速和状态位，没有图像、位置或录音。"),
   "Upload": tr_noop("把已记录但还没上传的日志立刻推送一次。服务器地址在 EplLogUploadUrl 参数里配置。"),
+  "Collector": tr_noop("数据采集器：把可回放的行车数据（rlog/qlog，不含视频）、启动与运行日志、功能日志"
+                       "复制到一个独立目录，并开一个只读网页供导出。开启后下方显示访问地址与二维码；"
+                       "关闭后停止采集并关掉网页，已采到的数据保留。"),
+  "Calib": tr_noop("原地标定：按提示在原地打方向盘、踩油门/刹车、按按键、打转向灯，记录转向角、扭矩、"
+                   "踏板与按键信号，用于标定参考。标定过程必须挂 P 挡且车辆静止；"
+                   "导出与手机动画提示复用数据采集器的网页（需打开数据采集器）。"),
 }
+
+
+class _CollectorQR(Widget):
+  """采集器访问地址的二维码；采集器关闭时整行隐藏。"""
+
+  SIZE = 280
+
+  def __init__(self, url_fn):
+    super().__init__()
+    self._url_fn = url_fn
+    self._url = ""
+    self._texture = None
+    # 占位高度在 init 时定好：Scroller 排布读的就是 item.rect.height
+    self.set_rect(rl.Rectangle(0, 0, 900, self.SIZE + 40))
+    self.set_visible(False)
+
+  def set_parent_rect(self, parent_rect) -> None:
+    super().set_parent_rect(parent_rect)
+    self._rect.width = parent_rect.width
+
+  def _update_state(self) -> None:
+    if not self.is_visible:
+      return
+    url = self._url_fn()
+    if url == self._url and (self._texture is not None or not url):
+      return
+    self._url = url
+    if self._texture is not None and getattr(self._texture, "id", 0) != 0:
+      try:
+        rl.unload_texture(self._texture)
+      except Exception:
+        pass
+    self._texture = None
+    if url and make_texture is not None:
+      try:
+        self._texture = make_texture(url, inverted=True)   # 深色底：白码
+      except Exception:
+        self._texture = None
+
+  def _render(self, rect) -> None:
+    if self._texture is None:
+      return
+    scale = self.SIZE / float(self._texture.height)
+    x = rect.x + (rect.width - self._texture.width * scale) / 2
+    rl.draw_texture_ex(self._texture, rl.Vector2(round(x), round(rect.y)), 0.0, scale, rl.WHITE)
+
+  def __del__(self):
+    tex = getattr(self, "_texture", None)
+    if tex is not None and getattr(tex, "id", 0) != 0:
+      try:
+        rl.unload_texture(tex)
+      except Exception:
+        pass
 
 
 class AssistLayout(Widget):
@@ -45,6 +127,16 @@ class AssistLayout(Widget):
 
     self._mads = toggle_item(lambda: tr("MADS 横向独立"), lambda: tr(DESC["Mads"]),
                              self._params.get_bool("Mads"), callback=self._on_mads, icon="chffr_wheel.png")
+
+    self._mads_main = toggle_item(
+      lambda: tr("巡航 Main 键开关"), lambda: tr(DESC["MadsMainCruise"]),
+      self._params.get_bool("MadsMainCruiseAllowed"),
+      callback=self._on_mads_main, icon="speed_limit.png")
+
+    self._mads_uem = toggle_item(
+      lambda: tr("统一激活模式 (UEM)"), lambda: tr(DESC["MadsUEM"]),
+      self._params.get_bool("MadsUnifiedEngagementMode"),
+      callback=self._on_mads_uem, icon="experimental_white.png")
 
     self._mads_lat_only = toggle_item(
       lambda: tr("ACC 关闭后保持横向"), lambda: tr(DESC["MadsLatOnly"]),
@@ -65,6 +157,22 @@ class AssistLayout(Widget):
       buttons=[lambda s=s: s for s in DELAY_LABELS], button_width=150,
       callback=self._on_alc_delay, selected_index=self._delay_index(), icon="speed_limit.png")
 
+    self._alc_edge = toggle_item(
+      lambda: tr("变道道路边缘检测"), lambda: tr(DESC["AlcEdge"]),
+      self._params.get_bool("AutoLaneChangeRoadEdgeCheck"),
+      callback=self._on_alc_edge, icon="warning.png")
+
+    self._alc_bs_wait = multiple_button_item(
+      lambda: tr("盲区清空后等待"), lambda: tr(DESC["AlcBlindspotWait"]),
+      buttons=[lambda s=s: s for s in BLINDSPOT_WAIT_LABELS], button_width=150,
+      callback=self._on_alc_bs_wait, selected_index=self._blindspot_wait_index(),
+      icon="speed_limit.png")
+
+    self._pause_lat = toggle_item(
+      lambda: tr("打灯暂停横向"), lambda: tr(DESC["PauseLat"]),
+      self._params.get_bool("EplPauseLatOnBlinker"),
+      callback=self._on_pause_lat, icon="chffr_wheel.png")
+
     self._log = toggle_item(lambda: tr("功能日志"), lambda: tr(DESC["Log"]),
                             self._params.get_bool("EplLogEnabled"),
                             callback=self._on_log, icon="monitoring.png")
@@ -74,10 +182,29 @@ class AssistLayout(Widget):
 
     # 标题用 callable，每次重绘都会取最新值；真正的计数只在 _refresh 里算
     self._status_text = ""
-    self._status = simple_item(lambda: self._status_text or tr("暂无待上传日志"))
+    self._status = text_item(tr("日志状态"), lambda: self._status_text or tr("暂无待上传日志"))
 
-    self._scroller = Scroller([self._mads, self._mads_lat_only, self._brake, self._alc,
-                               self._alc_delay, self._log, self._upload, self._status],
+    self._collector = toggle_item(lambda: tr("数据采集器"), lambda: tr(DESC["Collector"]),
+                                  self._params.get_bool("EplCollectorEnabled"),
+                                  callback=self._on_collector, icon="wifi_uploading.png")
+    self._collector_url = text_item(tr("采集器地址"), lambda: self._collector_url_text())
+    self._collector_size = text_item(tr("已采集"), lambda: self._collector_size_text())
+    self._collector_qr = _CollectorQR(self._collector_url_text)
+
+    # 原地标定：按钮文字随状态在「开始标定 / 停止标定」之间切换；步骤与结果都从 Params 读
+    self._calib = button_item(lambda: tr("原地标定"), lambda: self._calib_button_text(),
+                              lambda: tr(DESC["Calib"]), callback=self._on_calib)
+    self._calib_step = text_item(tr("标定步骤"), lambda: self._calib_step_text())
+    self._calib_summary = text_item(tr("标定结果"), lambda: self._calib_summary_text())
+    self._calib_url = text_item(tr("标定动画"), lambda: self._calib_url_text())
+
+    self._scroller = Scroller([self._mads, self._mads_main, self._mads_uem, self._mads_lat_only,
+                               self._brake, self._alc,
+                               self._alc_delay, self._alc_edge, self._alc_bs_wait,
+                               self._pause_lat, self._log, self._upload, self._status,
+                               self._collector, self._collector_url, self._collector_size,
+                               self._collector_qr,
+                               self._calib, self._calib_step, self._calib_summary, self._calib_url],
                               line_separator=True, spacing=0)
     self._refresh()
 
@@ -90,9 +217,25 @@ class AssistLayout(Widget):
     except Exception:
       return default
 
+  def _str_param(self, key: str, default: str = "") -> str:
+    try:
+      v = self._params.get(key)
+    except Exception:
+      return default
+    if v is None:
+      return default
+    if isinstance(v, (bytes, bytearray)):
+      return v.decode("utf-8", "replace").strip()
+    return str(v).strip()
+
   def _delay_index(self) -> int:
     ms = self._int_param("AutoLaneChangeDelayMs")
     nearest = min(range(len(DELAY_MS)), key=lambda i: abs(DELAY_MS[i] - ms))
+    return nearest
+
+  def _blindspot_wait_index(self) -> int:
+    ms = self._int_param("AutoLaneChangeBlindspotWaitMs")
+    nearest = min(range(len(BLINDSPOT_WAIT_MS)), key=lambda i: abs(BLINDSPOT_WAIT_MS[i] - ms))
     return nearest
 
   # ------------------------------------------------------------ 刷新
@@ -103,19 +246,100 @@ class AssistLayout(Widget):
     log = self._params.get_bool("EplLogEnabled")
 
     self._mads.action_item.set_state(mads)
+    self._mads_main.action_item.set_state(self._params.get_bool("MadsMainCruiseAllowed"))
+    self._mads_uem.action_item.set_state(self._params.get_bool("MadsUnifiedEngagementMode"))
     self._mads_lat_only.action_item.set_state(self._params.get_bool("MadsLatOnly"))
     self._alc.action_item.set_state(alc)
+    self._alc_edge.action_item.set_state(self._params.get_bool("AutoLaneChangeRoadEdgeCheck"))
+    self._pause_lat.action_item.set_state(self._params.get_bool("EplPauseLatOnBlinker"))
     self._log.action_item.set_state(log)
 
     # 依赖关系：上层关掉时把下层置灰，避免"改了没反应"的困惑
+    self._mads_main.action_item.set_enabled(mads)
+    self._mads_uem.action_item.set_enabled(mads)
     self._mads_lat_only.action_item.set_enabled(mads)
     self._brake.action_item.set_enabled(mads)
     self._alc_delay.action_item.set_enabled(alc)
+    self._alc_edge.action_item.set_enabled(alc)
+    self._alc_bs_wait.action_item.set_enabled(alc)
+    # 打灯暂停横向与打灯自动变道互斥：ALC 开启时置灰
+    self._pause_lat.action_item.set_enabled(not alc)
     self._upload.action_item.set_enabled(log)
 
     self._brake.action_item.set_selected_button(self._int_param("MadsSteeringModeOnBrake") % 3)
     self._alc_delay.action_item.set_selected_button(self._delay_index())
+    self._alc_bs_wait.action_item.set_selected_button(self._blindspot_wait_index())
     self._status_text = self._pending_text() if log else ""
+
+    # 数据采集器：关着就把地址/大小/二维码三行都藏起来，面板保持干净
+    collector = self._params.get_bool("EplCollectorEnabled")
+    self._collector.action_item.set_state(collector)
+    self._collector_url.set_visible(collector)
+    self._collector_size.set_visible(collector)
+    self._collector_qr.set_visible(collector)
+
+  # ------------------------------------------------------------ 采集器
+
+  def _collector_url_text(self) -> str:
+    if not self._params.get_bool("EplCollectorEnabled"):
+      return ""
+    try:
+      from openpilot.selfdrive.controls.lib.epl_collector import collector_url
+    except Exception:
+      return ""
+    port = self._int_param("EplCollectorPort", 27190)
+    if not (1024 <= port <= 65535):
+      port = 27190
+    try:
+      return collector_url(port)
+    except Exception:
+      return ""
+
+  def _collector_size_text(self) -> str:
+    if not self._params.get_bool("EplCollectorEnabled"):
+      return ""
+    try:
+      from openpilot.selfdrive.controls.lib.epl_collector import dir_stats
+      from openpilot.selfdrive.controls.lib.epl_collectord import default_paths
+      st = dir_stats(default_paths()["root"])
+    except Exception:
+      return ""
+    mb = st["bytes"] / (1024.0 * 1024.0)
+    return tr("{n} 个文件 / {mb} MB").format(n=st["files"], mb=f"{mb:.1f}")
+
+  # ------------------------------------------------------------ 原地标定
+
+  def _calib_state(self) -> str:
+    return self._str_param("EplCalibState", "idle") or "idle"
+
+  def _calib_button_text(self) -> str:
+    return tr("停止标定") if self._calib_state() == "running" else tr("开始标定")
+
+  def _calib_step_text(self) -> str:
+    state = self._calib_state()
+    if state == "running":
+      step = self._int_param("EplCalibStep", 0)
+      total = self._int_param("EplCalibTotal", 0)
+      prompt = self._str_param("EplCalibPrompt")
+      return f"{step + 1}/{total}  {prompt}" if total else prompt
+    if state == "done":
+      return tr("已完成")
+    if state == "aborted":
+      return tr("已中止：") + (self._str_param("EplCalibError") or tr("未知原因"))
+    return tr("未开始")
+
+  def _calib_summary_text(self) -> str:
+    return self._str_param("EplCalibSummary") or "—"
+
+  def _calib_url_text(self) -> str:
+    url = self._collector_url_text()
+    return (url.rstrip("/") + "/calib/") if url else tr("打开数据采集器后可用")
+
+  def _on_calib(self) -> None:
+    cmd = "stop" if self._calib_state() == "running" else "start"
+    self._params.put("EplCalibCmd", cmd)
+    self._params.put("EplCalibRequest", self._int_param("EplCalibRequest") + 1)
+    self._refresh()
 
   def _pending_text(self) -> str:
     try:
@@ -132,6 +356,14 @@ class AssistLayout(Widget):
 
   def _on_mads(self, state: bool) -> None:
     self._params.put_bool("Mads", state)
+    self._refresh()
+
+  def _on_mads_main(self, state: bool) -> None:
+    self._params.put_bool("MadsMainCruiseAllowed", state)
+    self._refresh()
+
+  def _on_mads_uem(self, state: bool) -> None:
+    self._params.put_bool("MadsUnifiedEngagementMode", state)
     self._refresh()
 
   def _on_mads_lat_only(self, state: bool) -> None:
@@ -152,6 +384,19 @@ class AssistLayout(Widget):
     self._params.put("AutoLaneChangeDelayMs", DELAY_MS[min(index, len(DELAY_MS) - 1)])
     self._refresh()
 
+  def _on_alc_edge(self, state: bool) -> None:
+    self._params.put_bool("AutoLaneChangeRoadEdgeCheck", state)
+    self._refresh()
+
+  def _on_alc_bs_wait(self, index: int) -> None:
+    self._params.put("AutoLaneChangeBlindspotWaitMs",
+                     BLINDSPOT_WAIT_MS[min(index, len(BLINDSPOT_WAIT_MS) - 1)])
+    self._refresh()
+
+  def _on_pause_lat(self, state: bool) -> None:
+    self._params.put_bool("EplPauseLatOnBlinker", state)
+    self._refresh()
+
   def _on_log(self, state: bool) -> None:
     self._params.put_bool("EplLogEnabled", state)
     self._refresh()
@@ -159,6 +404,10 @@ class AssistLayout(Widget):
   def _on_upload(self) -> None:
     self._params.put_bool("EplLogUploadNow", True)
     self._status_text = tr("已排队，下一次联网时上传")
+
+  def _on_collector(self, state: bool) -> None:
+    self._params.put_bool("EplCollectorEnabled", state)
+    self._refresh()
 
   # ------------------------------------------------------------ Widget
 

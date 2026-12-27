@@ -7,8 +7,12 @@ from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.params import Params
 from openpilot.selfdrive.locationd.calibrationd import HEIGHT_INIT
 from openpilot.selfdrive.ui.ui_state import ui_state
-from openpilot.system.ui.lib.application import gui_app
+from openpilot.selfdrive.ui.epl_visual_settings import (
+  DEFAULT_VISUAL_SETTINGS, lead_data_text, rainbow_lane_color,
+)
+from openpilot.system.ui.lib.application import gui_app, FontWeight
 from openpilot.system.ui.lib.shader_polygon import draw_polygon, Gradient
+from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.widgets import Widget
 
 CLIP_MARGIN = 500
@@ -39,6 +43,9 @@ class LeadVehicle:
   glow: list[float] = field(default_factory=list)
   chevron: list[float] = field(default_factory=list)
   fill_alpha: int = 0
+  d_rel: float = 0.0
+  v_rel: float = 0.0
+  data_anchor: tuple[float, float] | None = None
 
 
 class ModelRenderer(Widget):
@@ -70,6 +77,7 @@ class ModelRenderer(Widget):
       colors=[],
       stops=[],
     )
+    self._font_medium = gui_app.font(FontWeight.MEDIUM)
 
     # Get longitudinal control setting from car parameters
     if car_params := Params().get("CarParams"):
@@ -253,16 +261,24 @@ class ModelRenderer(Widget):
     glow = [(x + (sz * 1.35) + g_xo, y + sz + g_yo), (x, y - g_yo), (x - (sz * 1.35) - g_xo, y + sz + g_yo)]
     chevron = [(x + (sz * 1.25), y + sz), (x, y), (x - (sz * 1.25), y + sz)]
 
-    return LeadVehicle(glow=glow, chevron=chevron, fill_alpha=int(fill_alpha))
+    return LeadVehicle(glow=glow, chevron=chevron, fill_alpha=int(fill_alpha),
+                       d_rel=float(d_rel), v_rel=float(v_rel),
+                       data_anchor=(float(x), float(y + sz * 1.18)))
 
   def _draw_lane_lines(self):
     """Draw lane lines and road edges"""
+    visual = getattr(ui_state, "epl_visual", DEFAULT_VISUAL_SETTINGS)
+    rainbow_t = rl.get_time() if visual.rainbow_mode else 0.0
     for i, lane_line in enumerate(self._lane_lines):
       if lane_line.projected_points.size == 0:
         continue
 
-      alpha = np.clip(self._lane_line_probs[i], 0.0, 0.7)
-      color = rl.Color(255, 255, 255, int(alpha * 255))
+      alpha = float(np.clip(self._lane_line_probs[i], 0.0, 0.7))
+      if visual.rainbow_mode:
+        r, g, b, a = rainbow_lane_color(rainbow_t, i, alpha)
+        color = rl.Color(r, g, b, a)
+      else:
+        color = rl.Color(255, 255, 255, int(alpha * 255))
       draw_polygon(self._rect, lane_line.projected_points, color)
 
     for i, road_edge in enumerate(self._road_edges):
@@ -301,12 +317,36 @@ class ModelRenderer(Widget):
 
   def _draw_lead_indicator(self):
     # Draw lead vehicles if available
+    visual = getattr(ui_state, "epl_visual", DEFAULT_VISUAL_SETTINGS)
+    mode = getattr(visual, "lead_data_mode", 0)
+    metric = bool(getattr(ui_state, "is_metric", True))
+    v_ego = 0.0
+    if mode:
+      try:
+        v_ego = float(ui_state.sm["carState"].vEgo)
+      except Exception:
+        v_ego = 0.0
     for lead in self._lead_vehicles:
       if not lead.glow or not lead.chevron:
         continue
 
       rl.draw_triangle_fan(lead.glow, len(lead.glow), rl.Color(218, 202, 37, 255))
       rl.draw_triangle_fan(lead.chevron, len(lead.chevron), rl.Color(201, 34, 49, lead.fill_alpha))
+      if mode and lead.data_anchor:
+        text = lead_data_text(mode, lead.d_rel, lead.v_rel, v_ego, metric)
+        if text:
+          self._draw_lead_data_text(text, lead.data_anchor)
+
+  def _draw_lead_data_text(self, text: str, anchor: tuple[float, float]) -> None:
+    """追踪车辆下方的数据小胶囊（居中对齐在 anchor 处，限制在屏幕内）。"""
+    font_size, pad_x, pad_y = 26, 12, 6
+    size = measure_text_cached(self._font_medium, text, font_size)
+    w, h = size.x + pad_x * 2, size.y + pad_y * 2
+    x = min(max(anchor[0] - w / 2, self._rect.x + 12), self._rect.x + self._rect.width - w - 12)
+    y = min(max(anchor[1], self._rect.y + 12), self._rect.y + self._rect.height - h - 12)
+    rl.draw_rectangle_rounded(rl.Rectangle(x, y, w, h), 0.6, 8, rl.Color(18, 20, 24, 180))
+    rl.draw_text_ex(self._font_medium, text, rl.Vector2(x + pad_x, y + pad_y),
+                    font_size, 0, rl.Color(242, 244, 247, 255))
 
   @staticmethod
   def _get_path_length_idx(pos_x_array: np.ndarray, path_distance: float) -> int:

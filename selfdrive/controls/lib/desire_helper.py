@@ -46,7 +46,7 @@ class DesireHelper:
   def get_lane_change_direction(CS):
     return LaneChangeDirection.left if CS.leftBlinker else LaneChangeDirection.right
 
-  def update(self, carstate, lateral_active, lane_change_prob):
+  def update(self, carstate, lateral_active, lane_change_prob, road_edges=None):
     v_ego = carstate.vEgo
     one_blinker = carstate.leftBlinker != carstate.rightBlinker
     below_lane_change_speed = v_ego < LANE_CHANGE_SPEED_MIN
@@ -83,6 +83,7 @@ class DesireHelper:
           blindspot=blindspot_detected,
           steering_torque=carstate.steeringTorque,
           v_ego=v_ego,
+          road_edges=road_edges,
           min_speed=LANE_CHANGE_SPEED_MIN,
         )
         if not one_blinker or below_lane_change_speed:

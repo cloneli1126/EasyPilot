@@ -12,8 +12,22 @@ FINISHING = "laneChangeFinishing"
 PRE = "preLaneChange"
 
 # 显示顺序即优先级：先事件，后常态
-EVENT_KEYS = ("changing", "waiting", "blindspot")
+EVENT_KEYS = ("changing", "waiting", "blindspot", "latched")
 STATUS_KEYS = ("lat_only",)
+
+
+def update_latch(prev_state, state, direction, left_blinker, right_blinker, latched, latch_dir):
+  """跟踪"已变道一次、灯还开着"的 latch 提示（纯状态机，每帧调一次）。
+
+  ALC 一次打灯只变一条道：变道结束（changing/finishing 落下）后灯还没关，
+  就说明要松杆才能再变；灯一关 latch 就清掉。返回 (latched, latch_dir)。
+  """
+  if not (left_blinker or right_blinker):
+    return False, None
+  if prev_state in (CHANGING, FINISHING) and state not in (CHANGING, FINISHING, PRE):
+    side = direction if direction in ("left", "right") else ("left" if left_blinker else "right")
+    return True, side
+  return latched, latch_dir
 
 
 def compute_chips(s: dict) -> list[dict]:
@@ -42,5 +56,7 @@ def compute_chips(s: dict) -> list[dict]:
       chips.append({"key": "blindspot", "dir": "left"})
     elif bool(s.get("right_blinker")) and bool(s.get("right_blindspot")):
       chips.append({"key": "blindspot", "dir": "right"})
+    elif bool(s.get("latched")) and (bool(s.get("left_blinker")) or bool(s.get("right_blinker"))):
+      chips.append({"key": "latched", "dir": s.get("latch_dir")})
 
   return chips

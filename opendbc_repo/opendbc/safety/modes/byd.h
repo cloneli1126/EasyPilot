@@ -6,7 +6,7 @@
 // BYD 安全模型 —— EasyPilot 自有实现
 //
 // 唯一验证平台：BYD_TANG_DMI_21（唐 DM-i 2021，车主车）
-// 报文定义来源：opendbc/dbc/byd_tang_dmi_21.dbc
+// 报文定义来源：opendbc/dbc/byd_han_dmev_2020.dbc
 // 校验算法：BYD 私有 byd_checksum(0xAF, data)，见 opendbc/car/byd/bydcan.py
 //
 // 当前版本刻意不校验 counter / checksum（与既有社区实现一致），
