@@ -4,6 +4,7 @@ from openpilot.common.realtime import DT_CTRL
 from openpilot.selfdrive.controls.lib.drive_helpers import CONTROL_N
 from openpilot.common.pid import PIDController
 from openpilot.selfdrive.modeld.constants import ModelConstants
+from openpilot.selfdrive.controls.lib.epl_accel_profile import epl_accel_profile  # EPL accel profile
 
 CONTROL_N_T_IDX = ModelConstants.T_IDXS[:CONTROL_N]
 
@@ -58,6 +59,8 @@ class LongControl:
 
   def update(self, active, CS, a_target, should_stop, accel_limits):
     """Update longitudinal control. This updates the state machine and runs a PID loop"""
+    # EPL accel profile: 起步提速 / 拟人停车（默认关闭时与原值逐位相同）
+    epl_start_accel, epl_stop_accel = epl_accel_profile(self, self.CP.startAccel, self.CP.stopAccel)
     self.pid.neg_limit = accel_limits[0]
     self.pid.pos_limit = accel_limits[1]
 
@@ -70,13 +73,13 @@ class LongControl:
 
     elif self.long_control_state == LongCtrlState.stopping:
       output_accel = self.last_output_accel
-      if output_accel > self.CP.stopAccel:
+      if output_accel > epl_stop_accel:  # EPL accel profile
         output_accel = min(output_accel, 0.0)
         output_accel -= self.CP.stoppingDecelRate * DT_CTRL
       self.reset()
 
     elif self.long_control_state == LongCtrlState.starting:
-      output_accel = self.CP.startAccel
+      output_accel = epl_start_accel  # EPL accel profile
       self.reset()
 
     else:  # LongCtrlState.pid
