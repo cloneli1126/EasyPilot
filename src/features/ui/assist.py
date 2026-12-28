@@ -40,6 +40,7 @@ BLINDSPOT_WAIT_LABELS = ("0", "0.5s", "1s", "2s")
 
 ACC_SHORT_PRESETS = (1, 2, 5, 10)
 ACC_LONG_PRESETS = (5, 10, 20, 30)
+PROFILE_LABELS = ("关", "标准", "强")
 LANE_OFFSET_MIN = -20
 LANE_OFFSET_MAX = 20
 LANE_OFFSET_STEP = 5
@@ -78,6 +79,12 @@ DESC = {
                      "关闭时与官方一致（短按 1、长按 5 km/h）。"),
   "AccShort": tr_noop("短按一次 ACC 加/减速键的步进（km/h）。"),
   "AccLong": tr_noop("长按一次 ACC 加/减速键的步进（km/h，按 0.5 秒触发）。"),
+  "StartAccel": tr_noop("起步提速：从静止起步时的加速度档位（关 / 标准 / 强，对应原标定的"
+                        " 1.0 / 1.25 / 1.5 倍）。只在 openpilot 纵向接管时生效；关闭时与官方一致。"
+                        "档位为起点值，以实车舒适性为准。"),
+  "StopAccel": tr_noop("拟人停车：跟停最后阶段的减速度档位（关 / 标准 / 强，对应原标定的"
+                       " 1.0 / 0.8 / 0.6 倍，越强越柔和）。只在 openpilot 纵向接管时生效；"
+                       "关闭时与官方一致。档位为起点值，以实车舒适性为准。"),
 }
 
 
@@ -245,6 +252,14 @@ class AssistLayout(Widget):
       lambda: tr("ACC 长按步进"), lambda: tr(DESC["AccLong"]),
       buttons=[f"{v}" for v in ACC_LONG_PRESETS], button_width=110,
       callback=self._on_acc_long, selected_index=0, icon="speed_limit.png")
+    self._start_accel = multiple_button_item(
+      lambda: tr("起步提速"), lambda: tr(DESC["StartAccel"]),
+      buttons=[lambda s=s: tr(s) for s in PROFILE_LABELS], button_width=110,
+      callback=self._on_start_accel, selected_index=0, icon="speed_limit.png")
+    self._stop_accel = multiple_button_item(
+      lambda: tr("拟人停车"), lambda: tr(DESC["StopAccel"]),
+      buttons=[lambda s=s: tr(s) for s in PROFILE_LABELS], button_width=110,
+      callback=self._on_stop_accel, selected_index=0, icon="speed_limit.png")
 
     self._log = toggle_item(lambda: tr("功能日志"), lambda: tr(DESC["Log"]),
                             self._params.get_bool("EplLogEnabled"),
@@ -276,6 +291,7 @@ class AssistLayout(Widget):
                                self._alc_delay, self._alc_edge, self._alc_bs_wait,
                                self._pause_lat, self._lane_offset,
                                self._acc_step, self._acc_short, self._acc_long,
+                               self._start_accel, self._stop_accel,
                                self._log, self._upload, self._status,
                                self._collector, self._collector_url, self._collector_size,
                                self._collector_qr,
@@ -330,6 +346,10 @@ class AssistLayout(Widget):
   def _acc_long_index(self) -> int:
     return self._acc_preset_index(self._int_param("EplAccLongStep", 5), ACC_LONG_PRESETS)
 
+  def _profile_index(self, key: str) -> int:
+    v = self._int_param(key, 0)
+    return max(0, min(len(PROFILE_LABELS) - 1, v))
+
   # ------------------------------------------------------------ 刷新
 
   def _refresh(self) -> None:
@@ -363,6 +383,8 @@ class AssistLayout(Widget):
     self._acc_long.action_item.set_enabled(acc_step)
     self._acc_short.action_item.set_selected_button(self._acc_short_index())
     self._acc_long.action_item.set_selected_button(self._acc_long_index())
+    self._start_accel.action_item.set_selected_button(self._profile_index("EplStartAccelMode"))
+    self._stop_accel.action_item.set_selected_button(self._profile_index("EplStopAccelMode"))
     self._upload.action_item.set_enabled(log)
 
     self._brake.action_item.set_selected_button(self._int_param("MadsSteeringModeOnBrake") % 3)
@@ -516,6 +538,14 @@ class AssistLayout(Widget):
 
   def _on_acc_long(self, index: int) -> None:
     self._params.put("EplAccLongStep", ACC_LONG_PRESETS[max(0, min(index, len(ACC_LONG_PRESETS) - 1))])
+    self._refresh()
+
+  def _on_start_accel(self, index: int) -> None:
+    self._params.put("EplStartAccelMode", max(0, min(index, len(PROFILE_LABELS) - 1)))
+    self._refresh()
+
+  def _on_stop_accel(self, index: int) -> None:
+    self._params.put("EplStopAccelMode", max(0, min(index, len(PROFILE_LABELS) - 1)))
     self._refresh()
 
   def _on_log(self, state: bool) -> None:

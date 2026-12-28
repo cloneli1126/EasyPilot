@@ -85,6 +85,7 @@ def main() -> int:
         ([py, os.path.join("src", "features", "auto_lane_change", "test_auto_lane_change.py")], "打灯变道"),
         ([py, os.path.join("src", "features", "cruise", "test_acc_speed_step.py")], "ACC 速度步进"),
         ([py, os.path.join("src", "features", "cruise", "test_speed_limit_cruise.py")], "限速巡航"),
+        ([py, os.path.join("src", "features", "cruise", "test_accel_profile.py")], "起步/停车档位"),
         ([py, os.path.join("src", "features", "lane_offset", "test_lane_offset.py")], "车道偏移"),
         ([py, os.path.join("src", "features", "telemetry", "test_telemetry.py")], "遥测/日志"),
         ([py, os.path.join("src", "features", "collector", "test_collector.py")], "数据采集器内核"),

@@ -1597,32 +1597,81 @@ def patch_params_keys_p1(path: str, check_only: bool = False) -> str:
 def patch_params_keys_p2(path: str, check_only: bool = False) -> str:
     """注册 P2 限速巡航参数键（EplSpeedLimitCruise）。"""
     src = read(path)
+    original = src
     key = '{"EplSpeedLimitCruise", {PERSISTENT, BOOL}},'
-    if key in src:
+    if key not in src:
+        anchor = '    {"EplSpeedLimitAlert", {PERSISTENT, BOOL}},'
+        if anchor not in src:
+            raise SystemExit("params_keys.h: EplSpeedLimitAlert anchor not found")
+        src = src.replace(anchor, anchor + "\n    " + key, 1)
+    key2 = '    {"EplStartAccelMode", {PERSISTENT, INT}},\n    {"EplStopAccelMode", {PERSISTENT, INT}},'
+    if '{"EplStartAccelMode"' not in src:
+        src = src.replace(key, key + "\n" + key2, 1)
+    if src == original:
         return "already wired"
-    anchor = '    {"EplSpeedLimitAlert", {PERSISTENT, BOOL}},'
-    if anchor not in src:
-        raise SystemExit("params_keys.h: EplSpeedLimitAlert anchor not found")
-    out = src.replace(anchor, anchor + "\n    " + key, 1)
     if not check_only:
-        write(path, out)
+        write(path, src)
     return "patched"
 
 
 def copy_p2(tree: str, check_only: bool = False) -> list[str]:
-    """拷 P2 纯逻辑模块：智能巡航-限速。"""
+    """拷 P2 纯逻辑模块：智能巡航-限速、起步/停车档位。"""
     out = []
-    src = os.path.join(REPO, "src", "features", "cruise", "speed_limit_cruise.py")
-    dst = os.path.join(tree, SUB, "selfdrive", "car", "epl_speed_limit_cruise.py")
-    rel = "selfdrive/car/epl_speed_limit_cruise.py"
-    if os.path.exists(dst) and read(dst) == read(src):
-        out.append(f"up to date   {rel}")
-    else:
-        if not check_only:
-            os.makedirs(os.path.dirname(dst), exist_ok=True)
-            shutil.copyfile(src, dst)
-        out.append(f"copied       {rel}")
+    pairs = [
+        (("src", "features", "cruise", "speed_limit_cruise.py"),
+         ("selfdrive", "car", "epl_speed_limit_cruise.py")),
+        (("src", "features", "cruise", "accel_profile.py"),
+         ("selfdrive", "controls", "lib", "epl_accel_profile.py")),
+    ]
+    for src_rel, dst_rel in pairs:
+        src = os.path.join(REPO, *src_rel)
+        dst = os.path.join(tree, SUB, *dst_rel)
+        rel = "/".join(dst_rel)
+        if os.path.exists(dst) and read(dst) == read(src):
+            out.append(f"up to date   {rel}")
+        else:
+            if not check_only:
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                shutil.copyfile(src, dst)
+            out.append(f"copied       {rel}")
     return out
+
+
+def patch_longcontrol_accel_profile(tree: str, check_only: bool = False) -> list[tuple[str, str]]:
+    """longcontrol.py：起步提速 / 拟人停车档位（默认关闭 = 用 CP 原值）。"""
+    name = "selfdrive/controls/lib/longcontrol.py (accel profile)"
+    if SUB:
+        return [(name, MODELS_SKIP)]
+    path = tpath(tree, "selfdrive", "controls", "lib", "longcontrol.py")
+    src = read(path)
+    if "epl_accel_profile" in src:
+        return [(name, "already wired")]
+    import_anchor = "from openpilot.selfdrive.modeld.constants import ModelConstants"
+    if import_anchor not in src:
+        raise SystemExit("longcontrol.py: ModelConstants import anchor not found")
+    src = src.replace(
+        import_anchor,
+        import_anchor + "\nfrom openpilot.selfdrive.controls.lib.epl_accel_profile import "
+                       "epl_accel_profile  # EPL accel profile",
+        1,
+    )
+    anchor = "    self.pid.neg_limit = accel_limits[0]"
+    if anchor not in src:
+        raise SystemExit("longcontrol.py: neg_limit anchor not found")
+    block = (
+        "    # EPL accel profile: 起步提速 / 拟人停车（默认关闭时与原值逐位相同）\n"
+        "    epl_start_accel, epl_stop_accel = epl_accel_profile(self, self.CP.startAccel, self.CP.stopAccel)\n"
+    )
+    src = src.replace(anchor, block + anchor, 1)
+    old_stop = "      if output_accel > self.CP.stopAccel:"
+    old_start = "      output_accel = self.CP.startAccel"
+    if old_stop not in src or old_start not in src:
+        raise SystemExit("longcontrol.py: stopAccel/startAccel anchors not found")
+    src = src.replace(old_stop, "      if output_accel > epl_stop_accel:  # EPL accel profile", 1)
+    src = src.replace(old_start, "      output_accel = epl_start_accel  # EPL accel profile", 1)
+    if not check_only:
+        write(path, src)
+    return [(name, "patched")]
 
 
 def patch_card_speed_limit_cruise(tree: str, check_only: bool = False) -> list[tuple[str, str]]:
@@ -1859,7 +1908,8 @@ def main() -> int:
         ((SUB + "/" if SUB else "") + "common/params_keys.h (p2)", patch_params_keys_p2(targets["params_keys.h"], args.check)),
     ] + ui_results + model_results + patch_modeld_alc_edges(tree, args.check) \
       + patch_cruise_acc_step(tree, args.check) + patch_modeld_lane_offset(tree, args.check) \
-      + patch_card_speed_limit_cruise(tree, args.check)
+      + patch_card_speed_limit_cruise(tree, args.check) \
+      + patch_longcontrol_accel_profile(tree, args.check)
     copies = (copy_mads(tree, args.check) + copy_telemetry(tree, args.check)
               + copy_collector(tree, args.check) + copy_calib(tree, args.check)
               + copy_p1(tree, args.check) + copy_p2(tree, args.check))

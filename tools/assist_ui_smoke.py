@@ -281,8 +281,8 @@ def run(tree: str) -> int:
     layout = mod.AssistLayout()
     failures = []
 
-    if len(layout._scroller.items) != 25:
-        failures.append(f"辅助页应有 25 项，实际 {len(layout._scroller.items)}")
+    if len(layout._scroller.items) != 27:
+        failures.append(f"辅助页应有 27 项，实际 {len(layout._scroller.items)}")
     if layout._mads_main.action_item.get_state():
         failures.append("MadsMainCruiseAllowed 默认应为关")
     if layout._mads_uem.action_item.get_state():
@@ -310,6 +310,17 @@ def run(tree: str) -> int:
     layout._on_mads(False)
     if layout._mads_main.action_item.enabled or layout._mads_uem.action_item.enabled:
         failures.append("再次关闭 MADS 后 Main/UEM 行应重新置灰")
+
+    layout._on_start_accel(2)
+    layout._on_stop_accel(1)
+    if str(layout._params.data.get("EplStartAccelMode")) != "2":
+        failures.append("EplStartAccelMode 未写入 2")
+    if str(layout._params.data.get("EplStopAccelMode")) != "1":
+        failures.append("EplStopAccelMode 未写入 1")
+    if layout._start_accel.action_item.get_selected_button() != 2:
+        failures.append("_refresh 未回读 EplStartAccelMode")
+    if layout._stop_accel.action_item.get_selected_button() != 1:
+        failures.append("_refresh 未回读 EplStopAccelMode")
 
     layout.show_event()
     layout._render(None)
