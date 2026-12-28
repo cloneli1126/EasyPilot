@@ -100,6 +100,9 @@ DESC = {
   "EnforceTorque": tr_noop("强制扭矩横向控制：开启后让默认 PID 横向的 BYD 车型改用扭矩横向"
                            "（使用该车型已有的扭矩标定数据）。唐 DM-i 本身就是扭矩横向，开关对其无增量。"
                            "默认关闭；缺少扭矩标定的车型会保持原 PID。修改后需重启 card / 车机生效。"),
+  "TorqueCustom": tr_noop("自定义参数：打开扭矩横向子页，包含 Self-Tune 自学习、宽松设置、"
+                          "启用手动自定义调参（横向加速度系数与摩擦系数）。对应 C3 的 "
+                          "Customize Params；全部默认关闭，关闭时保持官方行为。"),
 }
 
 
@@ -291,6 +294,9 @@ class AssistLayout(Widget):
       lambda: tr("强制扭矩横向控制"), lambda: tr(DESC["EnforceTorque"]),
       self._params.get_bool("EnforceTorqueControl"),
       callback=self._on_enforce_torque, icon="chffr_wheel.png")
+    self._torque_custom = button_item(
+      lambda: tr("自定义参数"), lambda: tr("打开"),
+      lambda: tr(DESC["TorqueCustom"]), callback=self._open_torque_tuning)
 
     self._log = toggle_item(lambda: tr("功能日志"), lambda: tr(DESC["Log"]),
                             self._params.get_bool("EplLogEnabled"),
@@ -324,7 +330,7 @@ class AssistLayout(Widget):
                                self._acc_step, self._acc_short, self._acc_long,
                                self._start_accel, self._stop_accel,
                                self._curve_center, self._curve_speed, self._dec,
-                               self._enforce_torque,
+                               self._enforce_torque, self._torque_custom,
                                self._log, self._upload, self._status,
                                self._collector, self._collector_url, self._collector_size,
                                self._collector_qr,
@@ -602,6 +608,11 @@ class AssistLayout(Widget):
   def _on_enforce_torque(self, state: bool) -> None:
     self._params.put_bool("EnforceTorqueControl", state)
     self._refresh()
+
+  def _open_torque_tuning(self) -> None:
+    from openpilot.system.ui.lib.application import gui_app
+    from openpilot.selfdrive.ui.layouts.settings.torque_tuning import TorqueTuningOverlay
+    gui_app.set_modal_overlay(TorqueTuningOverlay(), callback=lambda _result: self._refresh())
 
   def _on_log(self, state: bool) -> None:
     self._params.put_bool("EplLogEnabled", state)

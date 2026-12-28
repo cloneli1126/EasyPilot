@@ -1541,6 +1541,7 @@ def copy_ui(tree: str, check_only: bool = False) -> list[str]:
             ("developer.py", os.path.join("selfdrive", "ui", "layouts", "settings", "developer.py")),
             ("external_storage.py", os.path.join("selfdrive", "ui", "external_storage.py")),
             ("vehicle.py", os.path.join("selfdrive", "ui", "layouts", "settings", "vehicle.py")),
+            ("torque_tuning.py", os.path.join("selfdrive", "ui", "layouts", "settings", "torque_tuning.py")),
             ("tuning_curve.py", os.path.join("selfdrive", "ui", "tuning_curve.py")),
             ("steer_limit_test.py", os.path.join("selfdrive", "ui", "steer_limit_test.py")),
             ("crash_logs.py", os.path.join("selfdrive", "ui", "crash_logs.py")),
@@ -1981,6 +1982,34 @@ def patch_params_keys_p2_torque(path: str, check_only: bool = False) -> str:
     return "patched"
 
 
+def patch_params_keys_p2_custom(path: str, check_only: bool = False) -> str:
+    """注册 P2-8 C3-R10 扭矩自定义参数键（与 sunnypilot 同名同默认值）。"""
+    src = read(path)
+    anchor = '    {"EnforceTorqueControl", {PERSISTENT, BOOL}},'
+    if anchor not in src:
+        raise SystemExit("params_keys.h: torque custom params anchor not found")
+    added = False
+    for key, spec in (
+        ("CustomTorqueParams", "PERSISTENT, BOOL"),
+        ("LiveTorqueParamsToggle", "PERSISTENT, BOOL"),
+        ("LiveTorqueParamsRelaxedToggle", "PERSISTENT, BOOL"),
+        ("TorqueParamsOverrideEnabled", 'PERSISTENT, BOOL, "0"'),
+        ("TorqueParamsOverrideFriction", 'PERSISTENT, FLOAT, "0.1"'),
+        ("TorqueParamsOverrideLatAccelFactor", 'PERSISTENT, FLOAT, "2.5"'),
+    ):
+        if f'{{"{key}"' in src:
+            continue
+        line = f'    {{"{key}", {{{spec}}}}},'
+        src = src.replace(anchor, anchor + "\n" + line, 1)
+        anchor = line
+        added = True
+    if not added:
+        return "already wired"
+    if not check_only:
+        write(path, src)
+    return "patched"
+
+
 def patch_byd_vehicle_port(tree: str, check_only: bool = False) -> list[tuple[str, str]]:
     """P2-6：给 0.10.x 的 BYD 端口接上车辆设定项（默认关闭时行为不变）。"""
     name = "opendbc/car/byd (P2-6 vehicle settings)"
@@ -2120,6 +2149,8 @@ def copy_p2(tree: str, check_only: bool = False) -> list[str]:
          ("selfdrive", "controls", "lib", "epl_curve_control.py")),
         (("src", "features", "cruise", "dynamic_experimental_control.py"),
          ("selfdrive", "controls", "lib", "epl_dec.py")),
+        (("src", "features", "torque_tuning", "epl_torque_tuning.py"),
+         ("selfdrive", "controls", "lib", "epl_torque_tuning.py")),
     ]
     if not SUB:
         pairs.append((
@@ -2182,6 +2213,266 @@ def patch_latcontrol_curve_centering(tree: str, check_only: bool = False) -> lis
     if not check_only:
         write(path, src)
     return [(name, "patched")]
+
+
+def patch_torque_tuning_backend(tree: str, check_only: bool = False) -> list[tuple[str, str]]:
+    """P2-8 C3-R10：把 sunnypilot Self-Tune / Custom Tuning 接到 0.10.x 后端。
+
+    默认全部关闭时保持官方路径：
+      - torqued.py：use_params 由 LiveTorqueParamsToggle 与 override 决定；
+        Enforce+Relaxed 放宽边界，Enforce+Custom 替换离线基准；缓存与输出做安全校验；
+      - latcontrol_torque.py：实时覆盖 LAF/friction（每 300 帧重读），
+        LiveTorqueGuard 管理学习值的采用与回退；
+      - controlsd.py：扭矩横向改为调用 consume_live_torque_params。
+    """
+    name = "selfdrive/locationd/torqued.py + latcontrol_torque.py + controlsd.py (torque tuning)"
+    if SUB:
+        return [(name, MODELS_SKIP)]
+
+    results: list[tuple[str, str]] = []
+
+    def replace_once(src: str, old: str, new: str, label: str) -> str:
+        if old not in src:
+            raise SystemExit(f"{label} anchor not found")
+        return src.replace(old, new, 1)
+
+    # 1) torqued.py
+    path = tpath(tree, "selfdrive", "locationd", "torqued.py")
+    src = read(path)
+    if "_epl_update_use_params" in src:
+        results.append(("selfdrive/locationd/torqued.py (torque tuning)", "already wired"))
+    else:
+        src = replace_once(
+            src,
+            "from openpilot.selfdrive.locationd.helpers import PointBuckets, ParameterEstimator, PoseCalibrator, Pose",
+            "from openpilot.selfdrive.locationd.helpers import PointBuckets, ParameterEstimator, PoseCalibrator, Pose\n"
+            "from openpilot.selfdrive.controls.lib.epl_torque_tuning import (\n"
+            "  CUSTOM_TORQUE_PARAMS, LIVE_TORQUE_PARAMS_RELAXED, LIVE_TORQUE_PARAMS_TOGGLE,\n"
+            "  TORQUE_PARAMS_OVERRIDE_ENABLED, custom_estimator_baseline, custom_sanity_bounds,\n"
+            "  learning_requested, learning_values_valid, relaxed_bucket_points, safe_bool_param,\n"
+            ")  # EPL torque tuning",
+            "torqued.py: import",
+        )
+        src = replace_once(
+            src,
+            "    if CP.lateralTuning.which() == 'torque':\n"
+            "      self.offline_friction = CP.lateralTuning.torque.friction\n"
+            "      self.offline_latAccelFactor = CP.lateralTuning.torque.latAccelFactor\n"
+            "\n"
+            "    self.calibrator = PoseCalibrator()\n",
+            "    if CP.lateralTuning.which() == 'torque':\n"
+            "      self.offline_friction = CP.lateralTuning.torque.friction\n"
+            "      self.offline_latAccelFactor = CP.lateralTuning.torque.latAccelFactor\n"
+            "\n"
+            "    self._epl_params = Params()\n"
+            "    self._epl_cp = CP\n"
+            "    self._epl_frame = -1\n"
+            "    self._epl_live_toggle = safe_bool_param(self._epl_params, LIVE_TORQUE_PARAMS_TOGGLE)\n"
+            "    self._epl_override_enabled = safe_bool_param(self._epl_params, TORQUE_PARAMS_OVERRIDE_ENABLED)\n"
+            "    self._epl_enforce = safe_bool_param(self._epl_params, 'EnforceTorqueControl')\n"
+            "    self._epl_init_custom_params(CP, decimated)\n"
+            "\n"
+            "    self.calibrator = PoseCalibrator()\n",
+            "torqued.py: init",
+        )
+        src = replace_once(
+            src,
+            "  @staticmethod\n"
+            "  def get_restore_key(CP, version):\n",
+            "  def _epl_init_custom_params(self, CP, decimated=False):\n"
+            "    self._epl_cp = CP\n"
+            "    self._epl_update_use_params()\n"
+            "    if self._epl_enforce:\n"
+            "      if safe_bool_param(self._epl_params, LIVE_TORQUE_PARAMS_RELAXED):\n"
+            "        self.min_bucket_points = relaxed_bucket_points(decimated)\n"
+            "        self.factor_sanity, self.friction_sanity = custom_sanity_bounds(\n"
+            "          True, True, decimated, self.factor_sanity, self.friction_sanity)\n"
+            "      if safe_bool_param(self._epl_params, CUSTOM_TORQUE_PARAMS):\n"
+            "        self.offline_latAccelFactor, self.offline_friction = custom_estimator_baseline(\n"
+            "          True, True, self._epl_params, self.offline_latAccelFactor, self.offline_friction)\n"
+            "\n"
+            "  def _epl_update_use_params(self):\n"
+            "    if self._epl_frame % int(3.0 / DT_MDL) == 0:\n"
+            "      self._epl_live_toggle = safe_bool_param(self._epl_params, LIVE_TORQUE_PARAMS_TOGGLE)\n"
+            "      self._epl_override_enabled = safe_bool_param(self._epl_params, TORQUE_PARAMS_OVERRIDE_ENABLED)\n"
+            "    self.use_params = self._epl_cp.lateralTuning.which() == 'torque' and learning_requested(\n"
+            "      self._epl_live_toggle, self._epl_override_enabled)\n"
+            "    self._epl_frame += 1\n"
+            "\n"
+            "  @staticmethod\n"
+            "  def get_restore_key(CP, version):\n",
+            "torqued.py: helper methods",
+        )
+        src = replace_once(
+            src,
+            "    if params_cache is not None and torque_cache is not None:\n",
+            "    if self.use_params and params_cache is not None and torque_cache is not None:\n",
+            "torqued.py: cache gate",
+        )
+        src = replace_once(
+            src,
+            "        if self.get_restore_key(cache_CP, cache_ltp.version) == self.get_restore_key(CP, VERSION):\n"
+            "          if cache_ltp.liveValid:\n"
+            "            initial_params = {\n"
+            "              'latAccelFactor': cache_ltp.latAccelFactorFiltered,\n"
+            "              'latAccelOffset': cache_ltp.latAccelOffsetFiltered,\n"
+            "              'frictionCoefficient': cache_ltp.frictionCoefficientFiltered\n"
+            "            }\n"
+            "          initial_params['points'] = cache_ltp.points\n"
+            "          self.decay = cache_ltp.decay\n"
+            "          self.filtered_points.load_points(initial_params['points'])\n"
+            "          cloudlog.info(\"restored torque params from cache\")\n",
+            "        if self.get_restore_key(cache_CP, cache_ltp.version) == self.get_restore_key(CP, VERSION):\n"
+            "          if cache_ltp.liveValid and learning_values_valid(\n"
+            "              (cache_ltp.latAccelFactorFiltered, cache_ltp.latAccelOffsetFiltered,\n"
+            "               cache_ltp.frictionCoefficientFiltered),\n"
+            "              (self.offline_latAccelFactor, 0., self.offline_friction)):\n"
+            "            initial_params = {\n"
+            "              'latAccelFactor': cache_ltp.latAccelFactorFiltered,\n"
+            "              'latAccelOffset': cache_ltp.latAccelOffsetFiltered,\n"
+            "              'frictionCoefficient': cache_ltp.frictionCoefficientFiltered\n"
+            "            }\n"
+            "            initial_params['points'] = cache_ltp.points\n"
+            "            self.decay = cache_ltp.decay\n"
+            "            self.filtered_points.load_points(initial_params['points'])\n"
+            "            cloudlog.info(\"restored torque params from cache\")\n",
+            "torqued.py: cache validation",
+        )
+        src = replace_once(
+            src,
+            "      if self.filtered_points.is_valid():\n"
+            "        if any(val is None or np.isnan(val) for val in [latAccelFactor, latAccelOffset, frictionCoeff]):\n"
+            "          cloudlog.exception(\"Live torque parameters are invalid.\")\n"
+            "          liveTorqueParameters.liveValid = False\n"
+            "          self.reset()\n"
+            "        else:\n"
+            "          liveTorqueParameters.liveValid = True\n"
+            "          latAccelFactor = np.clip(latAccelFactor, self.min_lataccel_factor, self.max_lataccel_factor)\n"
+            "          frictionCoeff = np.clip(frictionCoeff, self.min_friction, self.max_friction)\n"
+            "          self.update_params({'latAccelFactor': latAccelFactor, 'latAccelOffset': latAccelOffset, 'frictionCoefficient': frictionCoeff})\n",
+            "      if self.filtered_points.is_valid():\n"
+            "        if not learning_values_valid((latAccelFactor, latAccelOffset, frictionCoeff),\n"
+            "                                     (self.offline_latAccelFactor, 0., self.offline_friction)):\n"
+            "          cloudlog.exception(\"Live torque parameters are invalid.\")\n"
+            "          liveTorqueParameters.liveValid = False\n"
+            "          self.reset()\n"
+            "          for name, value in [('latAccelFactor', self.offline_latAccelFactor),\n"
+            "                              ('latAccelOffset', 0.), ('frictionCoefficient', self.offline_friction)]:\n"
+            "            self.filtered_params[name].x = value\n"
+            "        else:\n"
+            "          liveTorqueParameters.liveValid = True\n"
+            "          latAccelFactor = np.clip(latAccelFactor, self.min_lataccel_factor, self.max_lataccel_factor)\n"
+            "          frictionCoeff = np.clip(frictionCoeff, self.min_friction, self.max_friction)\n"
+            "          self.update_params({'latAccelFactor': latAccelFactor, 'latAccelOffset': latAccelOffset, 'frictionCoefficient': frictionCoeff})\n",
+            "torqued.py: estimate validation",
+        )
+        src = replace_once(
+            src,
+            "    liveTorqueParameters.frictionCoefficientFiltered = float(self.filtered_params['frictionCoefficient'].x)\n"
+            "    liveTorqueParameters.totalBucketPoints = len(self.filtered_points)\n",
+            "    liveTorqueParameters.frictionCoefficientFiltered = float(self.filtered_params['frictionCoefficient'].x)\n"
+            "    filtered = (liveTorqueParameters.latAccelFactorFiltered, liveTorqueParameters.latAccelOffsetFiltered,\n"
+            "                liveTorqueParameters.frictionCoefficientFiltered)\n"
+            "    if not self.use_params or not learning_values_valid(filtered, (self.offline_latAccelFactor, 0., self.offline_friction)):\n"
+            "      liveTorqueParameters.liveValid = False\n"
+            "      liveTorqueParameters.useParams = False\n"
+            "      liveTorqueParameters.latAccelFactorFiltered = self.offline_latAccelFactor\n"
+            "      liveTorqueParameters.latAccelOffsetFiltered = 0.\n"
+            "      liveTorqueParameters.frictionCoefficientFiltered = self.offline_friction\n"
+            "    liveTorqueParameters.totalBucketPoints = len(self.filtered_points)\n",
+            "torqued.py: output gate",
+        )
+        src = replace_once(
+            src,
+            "          estimator.handle_log(t, which, sm[which])\n"
+            "\n"
+            "    # 4Hz driven by livePose\n",
+            "          estimator.handle_log(t, which, sm[which])\n"
+            "\n"
+            "    estimator._epl_update_use_params()\n"
+            "\n"
+            "    # 4Hz driven by livePose\n",
+            "torqued.py: main update",
+        )
+        if not check_only:
+            write(path, src)
+        results.append(("selfdrive/locationd/torqued.py (torque tuning)", "patched"))
+
+    # 2) latcontrol_torque.py
+    path = tpath(tree, "selfdrive", "controls", "lib", "latcontrol_torque.py")
+    src = read(path)
+    if "_epl_live_guard" in src:
+        results.append(("selfdrive/controls/lib/latcontrol_torque.py (torque tuning)", "already wired"))
+    else:
+        src = replace_once(
+            src,
+            "from openpilot.common.pid import PIDController\n",
+            "from openpilot.common.pid import PIDController\n"
+            "from openpilot.common.params import Params\n"
+            "from openpilot.selfdrive.controls.lib.epl_torque_tuning import LiveTorqueGuard, TorqueOverride  # EPL torque tuning\n",
+            "latcontrol_torque.py: import",
+        )
+        src = replace_once(
+            src,
+            "    self.torque_params = CP.lateralTuning.torque.as_builder()\n",
+            "    self.torque_params = CP.lateralTuning.torque.as_builder()\n"
+            "    self._epl_baseline = (self.torque_params.latAccelFactor, self.torque_params.latAccelOffset,\n"
+            "                          self.torque_params.friction)\n"
+            "    self._epl_params = Params()\n"
+            "    self._epl_live_guard = LiveTorqueGuard(self._epl_baseline)\n"
+            "    self._epl_override = TorqueOverride(self._epl_params, self._epl_baseline)\n",
+            "latcontrol_torque.py: init",
+        )
+        src = replace_once(
+            src,
+            "  def update_limits(self):\n",
+            "  def consume_live_torque_params(self, message, valid):\n"
+            "    return self._epl_live_guard.apply(self, self._epl_params, message, valid)\n"
+            "\n"
+            "  def update_limits(self):\n",
+            "latcontrol_torque.py: consume method",
+        )
+        src = replace_once(
+            src,
+            "  def update(self, active, CS, VM, params, steer_limited_by_safety, desired_curvature, curvature_limited, lat_delay):\n"
+            "    pid_log = log.ControlsState.LateralTorqueState.new_message()\n",
+            "  def update(self, active, CS, VM, params, steer_limited_by_safety, desired_curvature, curvature_limited, lat_delay):\n"
+            "    if self._epl_override.step(self.torque_params):\n"
+            "      self.update_limits()\n"
+            "    pid_log = log.ControlsState.LateralTorqueState.new_message()\n",
+            "latcontrol_torque.py: update override",
+        )
+        if not check_only:
+            write(path, src)
+        results.append(("selfdrive/controls/lib/latcontrol_torque.py (torque tuning)", "patched"))
+
+    # 3) controlsd.py
+    path = tpath(tree, "selfdrive", "controls", "controlsd.py")
+    src = read(path)
+    if "consume_live_torque_params" in src:
+        results.append(("selfdrive/controls/controlsd.py (torque tuning)", "already wired"))
+    else:
+        src = replace_once(
+            src,
+            "    if self.CP.lateralTuning.which() == 'torque':\n"
+            "      torque_params = self.sm['liveTorqueParameters']\n"
+            "      if self.sm.all_checks(['liveTorqueParameters']) and torque_params.useParams:\n"
+            "        self.LaC.update_live_torque_params(torque_params.latAccelFactorFiltered, torque_params.latAccelOffsetFiltered,\n"
+            "                                           torque_params.frictionCoefficientFiltered)\n",
+            "    if self.CP.lateralTuning.which() == 'torque':\n"
+            "      torque_params = self.sm['liveTorqueParameters']\n"
+            "      if hasattr(self.LaC, 'consume_live_torque_params'):  # EPL torque tuning\n"
+            "        self.LaC.consume_live_torque_params(torque_params, self.sm.all_checks(['liveTorqueParameters']))\n"
+            "      elif self.sm.all_checks(['liveTorqueParameters']) and torque_params.useParams:\n"
+            "        self.LaC.update_live_torque_params(torque_params.latAccelFactorFiltered, torque_params.latAccelOffsetFiltered,\n"
+            "                                           torque_params.frictionCoefficientFiltered)\n",
+            "controlsd.py: torque tuning",
+        )
+        if not check_only:
+            write(path, src)
+        results.append(("selfdrive/controls/controlsd.py (torque tuning)", "patched"))
+
+    return results
 
 
 def patch_longitudinal_planner_curve(tree: str, check_only: bool = False) -> list[tuple[str, str]]:
@@ -2535,11 +2826,13 @@ def main() -> int:
         ((SUB + "/" if SUB else "") + "common/params_keys.h (p2 dec)", patch_params_keys_p2_dec(targets["params_keys.h"], args.check)),
         ((SUB + "/" if SUB else "") + "common/params_keys.h (p2 byd)", patch_params_keys_p2_byd(targets["params_keys.h"], args.check)),
         ((SUB + "/" if SUB else "") + "common/params_keys.h (p2 torque)", patch_params_keys_p2_torque(targets["params_keys.h"], args.check)),
+        ((SUB + "/" if SUB else "") + "common/params_keys.h (p2 custom)", patch_params_keys_p2_custom(targets["params_keys.h"], args.check)),
     ] + ui_results + model_results + patch_modeld_alc_edges(tree, args.check) \
       + patch_cruise_acc_step(tree, args.check) + patch_modeld_lane_offset(tree, args.check) \
       + patch_card_speed_limit_cruise(tree, args.check) \
       + patch_longcontrol_accel_profile(tree, args.check) \
       + patch_latcontrol_curve_centering(tree, args.check) \
+      + patch_torque_tuning_backend(tree, args.check) \
       + patch_longitudinal_planner_curve(tree, args.check) \
       + patch_longitudinal_planner_dec(tree, args.check) \
       + patch_byd_vehicle_port(tree, args.check) \

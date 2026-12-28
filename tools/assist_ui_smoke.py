@@ -113,7 +113,7 @@ def _install_stubs():
     rl.Vector2 = Vector2
     rl.Color = Color
     for name in ("draw_text_ex", "draw_triangle", "draw_circle_v", "draw_rectangle_rounded",
-                 "draw_line", "draw_ring"):
+                 "draw_line", "draw_ring", "draw_rectangle_rec"):
         setattr(rl, name, lambda *a, **k: None)
     sys.modules["raylib_nb"] = rl
     sys.modules["pyray"] = rl
@@ -205,6 +205,10 @@ def _install_stubs():
             self.callback = callback
             self.is_visible = True
 
+        @property
+        def visible(self):
+            return self.is_visible
+
 
     def make_item(state=False):
         return FakeItem(FakeAction(state))
@@ -225,7 +229,9 @@ def _install_stubs():
         return item
 
     def button_item(*args, **kwargs):
-        return make_item(False)
+        item = make_item(False)
+        item.callback = kwargs.get("callback")
+        return item
 
     def text_item(*args, **kwargs):
         return make_item(False)
@@ -239,7 +245,12 @@ def _install_stubs():
     sys.modules["openpilot.system.ui.widgets.list_view"] = list_view
 
     app = types.ModuleType("openpilot.system.ui.lib.application")
-    app.gui_app = types.SimpleNamespace(font=lambda weight: object())
+    gui_app_stub = types.SimpleNamespace(font=lambda weight: object(),
+                                         modal_overlay=None, modal_callback=None)
+    gui_app_stub.set_modal_overlay = lambda overlay, callback=None: (
+      setattr(gui_app_stub, "modal_overlay", overlay),
+      setattr(gui_app_stub, "modal_callback", callback))
+    app.gui_app = gui_app_stub
     app.FontWeight = types.SimpleNamespace(THIN=0, LIGHT=1, NORMAL=2, MEDIUM=3, BOLD=4)
     sys.modules["openpilot.system.ui.lib.application"] = app
 
@@ -259,6 +270,12 @@ def _install_stubs():
     ui_state_mod = types.ModuleType("openpilot.selfdrive.ui.ui_state")
     ui_state_mod.ui_state = types.SimpleNamespace(update_params=lambda: None)
     sys.modules["openpilot.selfdrive.ui.ui_state"] = ui_state_mod
+
+    # 自定义参数子页桩：辅助页点击「自定义参数」时只验证打开动作，
+    # 真实子页由 tools/torque_tuning_ui_smoke.py 覆盖。
+    tt_mod = types.ModuleType("openpilot.selfdrive.ui.layouts.settings.torque_tuning")
+    tt_mod.TorqueTuningOverlay = lambda: "torque_tuning_overlay"
+    sys.modules["openpilot.selfdrive.ui.layouts.settings.torque_tuning"] = tt_mod
 
 
 def _load(path):
@@ -281,8 +298,8 @@ def run(tree: str) -> int:
     layout = mod.AssistLayout()
     failures = []
 
-    if len(layout._scroller.items) != 31:
-        failures.append(f"辅助页应有 31 项，实际 {len(layout._scroller.items)}")
+    if len(layout._scroller.items) != 32:
+        failures.append(f"辅助页应有 32 项，实际 {len(layout._scroller.items)}")
     if layout._mads_main.action_item.get_state():
         failures.append("MadsMainCruiseAllowed 默认应为关")
     if layout._mads_uem.action_item.get_state():
@@ -351,6 +368,14 @@ def run(tree: str) -> int:
     layout._on_enforce_torque(False)
     if layout._params.data.get("EnforceTorqueControl") is not False:
         failures.append("EnforceTorqueControl 未写入 False")
+
+    if layout._torque_custom.callback is None:
+        failures.append("自定义参数按钮未绑定回调")
+    else:
+        layout._torque_custom.callback()
+        gui_app = sys.modules["openpilot.system.ui.lib.application"].gui_app
+        if gui_app.modal_overlay != "torque_tuning_overlay":
+            failures.append("自定义参数按钮未打开子页覆盖层")
 
     layout.show_event()
     layout._render(None)

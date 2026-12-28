@@ -85,6 +85,7 @@ def main() -> int:
         ([py, os.path.join("src", "byd-port", "tests", "test_speed_limit.py")], "限速解析"),
         ([py, os.path.join("src", "byd-port", "tests", "test_vehicle_settings.py")], "BYD 车辆设定逻辑"),
         ([py, os.path.join("src", "byd-port", "tests", "test_torque_lateral.py")], "强制扭矩横向逻辑"),
+        ([py, os.path.join("src", "features", "torque_tuning", "test_torque_tuning.py")], "扭矩自定义参数逻辑"),
         ([py, os.path.join("src", "features", "external_storage", "test_external_storage.py")], "外部存储逻辑"),
         ([py, os.path.join("src", "features", "mads", "test_mads.py")], "MADS 状态机"),
         ([py, os.path.join("src", "features", "mads", "test_bridge.py")], "MADS 映射层"),
@@ -126,6 +127,7 @@ def main() -> int:
                 checks.append(([py, os.path.join("tools", "models_ui_smoke.py"), "--tree", args.tree], "模型面板冒烟"))
                 checks.append(([py, os.path.join("tools", "developer_ui_smoke.py"), "--tree", args.tree], "开发面板冒烟"))
                 checks.append(([py, os.path.join("tools", "vehicle_ui_smoke.py"), "--tree", args.tree], "车辆设定面板冒烟"))
+                checks.append(([py, os.path.join("tools", "torque_tuning_ui_smoke.py"), "--tree", args.tree], "自定义参数面板冒烟"))
             elif kind == "1.0":
                 checks.append(([py, os.path.join("tools", "hud_smoke.py"), "--tree", args.tree], "HUD 冒烟"))
                 checks.append(([py, os.path.join("tools", "visuals_ui_smoke.py"), "--tree", args.tree], "视觉面板冒烟"))
