@@ -8,6 +8,8 @@ from openpilot.common.constants import ACCELERATION_DUE_TO_GRAVITY
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.selfdrive.controls.lib.latcontrol import LatControl
 from openpilot.common.pid import PIDController
+from openpilot.common.params import Params
+from openpilot.selfdrive.controls.lib.epl_torque_tuning import LiveTorqueGuard, TorqueOverride  # EPL torque tuning
 from openpilot.selfdrive.controls.lib.epl_curve_control import epl_curve_centering_gain, boost_feedback as epl_boost_feedback  # EPL curve control
 
 # At higher speeds (25+mph) we can assume:
@@ -37,6 +39,11 @@ class LatControlTorque(LatControl):
   def __init__(self, CP, CI, dt):
     super().__init__(CP, CI, dt)
     self.torque_params = CP.lateralTuning.torque.as_builder()
+    self._epl_baseline = (self.torque_params.latAccelFactor, self.torque_params.latAccelOffset,
+                          self.torque_params.friction)
+    self._epl_params = Params()
+    self._epl_live_guard = LiveTorqueGuard(self._epl_baseline)
+    self._epl_override = TorqueOverride(self._epl_params, self._epl_baseline)
     self.torque_from_lateral_accel = CI.torque_from_lateral_accel()
     self.lateral_accel_from_torque = CI.lateral_accel_from_torque()
     self.pid = PIDController([INTERP_SPEEDS, KP_INTERP], KI, rate=1/self.dt)
@@ -53,11 +60,16 @@ class LatControlTorque(LatControl):
     self.torque_params.friction = friction
     self.update_limits()
 
+  def consume_live_torque_params(self, message, valid):
+    return self._epl_live_guard.apply(self, self._epl_params, message, valid)
+
   def update_limits(self):
     self.pid.set_limits(self.lateral_accel_from_torque(self.steer_max, self.torque_params),
                         self.lateral_accel_from_torque(-self.steer_max, self.torque_params))
 
   def update(self, active, CS, VM, params, steer_limited_by_safety, desired_curvature, curvature_limited, lat_delay):
+    if self._epl_override.step(self.torque_params):
+      self.update_limits()
     pid_log = log.ControlsState.LateralTorqueState.new_message()
     pid_log.version = VERSION
     if not active:

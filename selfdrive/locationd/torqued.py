@@ -11,6 +11,11 @@ from openpilot.common.realtime import config_realtime_process, DT_MDL
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.locationd.helpers import PointBuckets, ParameterEstimator, PoseCalibrator, Pose
+from openpilot.selfdrive.controls.lib.epl_torque_tuning import (
+  CUSTOM_TORQUE_PARAMS, LIVE_TORQUE_PARAMS_RELAXED, LIVE_TORQUE_PARAMS_TOGGLE,
+  TORQUE_PARAMS_OVERRIDE_ENABLED, custom_estimator_baseline, custom_sanity_bounds,
+  learning_requested, learning_values_valid, relaxed_bucket_points, safe_bool_param,
+)  # EPL torque tuning
 
 HISTORY = 5  # secs
 POINTS_PER_BUCKET = 1500
@@ -78,6 +83,14 @@ class TorqueEstimator(ParameterEstimator):
       self.offline_friction = CP.lateralTuning.torque.friction
       self.offline_latAccelFactor = CP.lateralTuning.torque.latAccelFactor
 
+    self._epl_params = Params()
+    self._epl_cp = CP
+    self._epl_frame = -1
+    self._epl_live_toggle = safe_bool_param(self._epl_params, LIVE_TORQUE_PARAMS_TOGGLE)
+    self._epl_override_enabled = safe_bool_param(self._epl_params, TORQUE_PARAMS_OVERRIDE_ENABLED)
+    self._epl_enforce = safe_bool_param(self._epl_params, 'EnforceTorqueControl')
+    self._epl_init_custom_params(CP, decimated)
+
     self.calibrator = PoseCalibrator()
 
     self.reset()
@@ -98,23 +111,26 @@ class TorqueEstimator(ParameterEstimator):
     params = Params()
     params_cache = params.get("CarParamsPrevRoute")
     torque_cache = params.get("LiveTorqueParameters")
-    if params_cache is not None and torque_cache is not None:
+    if self.use_params and params_cache is not None and torque_cache is not None:
       try:
         with log.Event.from_bytes(torque_cache) as log_evt:
           cache_ltp = log_evt.liveTorqueParameters
         with car.CarParams.from_bytes(params_cache) as msg:
           cache_CP = msg
         if self.get_restore_key(cache_CP, cache_ltp.version) == self.get_restore_key(CP, VERSION):
-          if cache_ltp.liveValid:
+          if cache_ltp.liveValid and learning_values_valid(
+              (cache_ltp.latAccelFactorFiltered, cache_ltp.latAccelOffsetFiltered,
+               cache_ltp.frictionCoefficientFiltered),
+              (self.offline_latAccelFactor, 0., self.offline_friction)):
             initial_params = {
               'latAccelFactor': cache_ltp.latAccelFactorFiltered,
               'latAccelOffset': cache_ltp.latAccelOffsetFiltered,
               'frictionCoefficient': cache_ltp.frictionCoefficientFiltered
             }
-          initial_params['points'] = cache_ltp.points
-          self.decay = cache_ltp.decay
-          self.filtered_points.load_points(initial_params['points'])
-          cloudlog.info("restored torque params from cache")
+            initial_params['points'] = cache_ltp.points
+            self.decay = cache_ltp.decay
+            self.filtered_points.load_points(initial_params['points'])
+            cloudlog.info("restored torque params from cache")
       except Exception:
         cloudlog.exception("failed to restore cached torque params")
         params.remove("LiveTorqueParameters")
@@ -122,6 +138,26 @@ class TorqueEstimator(ParameterEstimator):
     self.filtered_params = {}
     for param in initial_params:
       self.filtered_params[param] = FirstOrderFilter(initial_params[param], self.decay, DT_MDL)
+
+  def _epl_init_custom_params(self, CP, decimated=False):
+    self._epl_cp = CP
+    self._epl_update_use_params()
+    if self._epl_enforce:
+      if safe_bool_param(self._epl_params, LIVE_TORQUE_PARAMS_RELAXED):
+        self.min_bucket_points = relaxed_bucket_points(decimated)
+        self.factor_sanity, self.friction_sanity = custom_sanity_bounds(
+          True, True, decimated, self.factor_sanity, self.friction_sanity)
+      if safe_bool_param(self._epl_params, CUSTOM_TORQUE_PARAMS):
+        self.offline_latAccelFactor, self.offline_friction = custom_estimator_baseline(
+          True, True, self._epl_params, self.offline_latAccelFactor, self.offline_friction)
+
+  def _epl_update_use_params(self):
+    if self._epl_frame % int(3.0 / DT_MDL) == 0:
+      self._epl_live_toggle = safe_bool_param(self._epl_params, LIVE_TORQUE_PARAMS_TOGGLE)
+      self._epl_override_enabled = safe_bool_param(self._epl_params, TORQUE_PARAMS_OVERRIDE_ENABLED)
+    self.use_params = self._epl_cp.lateralTuning.which() == 'torque' and learning_requested(
+      self._epl_live_toggle, self._epl_override_enabled)
+    self._epl_frame += 1
 
   @staticmethod
   def get_restore_key(CP, version):
@@ -217,10 +253,14 @@ class TorqueEstimator(ParameterEstimator):
       liveTorqueParameters.frictionCoefficientRaw = float(frictionCoeff)
 
       if self.filtered_points.is_valid():
-        if any(val is None or np.isnan(val) for val in [latAccelFactor, latAccelOffset, frictionCoeff]):
+        if not learning_values_valid((latAccelFactor, latAccelOffset, frictionCoeff),
+                                     (self.offline_latAccelFactor, 0., self.offline_friction)):
           cloudlog.exception("Live torque parameters are invalid.")
           liveTorqueParameters.liveValid = False
           self.reset()
+          for name, value in [('latAccelFactor', self.offline_latAccelFactor),
+                              ('latAccelOffset', 0.), ('frictionCoefficient', self.offline_friction)]:
+            self.filtered_params[name].x = value
         else:
           liveTorqueParameters.liveValid = True
           latAccelFactor = np.clip(latAccelFactor, self.min_lataccel_factor, self.max_lataccel_factor)
@@ -233,6 +273,14 @@ class TorqueEstimator(ParameterEstimator):
     liveTorqueParameters.latAccelFactorFiltered = float(self.filtered_params['latAccelFactor'].x)
     liveTorqueParameters.latAccelOffsetFiltered = float(self.filtered_params['latAccelOffset'].x)
     liveTorqueParameters.frictionCoefficientFiltered = float(self.filtered_params['frictionCoefficient'].x)
+    filtered = (liveTorqueParameters.latAccelFactorFiltered, liveTorqueParameters.latAccelOffsetFiltered,
+                liveTorqueParameters.frictionCoefficientFiltered)
+    if not self.use_params or not learning_values_valid(filtered, (self.offline_latAccelFactor, 0., self.offline_friction)):
+      liveTorqueParameters.liveValid = False
+      liveTorqueParameters.useParams = False
+      liveTorqueParameters.latAccelFactorFiltered = self.offline_latAccelFactor
+      liveTorqueParameters.latAccelOffsetFiltered = 0.
+      liveTorqueParameters.frictionCoefficientFiltered = self.offline_friction
     liveTorqueParameters.totalBucketPoints = len(self.filtered_points)
     liveTorqueParameters.calPerc = self.filtered_points.get_valid_percent()
     liveTorqueParameters.decay = self.decay
@@ -258,6 +306,8 @@ def main(demo=False):
         if sm.updated[which]:
           t = sm.logMonoTime[which] * 1e-9
           estimator.handle_log(t, which, sm[which])
+
+    estimator._epl_update_use_params()
 
     # 4Hz driven by livePose
     if sm.frame % 5 == 0:

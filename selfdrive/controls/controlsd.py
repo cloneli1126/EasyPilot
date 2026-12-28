@@ -160,7 +160,9 @@ class Controls:
     # Update Torque Params
     if self.CP.lateralTuning.which() == 'torque':
       torque_params = self.sm['liveTorqueParameters']
-      if self.sm.all_checks(['liveTorqueParameters']) and torque_params.useParams:
+      if hasattr(self.LaC, 'consume_live_torque_params'):  # EPL torque tuning
+        self.LaC.consume_live_torque_params(torque_params, self.sm.all_checks(['liveTorqueParameters']))
+      elif self.sm.all_checks(['liveTorqueParameters']) and torque_params.useParams:
         self.LaC.update_live_torque_params(torque_params.latAccelFactorFiltered, torque_params.latAccelOffsetFiltered,
                                            torque_params.frictionCoefficientFiltered)
 
