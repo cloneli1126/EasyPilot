@@ -1268,6 +1268,7 @@ def copy_ui(tree: str, check_only: bool = False) -> list[str]:
         pairs += [
             ("models.py", os.path.join("selfdrive", "ui", "layouts", "settings", "models.py")),
             ("developer.py", os.path.join("selfdrive", "ui", "layouts", "settings", "developer.py")),
+            ("vehicle.py", os.path.join("selfdrive", "ui", "layouts", "settings", "vehicle.py")),
             ("tuning_curve.py", os.path.join("selfdrive", "ui", "tuning_curve.py")),
             ("steer_limit_test.py", os.path.join("selfdrive", "ui", "steer_limit_test.py")),
             ("crash_logs.py", os.path.join("selfdrive", "ui", "crash_logs.py")),
@@ -1665,8 +1666,161 @@ def patch_params_keys_p2_dec(path: str, check_only: bool = False) -> str:
     return "patched"
 
 
+def patch_params_keys_p2_byd(path: str, check_only: bool = False) -> str:
+    """注册 P2-6 BYD 车辆设定参数键（4 项，默认关闭/0 度）。"""
+    src = read(path)
+    original = src
+    anchor = '    {"EplDynamicExperimentalControl", {PERSISTENT, BOOL}},'
+    if anchor not in src:
+        anchor = '    {"EplCurveSpeedFactor", {PERSISTENT, INT}},'
+    if anchor not in src:
+        raise SystemExit("params_keys.h: BYD vehicle anchor not found")
+    for key, spec in (
+        ("EplBydForceTorqueCorrection", "PERSISTENT, BOOL"),
+        ("EplBydLowTorque", "PERSISTENT, BOOL"),
+        ("EplBydAngleOffsetDeg", "PERSISTENT, INT"),
+        ("EplBydRadarDistance", "PERSISTENT, BOOL"),
+    ):
+        if f'{{"{key}"' in src:
+            continue
+        line = f'    {{"{key}", {{{spec}}}}},'
+        src = src.replace(anchor, anchor + "\n" + line, 1)
+    if src == original:
+        return "already wired"
+    if not check_only:
+        write(path, src)
+    return "patched"
+
+
+def patch_byd_vehicle_port(tree: str, check_only: bool = False) -> list[tuple[str, str]]:
+    """P2-6：给 0.10.x 的 BYD 端口接上车辆设定项（默认关闭时行为不变）。"""
+    name = "opendbc/car/byd (P2-6 vehicle settings)"
+    if SUB:
+        return [(name, MODELS_SKIP)]
+    byd_dir = os.path.join(tree, "opendbc_repo", "opendbc", "car", "byd")
+    if not os.path.isdir(byd_dir):
+        byd_dir = os.path.join(tree, "opendbc", "car", "byd")
+    if not os.path.isdir(byd_dir):
+        raise SystemExit(f"BYD opendbc dir not found under {tree}")
+    changed = False
+
+    # interface.py：补 PT_RADAR_CAR 导入 + 雷达测距开关
+    p = os.path.join(byd_dir, "interface.py")
+    src = read(p)
+    if "EPL P2-6" not in src:
+        old_import = ("from opendbc.car.byd.values import CAR, CanBus, BydSafetyFlags, MPC_ACC_CAR, "
+                      "TORQUE_LAT_CAR, EXP_LONG_CAR, OWN_CAR, \\")
+        if old_import in src and "PT_RADAR_CAR" not in src.split("from opendbc.car.byd.carcontroller")[0]:
+            src = src.replace(old_import, old_import + "\n                PT_RADAR_CAR, \\", 1)
+        old = ("    # disable simple pt radar due to mpc solver issue in official OP. It works with carrot/sunny/forg.\n"
+               "    ret.radarUnavailable = candidate not in PT_RADAR_CAR\n")
+        new = ("    # disable simple pt radar due to mpc solver issue in official OP. It works with carrot/sunny/forg.\n"
+               "    # EPL P2-6：打开「雷达测距」时允许唐 DM-i 启用前向 RadarInterface（重启 card 生效）。\n"
+               "    radar_distance = False\n"
+               "    try:\n"
+               "      from opendbc.car.byd.byd_vehicle_settings import read_byd_radar_distance_enabled\n"
+               "      radar_distance = read_byd_radar_distance_enabled()\n"
+               "    except Exception:\n"
+               "      radar_distance = False\n"
+               "    radar_capable = candidate in PT_RADAR_CAR or (candidate == CAR.BYD_TANG_DMI_21 and radar_distance)\n"
+               "    ret.radarUnavailable = not radar_capable\n")
+        if old not in src:
+            raise SystemExit(f"interface.py: radar anchor not found in {p}")
+        src = src.replace(old, new, 1)
+        changed = True
+        if not check_only:
+            write(p, src)
+
+    # carcontroller.py：强制扭矩修正 / 强制低扭限幅
+    p = os.path.join(byd_dir, "carcontroller.py")
+    src = read(p)
+    if "byd_vehicle_settings" not in src:
+        src = src.replace(
+            "from opendbc.car.byd.values import CarControllerParams",
+            "from opendbc.car.byd.values import CarControllerParams\n"
+            "from opendbc.car.byd.byd_vehicle_settings import BydVehicleParamReader, apply_low_torque_limit, force_torque_trim",
+            1,
+        )
+    if "self.epl_byd_vehicle" not in src:
+        src = src.replace(
+            "    self.last_steer_frame = 0\n",
+            "    self.last_steer_frame = 0\n"
+            "    self.epl_byd_vehicle = BydVehicleParamReader()\n"
+            "    self.epl_byd_trim_frame = 0\n",
+            1,
+        )
+    if "epl_settings = self.epl_byd_vehicle.get()" not in src:
+        src = src.replace(
+            "      apply_torque = 0\n",
+            "      apply_torque = 0\n"
+            "      epl_settings = self.epl_byd_vehicle.get()\n",
+            1,
+        )
+    if "epl_settings.low_torque" not in src:
+        old = "          new_steer = int(round(new_steer_pu * CarControllerParams.STEER_MAX))\n"
+        new = (old +
+               "          if epl_settings.low_torque:\n"
+               "            new_steer = apply_low_torque_limit(new_steer, CarControllerParams.STEER_MAX)\n")
+        if old not in src:
+            raise SystemExit(f"carcontroller.py: low torque anchor not found in {p}")
+        src = src.replace(old, new, 1)
+    if "epl_settings.force_torque_correction" not in src:
+        old = ("          apply_torque = apply_driver_steer_torque_limits(new_steer, self.apply_torque_last,\n"
+               "                                                          CS.out.steeringTorque, CarControllerParams)\n")
+        new = (old +
+               "          if epl_settings.force_torque_correction:\n"
+               "            self.epl_byd_trim_frame += 1\n"
+               "            apply_torque = int(apply_torque) + force_torque_trim(self.epl_byd_trim_frame)\n"
+               "          else:\n"
+               "            self.epl_byd_trim_frame = 0\n"
+               "          if epl_settings.low_torque:\n"
+               "            apply_torque = apply_low_torque_limit(apply_torque, CarControllerParams.STEER_MAX)\n")
+        if old not in src:
+            raise SystemExit(f"carcontroller.py: torque correction anchor not found in {p}")
+        src = src.replace(old, new, 1)
+    if "epl_byd_vehicle" in src and "epl_settings.force_torque_correction" in src and changed is False:
+        # 判断是否真正需要写：用标记组合判断
+        pass
+    if "epl_settings.force_torque_correction" in src and "epl_settings.low_torque" in src and "epl_byd_vehicle" in src:
+        if not check_only and src != read(p):
+            write(p, src)
+            changed = True
+        elif src != read(p):
+            changed = True
+
+    # latcontrol_angle.py：角度控制器偏移（仅 BYD 角度控制车型）
+    p_lat = tpath(tree, "selfdrive", "controls", "lib", "latcontrol_angle.py")
+    src = read(p_lat)
+    if "epl_byd_vehicle" not in src:
+        anchor1 = "    self.use_steer_limited_by_safety = CP.brand == \"tesla\"\n"
+        add1 = (anchor1 +
+                "    # EPL P2-6：BYD 角度控制器偏移（仅角度控制车型生效；扭矩车型不会走这里）\n"
+                "    self.epl_byd_vehicle = None\n"
+                "    if CP.brand == \"byd\":\n"
+                "      try:\n"
+                "        from opendbc.car.byd.byd_vehicle_settings import BydVehicleParamReader\n"
+                "        self.epl_byd_vehicle = BydVehicleParamReader()\n"
+                "      except Exception:\n"
+                "        self.epl_byd_vehicle = None\n")
+        if anchor1 not in src:
+            raise SystemExit("latcontrol_angle.py: init anchor not found")
+        src = src.replace(anchor1, add1, 1)
+        anchor2 = "      angle_steers_des += params.angleOffsetDeg\n"
+        add2 = (anchor2 +
+                "      if self.epl_byd_vehicle is not None:\n"
+                "        angle_steers_des += self.epl_byd_vehicle.get().angle_offset_deg\n")
+        if anchor2 not in src:
+            raise SystemExit("latcontrol_angle.py: update anchor not found")
+        src = src.replace(anchor2, add2, 1)
+        changed = True
+        if not check_only:
+            write(p_lat, src)
+
+    return [(name, "patched" if changed else "already wired")]
+
+
 def copy_p2(tree: str, check_only: bool = False) -> list[str]:
-    """拷 P2 纯逻辑模块：智能巡航-限速、起步/停车档位。"""
+    """拷 P2 纯逻辑模块：智能巡航-限速、起步/停车档位、BYD 车辆设定。"""
     out = []
     pairs = [
         (("src", "features", "cruise", "speed_limit_cruise.py"),
@@ -1678,6 +1832,11 @@ def copy_p2(tree: str, check_only: bool = False) -> list[str]:
         (("src", "features", "cruise", "dynamic_experimental_control.py"),
          ("selfdrive", "controls", "lib", "epl_dec.py")),
     ]
+    if not SUB:
+        pairs.append((
+            ("src", "byd-port", "files", "opendbc", "car", "byd", "byd_vehicle_settings.py"),
+            ("opendbc_repo", "opendbc", "car", "byd", "byd_vehicle_settings.py"),
+        ))
     for src_rel, dst_rel in pairs:
         src = os.path.join(REPO, *src_rel)
         dst = os.path.join(tree, SUB, *dst_rel)
@@ -2081,13 +2240,15 @@ def main() -> int:
         ((SUB + "/" if SUB else "") + "common/params_keys.h (p2)", patch_params_keys_p2(targets["params_keys.h"], args.check)),
         ((SUB + "/" if SUB else "") + "common/params_keys.h (p2 debug)", patch_params_keys_p2_debug(targets["params_keys.h"], args.check)),
         ((SUB + "/" if SUB else "") + "common/params_keys.h (p2 dec)", patch_params_keys_p2_dec(targets["params_keys.h"], args.check)),
+        ((SUB + "/" if SUB else "") + "common/params_keys.h (p2 byd)", patch_params_keys_p2_byd(targets["params_keys.h"], args.check)),
     ] + ui_results + model_results + patch_modeld_alc_edges(tree, args.check) \
       + patch_cruise_acc_step(tree, args.check) + patch_modeld_lane_offset(tree, args.check) \
       + patch_card_speed_limit_cruise(tree, args.check) \
       + patch_longcontrol_accel_profile(tree, args.check) \
       + patch_latcontrol_curve_centering(tree, args.check) \
       + patch_longitudinal_planner_curve(tree, args.check) \
-      + patch_longitudinal_planner_dec(tree, args.check)
+      + patch_longitudinal_planner_dec(tree, args.check) \
+      + patch_byd_vehicle_port(tree, args.check)
     copies = (copy_mads(tree, args.check) + copy_telemetry(tree, args.check)
               + copy_collector(tree, args.check) + copy_calib(tree, args.check)
               + copy_p1(tree, args.check) + copy_p2(tree, args.check))

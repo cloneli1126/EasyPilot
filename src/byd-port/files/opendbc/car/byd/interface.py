@@ -5,6 +5,7 @@ from opendbc.car import get_safety_config, structs
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.interfaces import CarInterfaceBase, TorqueFromLateralAccelCallbackType
 from opendbc.car.byd.values import CAR, CanBus, BydSafetyFlags, MPC_ACC_CAR, TORQUE_LAT_CAR, EXP_LONG_CAR, OWN_CAR, \
+                PT_RADAR_CAR, \
                 PLATFORM_HANTANG_DMEV, PLATFORM_TANG_DMI, PLATFORM_SONG_PLUS_DMI, PLATFORM_QIN_PLUS_DMI, PLATFORM_YUAN_PLUS_DMI_ATTO3
 from opendbc.car.byd.carcontroller import CarController
 from opendbc.car.byd.carstate import CarState
@@ -61,7 +62,15 @@ class CarInterface(CarInterfaceBase):
     ret.dashcamOnly = candidate not in OWN_CAR
 
     # disable simple pt radar due to mpc solver issue in official OP. It works with carrot/sunny/forg.
-    ret.radarUnavailable = candidate not in PT_RADAR_CAR
+    # EPL P2-6：打开「雷达测距」时允许唐 DM-i 启用前向 RadarInterface（重启 card 生效）。
+    radar_distance = False
+    try:
+      from opendbc.car.byd.byd_vehicle_settings import read_byd_radar_distance_enabled
+      radar_distance = read_byd_radar_distance_enabled()
+    except Exception:
+      radar_distance = False
+    radar_capable = candidate in PT_RADAR_CAR or (candidate == CAR.BYD_TANG_DMI_21 and radar_distance)
+    ret.radarUnavailable = not radar_capable
 
     # 0x418 (BSD_RADAR) is on the ESC bus on most platforms but on the MPC
     # connector on others -- accept either so blind spot data is not lost.

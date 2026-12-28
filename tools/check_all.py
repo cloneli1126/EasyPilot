@@ -83,6 +83,7 @@ def main() -> int:
         ([py, os.path.join("src", "features", "ui", "test_steer_limit_test.py")], "转向极限测试逻辑"),
         ([py, os.path.join("src", "features", "ui", "test_crash_logs.py")], "错误日志读取"),
         ([py, os.path.join("src", "byd-port", "tests", "test_speed_limit.py")], "限速解析"),
+        ([py, os.path.join("src", "byd-port", "tests", "test_vehicle_settings.py")], "BYD 车辆设定逻辑"),
         ([py, os.path.join("src", "features", "mads", "test_mads.py")], "MADS 状态机"),
         ([py, os.path.join("src", "features", "mads", "test_bridge.py")], "MADS 映射层"),
         ([py, os.path.join("src", "features", "auto_lane_change", "test_auto_lane_change.py")], "打灯变道"),
@@ -122,6 +123,7 @@ def main() -> int:
                 checks.append(([py, os.path.join("tools", "assist_ui_smoke.py"), "--tree", args.tree], "辅助面板冒烟"))
                 checks.append(([py, os.path.join("tools", "models_ui_smoke.py"), "--tree", args.tree], "模型面板冒烟"))
                 checks.append(([py, os.path.join("tools", "developer_ui_smoke.py"), "--tree", args.tree], "开发面板冒烟"))
+                checks.append(([py, os.path.join("tools", "vehicle_ui_smoke.py"), "--tree", args.tree], "车辆设定面板冒烟"))
             elif kind == "1.0":
                 checks.append(([py, os.path.join("tools", "hud_smoke.py"), "--tree", args.tree], "HUD 冒烟"))
                 checks.append(([py, os.path.join("tools", "visuals_ui_smoke.py"), "--tree", args.tree], "视觉面板冒烟"))

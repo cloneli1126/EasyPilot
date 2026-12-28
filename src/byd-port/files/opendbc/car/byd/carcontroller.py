@@ -5,6 +5,7 @@ from opendbc.car.lateral import apply_driver_steer_torque_limits
 from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.byd import bydcan
 from opendbc.car.byd.values import CarControllerParams
+from opendbc.car.byd.byd_vehicle_settings import BydVehicleParamReader, apply_low_torque_limit, force_torque_trim
 
 VisualAlert = structs.CarControl.HUDControl.VisualAlert
 ButtonType = structs.CarState.ButtonEvent.Type
@@ -18,6 +19,8 @@ class CarController(CarControllerBase):
 
     self.frame = 0
     self.last_steer_frame = 0
+    self.epl_byd_vehicle = BydVehicleParamReader()
+    self.epl_byd_trim_frame = 0
     self.last_acc_frame = 0
 
     self.apply_torque_last = 0
@@ -54,6 +57,7 @@ class CarController(CarControllerBase):
         self.first_start = False
 
       apply_torque = 0
+      epl_settings = self.epl_byd_vehicle.get()
 
       if CC.latActive:
         if self.lkas_active:
@@ -88,6 +92,8 @@ class CarController(CarControllerBase):
             new_steer_pu = steer_desire
 
           new_steer = int(round(new_steer_pu * CarControllerParams.STEER_MAX))
+          if epl_settings.low_torque:
+            new_steer = apply_low_torque_limit(new_steer, CarControllerParams.STEER_MAX)
 
           if self.steer_softstart_limit < CarControllerParams.STEER_MAX :
             self.steer_softstart_limit = self.steer_softstart_limit + CarControllerParams.STEER_SOFTSTART_STEP
@@ -95,6 +101,13 @@ class CarController(CarControllerBase):
 
           apply_torque = apply_driver_steer_torque_limits(new_steer, self.apply_torque_last,
                                                           CS.out.steeringTorque, CarControllerParams)
+          if epl_settings.force_torque_correction:
+            self.epl_byd_trim_frame += 1
+            apply_torque = int(apply_torque) + force_torque_trim(self.epl_byd_trim_frame)
+          else:
+            self.epl_byd_trim_frame = 0
+          if epl_settings.low_torque:
+            apply_torque = apply_low_torque_limit(apply_torque, CarControllerParams.STEER_MAX)
 
         else :
           if CS.lkas_prepared:
