@@ -14,6 +14,7 @@ from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import T_IDX
 from openpilot.selfdrive.controls.lib.drive_helpers import CONTROL_N, get_accel_from_plan
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
 from openpilot.selfdrive.controls.lib.epl_curve_control import epl_curve_speed_cap_kph  # EPL curve control
+from openpilot.selfdrive.controls.lib.epl_dec import epl_dec_experimental, epl_lead_confidence  # EPL DEC
 from openpilot.common.swaglog import cloudlog
 
 LON_MPC_STEP = 0.2  # first step is 0.2s
@@ -118,6 +119,20 @@ class LongitudinalPlanner:
       epl_cap_kph = epl_curve_speed_cap_kph(self, sm['modelV2'].action.desiredCurvature)
       if epl_cap_kph > 0:
         v_cruise = min(v_cruise, epl_cap_kph * CV.KPH_TO_MS)
+    # EPL DEC: 车速控制模式动态切换（默认关闭 = 官方行为；需 ExperimentalMode 开）
+    epl_model = sm['modelV2']
+    epl_pos_x = epl_model.position.x
+    epl_pred_end_x = float(epl_pos_x[-1]) if len(epl_pos_x) > 0 else 0.0
+    epl_radar_lead = sm['radarState'].leadOne
+    epl_model_lead_prob = float(epl_model.leadsV3[0].prob) if len(epl_model.leadsV3) > 0 else 0.0
+    epl_lead_conf = epl_lead_confidence(
+      bool(epl_radar_lead.status),
+      float(epl_radar_lead.modelProb) if epl_radar_lead.status else 0.0,
+      epl_model_lead_prob)
+    epl_dec_experimental_on = epl_dec_experimental(
+      self, bool(sm['selfdriveState'].experimentalMode), v_ego, epl_pred_end_x,
+      10.0, epl_lead_conf, bool(sm['carState'].standstill), DT_MDL)
+    mode = 'blended' if epl_dec_experimental_on else 'acc'
 
     if mode == 'acc':
       accel_clip = [ACCEL_MIN, get_max_accel(v_ego)]
