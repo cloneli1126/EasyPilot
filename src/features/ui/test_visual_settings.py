@@ -58,12 +58,14 @@ def test_read_all_enabled():
     VS.PARAM_LEAD_START_ALERT: "1",
     VS.PARAM_DISABLE_GPS_ALERT: "1",
     VS.PARAM_HIGH_QUALITY_VIDEO: "1",
+    VS.PARAM_SPEED_LIMIT_CRUISE: "1",
   })
   s = VS.read_visual_settings(p)
   assert s.show_turn_signals and s.hide_speed and s.show_true_speed
   assert s.lead_data_mode == 4 and s.dev_ui_pos == 2
   assert s.blindspot_warning and s.rainbow_mode and s.standstill_timer
   assert s.lead_start_alert and s.disable_gps_alert and s.high_quality_video
+  assert s.speed_limit_cruise is True
 
 
 def test_read_clamps_out_of_range_and_tolerates_bad_values():
@@ -227,10 +229,13 @@ def test_read_speed_limit_settings():
   p = _Params({
     VS.PARAM_SPEED_LIMIT_OFFSET: "15",
     VS.PARAM_SPEED_LIMIT_ALERT: "1",
+    VS.PARAM_SPEED_LIMIT_CRUISE: "1",
   })
   s = VS.read_visual_settings(p)
   assert s.speed_limit_offset_kph == 15
   assert s.speed_limit_alert is True
+  assert s.speed_limit_cruise is True
+  assert VS.read_visual_settings(_Params()).speed_limit_cruise is False
   p2 = _Params({VS.PARAM_SPEED_LIMIT_OFFSET: "99"})
   assert VS.read_visual_settings(p2).speed_limit_offset_kph == VS.SPEED_LIMIT_OFFSET_MAX
   assert VS.speed_limit_offset_index(5) == 3

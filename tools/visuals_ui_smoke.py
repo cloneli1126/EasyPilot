@@ -209,10 +209,10 @@ def run(tree: str) -> int:
     # 1. 构造 / 默认全关 / 分组与项数
     if layout._turn_signals.action_item.get_state():
         failures.append("默认状态应为全关")
-    if len(layout._scroller.items) != 13:
-        failures.append(f"面板应有 13 项，实际 {len(layout._scroller.items)}")
+    if len(layout._scroller.items) != 14:
+        failures.append(f"面板应有 14 项，实际 {len(layout._scroller.items)}")
     if len(layout._scroller.kwargs.get("group_breaks") or []) != 3:
-        failures.append("应分三组（两处 group_breaks）")
+        failures.append("应分四组（三处 group_breaks）")
     if len(layout._lead_data.buttons) != len(vs.LEAD_DATA_LABELS):
         failures.append("追踪车辆数据分段按钮数不对")
     if len(layout._dev_ui.buttons) != len(vs.DEV_UI_LABELS):
@@ -227,9 +227,10 @@ def run(tree: str) -> int:
     layout._standstill.callback(True)
     layout._lead_start.callback(True)
     layout._gps_alert.callback(True)
+    layout._limit_cruise.callback(True)
     for key in ("EplShowTurnSignals", "EplHideSpeed", "EplShowTrueSpeed",
                 "EplBlindspotWarning", "EplRainbowMode", "EplStandstillTimer",
-                "EplLeadStartAlert", "EplDisableNoGpsAlert"):
+                "EplLeadStartAlert", "EplDisableNoGpsAlert", "EplSpeedLimitCruise"):
         if params.data.get(key) is not True:
             failures.append(f"{key} 未写入 True: {params.data.get(key)!r}")
 

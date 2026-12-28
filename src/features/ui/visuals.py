@@ -27,8 +27,9 @@ from openpilot.selfdrive.ui.epl_visual_settings import (
   PARAM_BLINDSPOT_WARNING, PARAM_DEV_UI_POS, PARAM_DISABLE_GPS_ALERT,
   PARAM_HIDE_SPEED, PARAM_HIGH_QUALITY_VIDEO, PARAM_LEAD_DATA_MODE,
   PARAM_LEAD_START_ALERT, PARAM_RAINBOW_MODE, PARAM_SHOW_TRUE_SPEED,
-  PARAM_SHOW_TURN_SIGNALS, PARAM_SPEED_LIMIT_ALERT, PARAM_SPEED_LIMIT_OFFSET,
-  PARAM_STANDSTILL_TIMER, SPEED_LIMIT_OFFSET_LABELS, SPEED_LIMIT_OFFSET_PRESETS,
+  PARAM_SHOW_TURN_SIGNALS, PARAM_SPEED_LIMIT_ALERT, PARAM_SPEED_LIMIT_CRUISE,
+  PARAM_SPEED_LIMIT_OFFSET, PARAM_STANDSTILL_TIMER, SPEED_LIMIT_OFFSET_LABELS,
+  SPEED_LIMIT_OFFSET_PRESETS,
   read_visual_settings, speed_limit_offset_index,
 )
 
@@ -49,6 +50,9 @@ DESC = {
                          "0 表示按原车限速显示；偏移也会影响超速判断。"),
   "LimitAlert": tr_noop("车速超过「限速 + 偏移 + 2 km/h」时，限速圆标变成红底白字并呼吸闪烁。"
                         "关闭时只显示限速，不提醒超速。"),
+  "LimitCruise": tr_noop("智能巡航-限速：识别到限速后，把巡航设定速度跟随「限速 + 偏移」调整一次；"
+                         "之后手动加减速不会被拉回。限速变化时再跟随。只在巡航激活时生效，"
+                         "不改变原车仪表上的设定值。关闭时与官方巡航完全一致。"),
 }
 
 
@@ -101,14 +105,17 @@ class VisualsLayout(Widget):
     self._limit_alert = toggle_item(
       lambda: tr("超速提醒"), lambda: tr(DESC["LimitAlert"]), False,
       callback=lambda s: self._on_bool(PARAM_SPEED_LIMIT_ALERT, s), icon="warning.png")
+    self._limit_cruise = toggle_item(
+      lambda: tr("智能巡航-限速"), lambda: tr(DESC["LimitCruise"]), False,
+      callback=lambda s: self._on_bool(PARAM_SPEED_LIMIT_CRUISE, s), icon="speed_limit.png")
 
     self._scroller = Scroller(
       [self._turn_signals, self._hide_speed, self._true_speed, self._lead_data,
-       self._limit_offset, self._limit_alert,
+       self._limit_offset, self._limit_alert, self._limit_cruise,
        self._blindspot, self._rainbow, self._standstill, self._lead_start,
        self._dev_ui, self._gps_alert, self._hq_video],
       line_separator=True, spacing=0,
-      group_breaks=[self._lead_data, self._limit_alert, self._lead_start])
+      group_breaks=[self._lead_data, self._limit_cruise, self._lead_start])
     self._refresh()
 
   # ------------------------------------------------------------ 参数读写
@@ -129,6 +136,7 @@ class VisualsLayout(Widget):
     self._limit_offset.action_item.set_selected_button(
       speed_limit_offset_index(s.speed_limit_offset_kph))
     self._limit_alert.action_item.set_state(s.speed_limit_alert)
+    self._limit_cruise.action_item.set_state(s.speed_limit_cruise)
 
   # ------------------------------------------------------------ 回调
 

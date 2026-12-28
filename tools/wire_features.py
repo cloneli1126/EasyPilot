@@ -1594,6 +1594,84 @@ def patch_params_keys_p1(path: str, check_only: bool = False) -> str:
     return "patched"
 
 
+def patch_params_keys_p2(path: str, check_only: bool = False) -> str:
+    """注册 P2 限速巡航参数键（EplSpeedLimitCruise）。"""
+    src = read(path)
+    key = '{"EplSpeedLimitCruise", {PERSISTENT, BOOL}},'
+    if key in src:
+        return "already wired"
+    anchor = '    {"EplSpeedLimitAlert", {PERSISTENT, BOOL}},'
+    if anchor not in src:
+        raise SystemExit("params_keys.h: EplSpeedLimitAlert anchor not found")
+    out = src.replace(anchor, anchor + "\n    " + key, 1)
+    if not check_only:
+        write(path, out)
+    return "patched"
+
+
+def copy_p2(tree: str, check_only: bool = False) -> list[str]:
+    """拷 P2 纯逻辑模块：智能巡航-限速。"""
+    out = []
+    src = os.path.join(REPO, "src", "features", "cruise", "speed_limit_cruise.py")
+    dst = os.path.join(tree, SUB, "selfdrive", "car", "epl_speed_limit_cruise.py")
+    rel = "selfdrive/car/epl_speed_limit_cruise.py"
+    if os.path.exists(dst) and read(dst) == read(src):
+        out.append(f"up to date   {rel}")
+    else:
+        if not check_only:
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.copyfile(src, dst)
+        out.append(f"copied       {rel}")
+    return out
+
+
+def patch_card_speed_limit_cruise(tree: str, check_only: bool = False) -> list[tuple[str, str]]:
+    """card.py：限速巡航（默认关闭 = 完全不进入逻辑，官方行为不变）。"""
+    name = "selfdrive/car/card.py (speed limit cruise)"
+    if SUB:
+        return [(name, MODELS_SKIP)]
+    path = tpath(tree, "selfdrive", "car", "card.py")
+    src = read(path)
+    if "epl_speed_limit_cruise" in src and "apply_speed_limit_cruise" in src:
+        return [(name, "already wired")]
+    import_anchor = "from openpilot.selfdrive.car.cruise import VCruiseHelper"
+    if import_anchor not in src:
+        raise SystemExit("card.py: VCruiseHelper import anchor not found")
+    if "import read_speed_limit_cruise_config" not in src:
+        src = src.replace(
+            import_anchor,
+            import_anchor + "\nfrom openpilot.selfdrive.car.epl_speed_limit_cruise import "
+                           "read_config as read_speed_limit_cruise_config, "
+                           "apply_speed_limit_cruise, READ_EVERY as EPL_SLC_READ_EVERY  "
+                           "# EPL speed limit cruise",
+            1,
+        )
+    anchor = ("    # TODO: mirror the carState.cruiseState struct?\n"
+              "    CS.vCruise = float(self.v_cruise_helper.v_cruise_kph)")
+    if anchor not in src:
+        raise SystemExit("card.py: CS.vCruise anchor not found")
+    block = (
+        "    # EasyPilot: 限速巡航（默认关闭；关闭时不进入本段逻辑）\n"
+        "    epl_slc_tick = getattr(self, \"_epl_slc_tick\", 0) + 1\n"
+        "    self._epl_slc_tick = epl_slc_tick\n"
+        "    if epl_slc_tick == 1 or epl_slc_tick % EPL_SLC_READ_EVERY == 0:\n"
+        "      try:\n"
+        "        self._epl_slc_cfg = read_speed_limit_cruise_config(self.params)\n"
+        "      except Exception:\n"
+        "        self._epl_slc_cfg = (False, 0, 0)\n"
+        "    epl_slc_enabled, epl_slc_limit, epl_slc_offset = getattr(self, \"_epl_slc_cfg\", (False, 0, 0))\n"
+        "    if epl_slc_enabled:\n"
+        "      apply_speed_limit_cruise(self.v_cruise_helper, epl_slc_enabled, epl_slc_limit,\n"
+        "                               epl_slc_offset, self.sm['carControl'].enabled)\n"
+        "\n"
+    )
+    if "epl_slc_tick" not in src:
+        src = src.replace(anchor, block + anchor, 1)
+    if not check_only:
+        write(path, src)
+    return [(name, "patched")]
+
+
 def patch_cruise_acc_step(tree: str, check_only: bool = False) -> list[tuple[str, str]]:
     """把 cruise.py 的加减速步进接到 epl_acc_step（默认关闭 = 官方行为）。"""
     name = "selfdrive/car/cruise.py (acc speed step)"
@@ -1778,11 +1856,13 @@ def main() -> int:
         ((SUB + "/" if SUB else "") + "common/params_keys.h (speed limit)", patch_params_keys_speed_limit(targets["params_keys.h"], args.check)),
         ((SUB + "/" if SUB else "") + "common/params_keys.h (visuals)", patch_params_keys_visuals(targets["params_keys.h"], args.check)),
         ((SUB + "/" if SUB else "") + "common/params_keys.h (p1)", patch_params_keys_p1(targets["params_keys.h"], args.check)),
+        ((SUB + "/" if SUB else "") + "common/params_keys.h (p2)", patch_params_keys_p2(targets["params_keys.h"], args.check)),
     ] + ui_results + model_results + patch_modeld_alc_edges(tree, args.check) \
-      + patch_cruise_acc_step(tree, args.check) + patch_modeld_lane_offset(tree, args.check)
+      + patch_cruise_acc_step(tree, args.check) + patch_modeld_lane_offset(tree, args.check) \
+      + patch_card_speed_limit_cruise(tree, args.check)
     copies = (copy_mads(tree, args.check) + copy_telemetry(tree, args.check)
               + copy_collector(tree, args.check) + copy_calib(tree, args.check)
-              + copy_p1(tree, args.check))
+              + copy_p1(tree, args.check) + copy_p2(tree, args.check))
     if not SUB:
         copies += copy_models(tree, args.check)
     if not args.skip_ui:
