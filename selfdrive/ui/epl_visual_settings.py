@@ -35,6 +35,21 @@ PARAM_HIGH_QUALITY_VIDEO = "EplHighQualityVideo"
 PARAM_SPEED_LIMIT_OFFSET = "EplSpeedLimitOffset"
 PARAM_SPEED_LIMIT_ALERT = "EplSpeedLimitAlert"
 PARAM_SPEED_LIMIT_CRUISE = "EplSpeedLimitCruise"
+# P2-7 调试增强（C3-D08/10/11/12）：全部默认关闭
+PARAM_SHOW_ADVANCED_CONTROLS = "EplShowAdvancedControls"
+PARAM_TUNING_CURVE_MODE = "EplTuningCurveMode"
+PARAM_STEER_LIMIT_TEST = "EplSteerLimitTest"
+PARAM_STEER_LIMIT_ROUNDS = "EplSteerLimitRounds"
+PARAM_STEER_LIMIT_REPORT = "EplSteerLimitReport"
+
+# 调参曲线模式：0 关闭 / 1 横向加速度（期望 vs 实际）/ 2 曲率（期望 vs 实际）
+TUNING_CURVE_OFF = 0
+TUNING_CURVE_MAX = 2
+
+# 转向极限测试轮数（设置页预设 5/10/20，参数允许更宽再夹紧）
+STEER_LIMIT_ROUNDS_MIN = 1
+STEER_LIMIT_ROUNDS_MAX = 50
+STEER_LIMIT_ROUNDS_DEFAULT = 10
 
 # 限速偏移（km/h）：默认 0；UI 预设 -10/-5/0/+5/+10，参数允许更宽再夹紧
 SPEED_LIMIT_OFFSET_MIN = -20
@@ -115,6 +130,10 @@ class VisualSettings:
   speed_limit_offset_kph: int = 0
   speed_limit_alert: bool = False
   speed_limit_cruise: bool = False
+  # P2-7 调试增强
+  tuning_curve_mode: int = TUNING_CURVE_OFF
+  steer_limit_test: bool = False
+  steer_limit_rounds: int = STEER_LIMIT_ROUNDS_DEFAULT
 
 
 DEFAULT_VISUAL_SETTINGS = VisualSettings()
@@ -150,6 +169,11 @@ def read_visual_settings(params) -> VisualSettings:
                                       SPEED_LIMIT_OFFSET_MIN, SPEED_LIMIT_OFFSET_MAX),
     speed_limit_alert=get_bool(PARAM_SPEED_LIMIT_ALERT),
     speed_limit_cruise=get_bool(PARAM_SPEED_LIMIT_CRUISE),
+    tuning_curve_mode=_clamp_int(_as_int(get(PARAM_TUNING_CURVE_MODE)),
+                                 TUNING_CURVE_OFF, TUNING_CURVE_MAX),
+    steer_limit_test=get_bool(PARAM_STEER_LIMIT_TEST),
+    steer_limit_rounds=_clamp_int(_as_int(get(PARAM_STEER_LIMIT_ROUNDS), STEER_LIMIT_ROUNDS_DEFAULT),
+                                  STEER_LIMIT_ROUNDS_MIN, STEER_LIMIT_ROUNDS_MAX),
   )
 
 

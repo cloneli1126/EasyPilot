@@ -2,12 +2,18 @@ from openpilot.common.params import Params
 from openpilot.selfdrive.ui.widgets.ssh_key import ssh_key_item
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.widgets import Widget
-from openpilot.system.ui.widgets.list_view import toggle_item
+from openpilot.system.ui.widgets.list_view import button_item, multiple_button_item, text_item, toggle_item
 from openpilot.system.ui.widgets.scroller_tici import Scroller
 from openpilot.system.ui.widgets.confirm_dialog import ConfirmDialog
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.multilang import tr, tr_noop
 from openpilot.system.ui.widgets import DialogResult
+from openpilot.selfdrive.ui.crash_logs import crash_log_dialog_html, crash_log_count
+from openpilot.selfdrive.ui.epl_visual_settings import (
+  PARAM_SHOW_ADVANCED_CONTROLS, PARAM_STEER_LIMIT_REPORT, PARAM_STEER_LIMIT_ROUNDS,
+  PARAM_STEER_LIMIT_TEST, PARAM_TUNING_CURVE_MODE, STEER_LIMIT_ROUNDS_DEFAULT,
+  STEER_LIMIT_ROUNDS_MAX, STEER_LIMIT_ROUNDS_MIN, TUNING_CURVE_MAX,
+)
 
 # Description constants
 DESCRIPTIONS = {
@@ -25,7 +31,22 @@ DESCRIPTIONS = {
     "Enable this to switch to openpilot longitudinal control. Enabling Experimental mode is recommended when enabling openpilot longitudinal control alpha. " +
     "Changing this setting will restart openpilot if the car is powered on."
   ),
+  'show_advanced': tr_noop(
+    "仅控制下方调试行的显示/隐藏（调参曲线、转向极限测试），不会自动关闭已经开启的调试项。"
+  ),
+  'tuning_curve': tr_noop(
+    "在行车 HUD 左下角叠加最近几秒的期望/实际曲线：横向加速度（扭矩控制器）或曲率。默认关闭，关闭时不采样也不绘制。"
+  ),
+  'steer_limit': tr_noop(
+    "只读记录：车辆静止时人工左右打方向，记录左右最大角度与最大转向速率，满轮数后生成报告。不会主动施加任何转向指令。"
+  ),
+  'steer_rounds': tr_noop("转向极限测试需要完成的轮数（左右各到达一次 ±180° 记一轮）。"),
+  'steer_report': tr_noop("最近一次转向极限测试生成的文字报告；尚未完成时显示「无」。"),
+  'error_logs': tr_noop("查看设备 /var/crash 下的错误日志列表与最新文件开头；只读，不修改文件。"),
 }
+
+TUNING_LABELS = ("关闭", "横向加速度", "曲率")
+ROUND_PRESETS = (5, 10, 20)
 
 
 class DeveloperLayout(Widget):
@@ -83,6 +104,57 @@ class DeveloperLayout(Widget):
     )
     self._on_enable_ui_debug(self._params.get_bool("ShowDebugInfo"))
 
+    # ---- EPL P2-7 调试增强（默认全部关闭/隐藏）----
+    self._advanced_toggle = toggle_item(
+      lambda: tr("显示高级控制"),
+      description=lambda: tr(DESCRIPTIONS["show_advanced"]),
+      initial_state=self._params.get_bool(PARAM_SHOW_ADVANCED_CONTROLS),
+      callback=self._on_show_advanced,
+    )
+
+    self._tuning_mode = multiple_button_item(
+      lambda: tr("显示调参曲线"),
+      description=lambda: tr(DESCRIPTIONS["tuning_curve"]),
+      buttons=[lambda s=s: tr(s) for s in TUNING_LABELS],
+      button_width=150,
+      callback=self._on_tuning_mode,
+      selected_index=0,
+    )
+
+    self._steer_toggle = toggle_item(
+      lambda: tr("转向极限测试"),
+      description=lambda: tr(DESCRIPTIONS["steer_limit"]),
+      initial_state=self._params.get_bool(PARAM_STEER_LIMIT_TEST),
+      callback=self._on_steer_test,
+    )
+
+    self._steer_rounds = multiple_button_item(
+      lambda: tr("转向极限测试轮数"),
+      description=lambda: tr(DESCRIPTIONS["steer_rounds"]),
+      buttons=[lambda s=s: tr(s) for s in ("5", "10", "20")],
+      button_width=110,
+      callback=self._on_steer_rounds,
+      selected_index=1,
+    )
+
+    self._steer_report = text_item(
+      lambda: tr("转向极限测试报告"),
+      lambda: self._steer_report_text(),
+      description=lambda: tr(DESCRIPTIONS["steer_report"]),
+    )
+
+    self._crash_logs = button_item(
+      lambda: tr("错误日志"),
+      lambda: tr("查看"),
+      description=lambda: self._crash_logs_desc(),
+      callback=self._on_view_crash_logs,
+    )
+
+    # 初始可见性与参数一致（真正显示时 show_event 还会再刷新一次）
+    _advanced_init = self._params.get_bool(PARAM_SHOW_ADVANCED_CONTROLS)
+    for item in (self._tuning_mode, self._steer_toggle, self._steer_rounds, self._steer_report):
+      item.set_visible(_advanced_init)
+
     self._scroller = Scroller([
       self._adb_toggle,
       self._ssh_toggle,
@@ -91,6 +163,12 @@ class DeveloperLayout(Widget):
       self._long_maneuver_toggle,
       self._alpha_long_toggle,
       self._ui_debug_toggle,
+      self._advanced_toggle,
+      self._tuning_mode,
+      self._steer_toggle,
+      self._steer_rounds,
+      self._steer_report,
+      self._crash_logs,
     ], line_separator=True, spacing=0)
 
     # Toggles should be not available to change in onroad state
@@ -102,6 +180,37 @@ class DeveloperLayout(Widget):
   def show_event(self):
     self._scroller.show_event()
     self._update_toggles()
+
+  def _int_param(self, key: str, default: int = 0) -> int:
+    raw = self._params.get(key)
+    if raw is None:
+      return default
+    if isinstance(raw, (bytes, bytearray)):
+      raw = raw.decode("ascii", "ignore")
+    try:
+      return int(float(str(raw).strip() or default))
+    except (TypeError, ValueError):
+      return default
+
+  def _steer_report_text(self) -> str:
+    try:
+      val = self._params.get(PARAM_STEER_LIMIT_REPORT)
+    except Exception:
+      val = None
+    if val is None:
+      return tr("无")
+    if isinstance(val, (bytes, bytearray)):
+      val = val.decode("utf-8", "replace")
+    text = str(val).strip()
+    return text if text else tr("无")
+
+  def _crash_logs_desc(self) -> str:
+    try:
+      n = crash_log_count()
+    except Exception:
+      n = 0
+    base = tr(DESCRIPTIONS["error_logs"])
+    return f"{base}（{tr('已有')} {n} {tr('个')}）" if n else f"{base}（{tr('暂无日志')}）"
 
   def _update_toggles(self):
     ui_state.update_params()
@@ -138,8 +247,23 @@ class DeveloperLayout(Widget):
       ("LongitudinalManeuverMode", self._long_maneuver_toggle),
       ("AlphaLongitudinalEnabled", self._alpha_long_toggle),
       ("ShowDebugInfo", self._ui_debug_toggle),
+      (PARAM_SHOW_ADVANCED_CONTROLS, self._advanced_toggle),
+      (PARAM_STEER_LIMIT_TEST, self._steer_toggle),
     ):
       item.action_item.set_state(self._params.get_bool(key))
+
+    # P2-7：高级控制只控制调试行的显示
+    advanced = self._params.get_bool(PARAM_SHOW_ADVANCED_CONTROLS)
+    for item in (self._tuning_mode, self._steer_toggle, self._steer_rounds, self._steer_report):
+      item.set_visible(advanced)
+
+    self._tuning_mode.action_item.set_selected_button(
+      max(0, min(self._int_param(PARAM_TUNING_CURVE_MODE, 0), TUNING_CURVE_MAX)))
+
+    rounds = self._int_param(PARAM_STEER_LIMIT_ROUNDS, STEER_LIMIT_ROUNDS_DEFAULT)
+    rounds = max(STEER_LIMIT_ROUNDS_MIN, min(rounds, STEER_LIMIT_ROUNDS_MAX))
+    self._steer_rounds.action_item.set_selected_button(
+      min(range(len(ROUND_PRESETS)), key=lambda i: abs(ROUND_PRESETS[i] - rounds)))
 
   def _on_enable_ui_debug(self, state: bool):
     self._params.put_bool("ShowDebugInfo", state)
@@ -183,3 +307,31 @@ class DeveloperLayout(Widget):
       self._params.put_bool("AlphaLongitudinalEnabled", False)
       self._params.put_bool("OnroadCycleRequested", True)
       self._update_toggles()
+
+  # ---- EPL P2-7 callbacks ----
+
+  def _on_show_advanced(self, state: bool):
+    self._params.put_bool(PARAM_SHOW_ADVANCED_CONTROLS, state)
+    self._update_toggles()
+
+  def _on_tuning_mode(self, index: int):
+    self._params.put(PARAM_TUNING_CURVE_MODE, max(0, min(int(index), TUNING_CURVE_MAX)))
+
+  def _on_steer_test(self, state: bool):
+    self._params.put_bool(PARAM_STEER_LIMIT_TEST, state)
+
+  def _on_steer_rounds(self, index: int):
+    try:
+      idx = int(index)
+    except (TypeError, ValueError):
+      idx = 1
+    idx = max(0, min(idx, len(ROUND_PRESETS) - 1))
+    self._params.put(PARAM_STEER_LIMIT_ROUNDS, ROUND_PRESETS[idx])
+
+  def _on_view_crash_logs(self):
+    try:
+      content = crash_log_dialog_html()
+    except Exception:
+      content = "<b>错误日志</b><br><br>读取失败"
+    dlg = ConfirmDialog(content, tr("关闭"), cancel_text="", rich=True)
+    gui_app.set_modal_overlay(dlg, callback=lambda result: None)
