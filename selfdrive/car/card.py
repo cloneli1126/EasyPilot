@@ -19,6 +19,7 @@ from opendbc.car.car_helpers import get_car, interfaces
 from opendbc.car.interfaces import CarInterfaceBase, RadarInterfaceBase
 from openpilot.selfdrive.pandad import can_capnp_to_list, can_list_to_can_capnp
 from openpilot.selfdrive.car.cruise import VCruiseHelper
+from openpilot.selfdrive.car.epl_speed_limit_cruise import read_config as read_speed_limit_cruise_config, apply_speed_limit_cruise, READ_EVERY as EPL_SLC_READ_EVERY  # EPL speed limit cruise
 from openpilot.selfdrive.car.car_specific import MockCarState
 
 REPLAY = "REPLAY" in os.environ
@@ -193,6 +194,19 @@ class Car:
     if self.sm['carControl'].enabled and not self.CC_prev.enabled:
       # Use CarState w/ buttons from the step selfdrived enables on
       self.v_cruise_helper.initialize_v_cruise(self.CS_prev, self.experimental_mode)
+
+    # EasyPilot: 限速巡航（默认关闭；关闭时不进入本段逻辑）
+    epl_slc_tick = getattr(self, "_epl_slc_tick", 0) + 1
+    self._epl_slc_tick = epl_slc_tick
+    if epl_slc_tick == 1 or epl_slc_tick % EPL_SLC_READ_EVERY == 0:
+      try:
+        self._epl_slc_cfg = read_speed_limit_cruise_config(self.params)
+      except Exception:
+        self._epl_slc_cfg = (False, 0, 0)
+    epl_slc_enabled, epl_slc_limit, epl_slc_offset = getattr(self, "_epl_slc_cfg", (False, 0, 0))
+    if epl_slc_enabled:
+      apply_speed_limit_cruise(self.v_cruise_helper, epl_slc_enabled, epl_slc_limit,
+                               epl_slc_offset, self.sm['carControl'].enabled)
 
     # TODO: mirror the carState.cruiseState struct?
     CS.vCruise = float(self.v_cruise_helper.v_cruise_kph)

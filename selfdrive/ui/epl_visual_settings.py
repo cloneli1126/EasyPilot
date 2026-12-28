@@ -34,6 +34,7 @@ PARAM_DISABLE_GPS_ALERT = "EplDisableNoGpsAlert"
 PARAM_HIGH_QUALITY_VIDEO = "EplHighQualityVideo"
 PARAM_SPEED_LIMIT_OFFSET = "EplSpeedLimitOffset"
 PARAM_SPEED_LIMIT_ALERT = "EplSpeedLimitAlert"
+PARAM_SPEED_LIMIT_CRUISE = "EplSpeedLimitCruise"
 
 # 限速偏移（km/h）：默认 0；UI 预设 -10/-5/0/+5/+10，参数允许更宽再夹紧
 SPEED_LIMIT_OFFSET_MIN = -20
@@ -113,6 +114,7 @@ class VisualSettings:
   high_quality_video: bool = False
   speed_limit_offset_kph: int = 0
   speed_limit_alert: bool = False
+  speed_limit_cruise: bool = False
 
 
 DEFAULT_VISUAL_SETTINGS = VisualSettings()
@@ -147,6 +149,7 @@ def read_visual_settings(params) -> VisualSettings:
     speed_limit_offset_kph=_clamp_int(_as_int(get(PARAM_SPEED_LIMIT_OFFSET)),
                                       SPEED_LIMIT_OFFSET_MIN, SPEED_LIMIT_OFFSET_MAX),
     speed_limit_alert=get_bool(PARAM_SPEED_LIMIT_ALERT),
+    speed_limit_cruise=get_bool(PARAM_SPEED_LIMIT_CRUISE),
   )
 
 
