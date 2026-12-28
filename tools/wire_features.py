@@ -1648,6 +1648,23 @@ def patch_params_keys_p2_debug(path: str, check_only: bool = False) -> str:
     return "patched"
 
 
+def patch_params_keys_p2_dec(path: str, check_only: bool = False) -> str:
+    """注册 P2-9 DEC 参数键（EplDynamicExperimentalControl）。"""
+    src = read(path)
+    if '{"EplDynamicExperimentalControl"' in src:
+        return "already wired"
+    anchor = '    {"EplSteerLimitReport", {PERSISTENT, STRING}},'
+    if anchor not in src:
+        anchor = '    {"EplCurveSpeedFactor", {PERSISTENT, INT}},'
+    if anchor not in src:
+        raise SystemExit("params_keys.h: DEC anchor not found")
+    line = '    {"EplDynamicExperimentalControl", {PERSISTENT, BOOL}},'
+    src = src.replace(anchor, anchor + "\n" + line, 1)
+    if not check_only:
+        write(path, src)
+    return "patched"
+
+
 def copy_p2(tree: str, check_only: bool = False) -> list[str]:
     """拷 P2 纯逻辑模块：智能巡航-限速、起步/停车档位。"""
     out = []
@@ -1658,6 +1675,8 @@ def copy_p2(tree: str, check_only: bool = False) -> list[str]:
          ("selfdrive", "controls", "lib", "epl_accel_profile.py")),
         (("src", "features", "cruise", "curve_control.py"),
          ("selfdrive", "controls", "lib", "epl_curve_control.py")),
+        (("src", "features", "cruise", "dynamic_experimental_control.py"),
+         ("selfdrive", "controls", "lib", "epl_dec.py")),
     ]
     for src_rel, dst_rel in pairs:
         src = os.path.join(REPO, *src_rel)
@@ -1740,6 +1759,50 @@ def patch_longitudinal_planner_curve(tree: str, check_only: bool = False) -> lis
         "      epl_cap_kph = epl_curve_speed_cap_kph(self, sm['modelV2'].action.desiredCurvature)\n"
         "      if epl_cap_kph > 0:\n"
         "        v_cruise = min(v_cruise, epl_cap_kph * CV.KPH_TO_MS)\n"
+    )
+    src = src.replace(anchor, anchor + block, 1)
+    if not check_only:
+        write(path, src)
+    return [(name, "patched")]
+
+
+def patch_longitudinal_planner_dec(tree: str, check_only: bool = False) -> list[tuple[str, str]]:
+    """longitudinal_planner.py：DEC 车速控制模式动态切换（默认关闭 = 官方行为）。"""
+    name = "selfdrive/controls/lib/longitudinal_planner.py (DEC)"
+    if SUB:
+        return [(name, MODELS_SKIP)]
+    path = tpath(tree, "selfdrive", "controls", "lib", "longitudinal_planner.py")
+    src = read(path)
+    if "epl_dec_experimental" in src:
+        return [(name, "already wired")]
+    import_anchor = ("from openpilot.selfdrive.controls.lib.epl_curve_control import "
+                     "epl_curve_speed_cap_kph  # EPL curve control")
+    if import_anchor not in src:
+        raise SystemExit("longitudinal_planner.py: curve import anchor not found for DEC")
+    src = src.replace(
+        import_anchor,
+        import_anchor + "\nfrom openpilot.selfdrive.controls.lib.epl_dec import "
+                       "epl_dec_experimental, epl_lead_confidence  # EPL DEC",
+        1,
+    )
+    anchor = "        v_cruise = min(v_cruise, epl_cap_kph * CV.KPH_TO_MS)\n"
+    if anchor not in src:
+        raise SystemExit("longitudinal_planner.py: curve speed anchor not found for DEC")
+    block = (
+        "    # EPL DEC: 车速控制模式动态切换（默认关闭 = 官方行为；需 ExperimentalMode 开）\n"
+        "    epl_model = sm['modelV2']\n"
+        "    epl_pos_x = epl_model.position.x\n"
+        "    epl_pred_end_x = float(epl_pos_x[-1]) if len(epl_pos_x) > 0 else 0.0\n"
+        "    epl_radar_lead = sm['radarState'].leadOne\n"
+        "    epl_model_lead_prob = float(epl_model.leadsV3[0].prob) if len(epl_model.leadsV3) > 0 else 0.0\n"
+        "    epl_lead_conf = epl_lead_confidence(\n"
+        "      bool(epl_radar_lead.status),\n"
+        "      float(epl_radar_lead.modelProb) if epl_radar_lead.status else 0.0,\n"
+        "      epl_model_lead_prob)\n"
+        "    epl_dec_experimental_on = epl_dec_experimental(\n"
+        "      self, bool(sm['selfdriveState'].experimentalMode), v_ego, epl_pred_end_x,\n"
+        "      10.0, epl_lead_conf, bool(sm['carState'].standstill), DT_MDL)\n"
+        "    mode = 'blended' if epl_dec_experimental_on else 'acc'\n"
     )
     src = src.replace(anchor, anchor + block, 1)
     if not check_only:
@@ -2017,12 +2080,14 @@ def main() -> int:
         ((SUB + "/" if SUB else "") + "common/params_keys.h (p1)", patch_params_keys_p1(targets["params_keys.h"], args.check)),
         ((SUB + "/" if SUB else "") + "common/params_keys.h (p2)", patch_params_keys_p2(targets["params_keys.h"], args.check)),
         ((SUB + "/" if SUB else "") + "common/params_keys.h (p2 debug)", patch_params_keys_p2_debug(targets["params_keys.h"], args.check)),
+        ((SUB + "/" if SUB else "") + "common/params_keys.h (p2 dec)", patch_params_keys_p2_dec(targets["params_keys.h"], args.check)),
     ] + ui_results + model_results + patch_modeld_alc_edges(tree, args.check) \
       + patch_cruise_acc_step(tree, args.check) + patch_modeld_lane_offset(tree, args.check) \
       + patch_card_speed_limit_cruise(tree, args.check) \
       + patch_longcontrol_accel_profile(tree, args.check) \
       + patch_latcontrol_curve_centering(tree, args.check) \
-      + patch_longitudinal_planner_curve(tree, args.check)
+      + patch_longitudinal_planner_curve(tree, args.check) \
+      + patch_longitudinal_planner_dec(tree, args.check)
     copies = (copy_mads(tree, args.check) + copy_telemetry(tree, args.check)
               + copy_collector(tree, args.check) + copy_calib(tree, args.check)
               + copy_p1(tree, args.check) + copy_p2(tree, args.check))

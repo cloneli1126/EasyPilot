@@ -90,6 +90,7 @@ def main() -> int:
         ([py, os.path.join("src", "features", "cruise", "test_speed_limit_cruise.py")], "限速巡航"),
         ([py, os.path.join("src", "features", "cruise", "test_accel_profile.py")], "起步/停车档位"),
         ([py, os.path.join("src", "features", "cruise", "test_curve_control.py")], "弯道增强/减速"),
+        ([py, os.path.join("src", "features", "cruise", "test_dec.py")], "DEC 动态实验模式"),
         ([py, os.path.join("src", "features", "lane_offset", "test_lane_offset.py")], "车道偏移"),
         ([py, os.path.join("src", "features", "telemetry", "test_telemetry.py")], "遥测/日志"),
         ([py, os.path.join("src", "features", "collector", "test_collector.py")], "数据采集器内核"),

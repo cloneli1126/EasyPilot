@@ -281,8 +281,8 @@ def run(tree: str) -> int:
     layout = mod.AssistLayout()
     failures = []
 
-    if len(layout._scroller.items) != 29:
-        failures.append(f"辅助页应有 29 项，实际 {len(layout._scroller.items)}")
+    if len(layout._scroller.items) != 30:
+        failures.append(f"辅助页应有 30 项，实际 {len(layout._scroller.items)}")
     if layout._mads_main.action_item.get_state():
         failures.append("MadsMainCruiseAllowed 默认应为关")
     if layout._mads_uem.action_item.get_state():
@@ -332,6 +332,14 @@ def run(tree: str) -> int:
         failures.append("_refresh 未回读 EplCurveCenteringMode")
     if layout._curve_speed.action_item.get_selected_button() != 3:
         failures.append("_refresh 未回读 EplCurveSpeedFactor")
+
+    if layout._dec.action_item.get_state():
+        failures.append("EplDynamicExperimentalControl 默认应为关")
+    layout._on_dec(True)
+    if layout._params.data.get("EplDynamicExperimentalControl") is not True:
+        failures.append("EplDynamicExperimentalControl 未写入 True")
+    if not layout._dec.action_item.get_state():
+        failures.append("_refresh 未回读 EplDynamicExperimentalControl")
 
     layout.show_event()
     layout._render(None)
