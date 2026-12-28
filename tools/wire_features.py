@@ -1598,15 +1598,20 @@ def patch_params_keys_p2(path: str, check_only: bool = False) -> str:
     """注册 P2 限速巡航参数键（EplSpeedLimitCruise）。"""
     src = read(path)
     original = src
-    key = '{"EplSpeedLimitCruise", {PERSISTENT, BOOL}},'
-    if key not in src:
-        anchor = '    {"EplSpeedLimitAlert", {PERSISTENT, BOOL}},'
-        if anchor not in src:
-            raise SystemExit("params_keys.h: EplSpeedLimitAlert anchor not found")
-        src = src.replace(anchor, anchor + "\n    " + key, 1)
-    key2 = '    {"EplStartAccelMode", {PERSISTENT, INT}},\n    {"EplStopAccelMode", {PERSISTENT, INT}},'
-    if '{"EplStartAccelMode"' not in src:
-        src = src.replace(key, key + "\n" + key2, 1)
+    anchor = '    {"EplSpeedLimitAlert", {PERSISTENT, BOOL}},'
+    if anchor not in src:
+        raise SystemExit("params_keys.h: EplSpeedLimitAlert anchor not found")
+    for key, typ in (
+        ("EplSpeedLimitCruise", "BOOL"),
+        ("EplStartAccelMode", "INT"),
+        ("EplStopAccelMode", "INT"),
+        ("EplCurveCenteringMode", "INT"),
+        ("EplCurveSpeedFactor", "INT"),
+    ):
+        if f'{{"{key}"' in src:
+            continue
+        line = f'    {{"{key}", {{PERSISTENT, {typ}}}}},'
+        src = src.replace(anchor, anchor + "\n" + line, 1)
     if src == original:
         return "already wired"
     if not check_only:
@@ -1622,6 +1627,8 @@ def copy_p2(tree: str, check_only: bool = False) -> list[str]:
          ("selfdrive", "car", "epl_speed_limit_cruise.py")),
         (("src", "features", "cruise", "accel_profile.py"),
          ("selfdrive", "controls", "lib", "epl_accel_profile.py")),
+        (("src", "features", "cruise", "curve_control.py"),
+         ("selfdrive", "controls", "lib", "epl_curve_control.py")),
     ]
     for src_rel, dst_rel in pairs:
         src = os.path.join(REPO, *src_rel)
@@ -1635,6 +1642,80 @@ def copy_p2(tree: str, check_only: bool = False) -> list[str]:
                 shutil.copyfile(src, dst)
             out.append(f"copied       {rel}")
     return out
+
+
+def patch_latcontrol_curve_centering(tree: str, check_only: bool = False) -> list[tuple[str, str]]:
+    """latcontrol_torque.py：弯道居中增强（默认关闭 = 增益 1.0，逐位不变）。"""
+    name = "selfdrive/controls/lib/latcontrol_torque.py (curve centering)"
+    if SUB:
+        return [(name, MODELS_SKIP)]
+    path = tpath(tree, "selfdrive", "controls", "lib", "latcontrol_torque.py")
+    src = read(path)
+    if "epl_curve_centering_gain" in src:
+        return [(name, "already wired")]
+    import_anchor = "from openpilot.common.pid import PIDController"
+    if import_anchor not in src:
+        raise SystemExit("latcontrol_torque.py: PIDController import anchor not found")
+    src = src.replace(
+        import_anchor,
+        import_anchor + "\nfrom openpilot.selfdrive.controls.lib.epl_curve_control import "
+                       "epl_curve_centering_gain, boost_feedback as epl_boost_feedback  "
+                       "# EPL curve control",
+        1,
+    )
+    anchor = (
+        "      output_lataccel = self.pid.update(pid_log.error, speed=CS.vEgo, feedforward=ff, freeze_integrator=freeze_integrator)\n"
+        "      output_torque = self.torque_from_lateral_accel(output_lataccel, self.torque_params)"
+    )
+    if anchor not in src:
+        raise SystemExit("latcontrol_torque.py: pid.update anchor not found")
+    replacement = (
+        "      output_lataccel = self.pid.update(pid_log.error, speed=CS.vEgo, feedforward=ff, freeze_integrator=freeze_integrator)\n"
+        "      # EPL curve centering: 弯道里放大反馈项（默认关闭时增益 1.0，不改变输出）\n"
+        "      epl_gain = epl_curve_centering_gain(self, desired_curvature)\n"
+        "      if epl_gain != 1.0:\n"
+        "        output_lataccel = epl_boost_feedback(output_lataccel, self.pid.f, epl_gain,\n"
+        "                                             self.pid.pos_limit, self.pid.neg_limit)\n"
+        "      output_torque = self.torque_from_lateral_accel(output_lataccel, self.torque_params)"
+    )
+    src = src.replace(anchor, replacement, 1)
+    if not check_only:
+        write(path, src)
+    return [(name, "patched")]
+
+
+def patch_longitudinal_planner_curve(tree: str, check_only: bool = False) -> list[tuple[str, str]]:
+    """longitudinal_planner.py：弯道减速倍数（默认关闭 = 不改 v_cruise）。"""
+    name = "selfdrive/controls/lib/longitudinal_planner.py (curve speed)"
+    if SUB:
+        return [(name, MODELS_SKIP)]
+    path = tpath(tree, "selfdrive", "controls", "lib", "longitudinal_planner.py")
+    src = read(path)
+    if "epl_curve_speed_cap_kph" in src:
+        return [(name, "already wired")]
+    import_anchor = "from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET"
+    if import_anchor not in src:
+        raise SystemExit("longitudinal_planner.py: cruise import anchor not found")
+    src = src.replace(
+        import_anchor,
+        import_anchor + "\nfrom openpilot.selfdrive.controls.lib.epl_curve_control import "
+                       "epl_curve_speed_cap_kph  # EPL curve control",
+        1,
+    )
+    anchor = "    prev_accel_constraint = not (reset_state or sm['carState'].standstill)\n"
+    if anchor not in src:
+        raise SystemExit("longitudinal_planner.py: prev_accel_constraint anchor not found")
+    block = (
+        "    # EPL curve speed: 弯道减速倍数（默认关闭时 cap=0，不改 v_cruise）\n"
+        "    if not reset_state:\n"
+        "      epl_cap_kph = epl_curve_speed_cap_kph(self, sm['modelV2'].action.desiredCurvature)\n"
+        "      if epl_cap_kph > 0:\n"
+        "        v_cruise = min(v_cruise, epl_cap_kph * CV.KPH_TO_MS)\n"
+    )
+    src = src.replace(anchor, anchor + block, 1)
+    if not check_only:
+        write(path, src)
+    return [(name, "patched")]
 
 
 def patch_longcontrol_accel_profile(tree: str, check_only: bool = False) -> list[tuple[str, str]]:
@@ -1909,7 +1990,9 @@ def main() -> int:
     ] + ui_results + model_results + patch_modeld_alc_edges(tree, args.check) \
       + patch_cruise_acc_step(tree, args.check) + patch_modeld_lane_offset(tree, args.check) \
       + patch_card_speed_limit_cruise(tree, args.check) \
-      + patch_longcontrol_accel_profile(tree, args.check)
+      + patch_longcontrol_accel_profile(tree, args.check) \
+      + patch_latcontrol_curve_centering(tree, args.check) \
+      + patch_longitudinal_planner_curve(tree, args.check)
     copies = (copy_mads(tree, args.check) + copy_telemetry(tree, args.check)
               + copy_collector(tree, args.check) + copy_calib(tree, args.check)
               + copy_p1(tree, args.check) + copy_p2(tree, args.check))
