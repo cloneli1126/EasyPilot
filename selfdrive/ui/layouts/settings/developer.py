@@ -9,6 +9,7 @@ from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.multilang import tr, tr_noop
 from openpilot.system.ui.widgets import DialogResult
 from openpilot.selfdrive.ui.crash_logs import crash_log_dialog_html, crash_log_count
+from openpilot.selfdrive.ui.external_storage import ExternalStorageManager
 from openpilot.selfdrive.ui.epl_visual_settings import (
   PARAM_SHOW_ADVANCED_CONTROLS, PARAM_STEER_LIMIT_REPORT, PARAM_STEER_LIMIT_ROUNDS,
   PARAM_STEER_LIMIT_TEST, PARAM_TUNING_CURVE_MODE, STEER_LIMIT_ROUNDS_DEFAULT,
@@ -43,6 +44,8 @@ DESCRIPTIONS = {
   'steer_rounds': tr_noop("转向极限测试需要完成的轮数（左右各到达一次 ±180° 记一轮）。"),
   'steer_report': tr_noop("最近一次转向极限测试生成的文字报告；尚未完成时显示「无」。"),
   'error_logs': tr_noop("查看设备 /var/crash 下的错误日志列表与最新文件开头；只读，不修改文件。"),
+  'external_storage': tr_noop("辅助口外部存储：插入标有 openpilot 的 ext4 U 盘后可挂载到 /mnt/external_realdata；"
+                              "格式化会清空驱动器，仅停车时可用。"),
 }
 
 TUNING_LABELS = ("关闭", "横向加速度", "曲率")
@@ -104,6 +107,16 @@ class DeveloperLayout(Widget):
     )
     self._on_enable_ui_debug(self._params.get_bool("ShowDebugInfo"))
 
+    # ---- EPL P2-8 外部存储入口（C3-D07；默认无驱动器，无操作）----
+    self._external_storage = ExternalStorageManager()
+    self._external_storage_item = button_item(
+      lambda: tr("外部存储"),
+      lambda: tr(self._external_storage.button_text()),
+      description=lambda: tr(self._external_storage.description()) or tr(DESCRIPTIONS["external_storage"]),
+      callback=self._on_external_storage,
+      enabled=ui_state.is_offroad,
+    )
+
     # ---- EPL P2-7 调试增强（默认全部关闭/隐藏）----
     self._advanced_toggle = toggle_item(
       lambda: tr("显示高级控制"),
@@ -162,6 +175,7 @@ class DeveloperLayout(Widget):
       self._joystick_toggle,
       self._long_maneuver_toggle,
       self._alpha_long_toggle,
+      self._external_storage_item,
       self._ui_debug_toggle,
       self._advanced_toggle,
       self._tuning_mode,
@@ -179,6 +193,7 @@ class DeveloperLayout(Widget):
 
   def show_event(self):
     self._scroller.show_event()
+    self._external_storage.refresh()
     self._update_toggles()
 
   def _int_param(self, key: str, default: int = 0) -> int:
@@ -335,3 +350,23 @@ class DeveloperLayout(Widget):
       content = "<b>错误日志</b><br><br>读取失败"
     dlg = ConfirmDialog(content, tr("关闭"), cancel_text="", rich=True)
     gui_app.set_modal_overlay(dlg, callback=lambda result: None)
+
+  @staticmethod
+  def _is_offroad_now() -> bool:
+    value = getattr(ui_state, "is_offroad", False)
+    return bool(value() if callable(value) else value)
+
+  def _on_external_storage(self):
+    if not self._is_offroad_now():
+      return
+    action = self._external_storage.action()
+    if action == "format":
+      content = ("<h1>格式化外部存储</h1><br>"
+                 "<p>将清空辅助口 U 盘的全部数据，并创建带 openpilot 标签的 ext4 分区。<br>"
+                 "只在确认盘内没有需要保留的数据时继续。</p>")
+      dlg = ConfirmDialog(content, tr("格式化"), rich=True)
+      gui_app.set_modal_overlay(
+        dlg,
+        callback=lambda result: (self._external_storage.confirm_format()
+                                 if result == DialogResult.CONFIRM else None),
+      )
