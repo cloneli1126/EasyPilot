@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>EasyPilot UI 预览 · 1080×540</title>
+<title>EasyPilot 已实现功能效果图 · 1080×540</title>
 <link rel="stylesheet" href="tokens.css">
 <style>
 /* ---------- 预览外壳（不属于 UI 设计本身） ---------- */
@@ -21,67 +21,145 @@ body{
   display:flex;align-items:center;justify-content:center;overflow:hidden;
   -webkit-font-smoothing:antialiased;
 }
-.app{display:flex;flex-direction:column;gap:14px;align-items:center;transform-origin:center center}
-.toolbar{width:1080px;display:flex;align-items:center;gap:16px}
-.brand{font-size:13px;font-weight:600;letter-spacing:.04em;color:var(--c-text-secondary)}
+.app{display:flex;flex-direction:column;gap:12px;align-items:center;transform-origin:center center}
+.toolbar{width:1080px;display:flex;align-items:center;gap:10px}
+.brand{font-size:12.5px;font-weight:600;letter-spacing:.03em;color:var(--c-text-secondary);white-space:nowrap}
 .brand em{font-style:normal;color:var(--c-text-tertiary);font-weight:400;margin-left:8px;letter-spacing:0}
-.tabs{display:flex;gap:4px;padding:4px;border-radius:var(--radius-pill);background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.07)}
-.tabs button{border:0;background:transparent;color:var(--c-text-secondary);font:inherit;font-size:12.5px;font-weight:600;
-  padding:6px 16px;border-radius:var(--radius-pill);cursor:pointer;transition:color var(--dur-standard) var(--ease-standard)}
+.tabs{display:flex;gap:3px;padding:3px;border-radius:var(--radius-pill);background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.07)}
+.tabs button{border:0;background:transparent;color:var(--c-text-secondary);font:inherit;font-size:12px;font-weight:600;
+  padding:5px 14px;border-radius:var(--radius-pill);cursor:pointer;transition:color var(--dur-standard) var(--ease-standard)}
 .tabs button.on{background:rgba(255,255,255,.12);color:var(--c-text-primary)}
-.fps{margin-left:auto;font-size:12px;color:var(--c-text-tertiary);font-family:var(--font-mono),monospace;display:flex;align-items:center;gap:7px}
+.scenarios{display:flex;gap:4px;margin-left:2px}
+.scenarios button{border:1px solid transparent;background:rgba(255,255,255,.04);color:var(--c-text-tertiary);font:inherit;
+  font-size:10.5px;font-weight:600;padding:4px 8px;border-radius:999px;cursor:pointer;white-space:nowrap;
+  transition:background var(--dur-standard) var(--ease-standard),color var(--dur-standard) var(--ease-standard)}
+.scenarios button:hover{background:rgba(255,255,255,.08);color:var(--c-text-secondary)}
+.scenarios button.on{background:rgba(77,163,255,.18);color:#cfe6ff;border-color:rgba(77,163,255,.42)}
+.fps{margin-left:auto;font-size:11.5px;color:var(--c-text-tertiary);font-family:var(--font-mono),monospace;display:flex;align-items:center;gap:6px;white-space:nowrap}
 .fps i{width:6px;height:6px;border-radius:50%;background:var(--c-accent-success);box-shadow:0 0 8px var(--c-accent-success)}
 .fps b{color:var(--c-text-secondary);font-weight:500}
 .bezel{padding:10px;border-radius:30px;background:linear-gradient(180deg,#20252d,#0d0f13);
   box-shadow:0 40px 100px rgba(0,0,0,.65),inset 0 0 0 1px rgba(255,255,255,.08)}
 .screen{position:relative;width:1080px;height:540px;border-radius:20px;overflow:hidden;background:var(--c-bg-base);isolation:isolate}
 .screen.hide{display:none}
-.foot{font-size:12px;color:var(--c-text-tertiary)}
-kbd{font-family:var(--font-mono),monospace;font-size:11px;padding:1px 5px;border-radius:5px;background:rgba(255,255,255,.08);color:var(--c-text-secondary)}
+.foot{font-size:11px;color:var(--c-text-tertiary);white-space:nowrap}
+kbd{font-family:var(--font-mono),monospace;font-size:10.5px;padding:1px 5px;border-radius:5px;background:rgba(255,255,255,.08);color:var(--c-text-secondary)}
 
 /* ---------- 通用玻璃 ---------- */
-/* --glass-fill / --glass-fill-strong / --glass-blur-k 由设置页在运行时改写 */
-:root{--glass-fill:var(--c-glass-fill);--glass-fill-strong:var(--c-glass-fill-strong);--glass-blur-k:1}
+:root{--glass-fill:var(--c-glass-fill);--glass-fill-strong:var(--c-glass-fill-strong)}
 .glass{
   background:var(--glass-fill);
-  -webkit-backdrop-filter:blur(calc(var(--blur-md) * var(--glass-blur-k))) saturate(150%);
-  backdrop-filter:blur(calc(var(--blur-md) * var(--glass-blur-k))) saturate(150%);
+  -webkit-backdrop-filter:blur(var(--blur-md)) saturate(150%);
+  backdrop-filter:blur(var(--blur-md)) saturate(150%);
   border:1px solid var(--c-glass-stroke);
   box-shadow:var(--shadow-glass);
 }
-.pill{display:inline-flex;align-items:center;gap:8px;height:34px;padding:0 13px;border-radius:var(--radius-pill);
-  font-size:var(--fs-caption);font-weight:600;color:var(--c-text-primary);white-space:nowrap}
-.pill .dot{width:7px;height:7px;border-radius:50%;background:currentColor;box-shadow:0 0 9px currentColor;flex:none}
+.pill{display:inline-flex;align-items:center;gap:7px;height:30px;padding:0 11px;border-radius:var(--radius-pill);
+  font-size:11.5px;font-weight:600;color:var(--c-text-primary);white-space:nowrap}
+.pill .dot{width:6px;height:6px;border-radius:50%;background:currentColor;box-shadow:0 0 9px currentColor;flex:none}
 .pill.ok{color:var(--c-accent-success)}
-.pill.ok span.t{color:var(--c-text-primary)}
 .pill.nav{color:var(--c-accent-nav)}
 .pill.dim{color:var(--c-text-tertiary);font-weight:500}
 .pill.ghost{background:var(--glass-fill)}
+.pill b{font-weight:700;font-variant-numeric:tabular-nums}
 
 /* ---------- 行车页 ---------- */
 #road{position:absolute;inset:0;width:100%;height:100%;display:block}
 .vignette{position:absolute;inset:0;pointer-events:none;
   background:radial-gradient(120% 85% at 50% 42%,transparent 40%,rgba(0,0,0,.55) 100%)}
-.hud-top{position:absolute;left:20px;right:20px;top:18px;display:flex;align-items:center;gap:8px;z-index:3}
+.hud-top{position:absolute;left:18px;right:18px;top:16px;display:flex;align-items:center;gap:7px;z-index:3}
 .hud-top .spacer{flex:1}
 .clock{font-variant-numeric:tabular-nums}
 
-.navcard{position:absolute;left:20px;bottom:20px;width:276px;padding:14px 16px 13px;border-radius:var(--radius-lg);z-index:3;
-  -webkit-backdrop-filter:blur(calc(var(--blur-lg) * var(--glass-blur-k))) saturate(150%);backdrop-filter:blur(calc(var(--blur-lg) * var(--glass-blur-k))) saturate(150%)}
+/* 转向灯箭头（顶部居中，约 1.4 Hz 闪烁） */
+.turn-arrow{position:absolute;top:50px;z-index:4;display:none;filter:drop-shadow(0 0 10px rgba(61,220,151,.7))}
+.turn-arrow.left{left:calc(50% - 78px)}
+.turn-arrow.right{left:calc(50% + 32px)}
+#sc-onroad[data-scenario="lanechange"] .turn-arrow.left,
+#sc-onroad[data-scenario="blindspot"] .turn-arrow.left{display:block;animation:blink 0.7s steps(1,end) infinite}
+@keyframes blink{0%,64%{opacity:1}65%,100%{opacity:.12}}
+
+/* MADS / ALC 功能角标 */
+.chips{position:absolute;left:28px;top:158px;display:flex;flex-direction:column;gap:7px;z-index:4}
+.hud-chip{display:flex;align-items:center;height:32px;padding:0 13px;border-radius:var(--radius-pill);
+  font-size:13px;font-weight:600;letter-spacing:.02em;color:var(--c-text-primary);
+  background:rgba(11,13,16,.62);border:1px solid rgba(255,255,255,.15);
+  -webkit-backdrop-filter:blur(var(--blur-lg)) saturate(140%);backdrop-filter:blur(var(--blur-lg)) saturate(140%)}
+.hud-chip.ok{color:var(--c-accent-success)}
+.hud-chip.info{color:var(--c-accent-info)}
+.hud-chip.warn{color:var(--c-accent-warning)}
+.hud-chip[hidden]{display:none}
+
+/* 盲点警示竖条 */
+.blindbar{position:absolute;top:50%;width:14px;height:140px;margin-top:-70px;border-radius:10px;z-index:4;display:none;
+  background:var(--c-accent-warning);box-shadow:0 0 26px rgba(255,176,32,.75);animation:bsPulse 1.15s ease-in-out infinite}
+.blindbar.left{left:16px}
+.blindbar.right{right:16px}
+#sc-onroad[data-scenario="blindspot"] .blindbar.left{display:block}
+@keyframes bsPulse{0%,100%{opacity:.72}50%{opacity:1}}
+
+/* 前车数据胶囊 / 静止计时 / 校准进度 */
+.lead-capsule{position:absolute;left:50%;top:258px;transform:translateX(-50%);z-index:4;
+  padding:4px 10px;border-radius:999px;font-size:10.5px;font-weight:600;color:var(--c-text-secondary);
+  background:rgba(11,13,16,.8);border:1px solid rgba(255,255,255,.16);white-space:nowrap;
+  -webkit-backdrop-filter:blur(var(--blur-sm));backdrop-filter:blur(var(--blur-sm))}
+.lead-capsule b{color:var(--c-text-primary);font-weight:600}
+.lead-capsule i{font-style:normal;color:var(--c-text-tertiary);margin:0 5px}
+#sc-onroad[data-scenario="standstill"] .lead-capsule,
+#sc-onroad[data-scenario="calib"] .lead-capsule,
+#sc-onroad[data-scenario="tuning"] .lead-capsule{display:none}
+
+.standstill-pill,.calib-pill,.lead-start{position:absolute;left:50%;transform:translateX(-50%);z-index:5;
+  display:none;align-items:center;border-radius:999px;white-space:nowrap;
+  background:rgba(11,13,16,.82);-webkit-backdrop-filter:blur(var(--blur-sm));backdrop-filter:blur(var(--blur-sm))}
+.standstill-pill{right:34px;left:auto;transform:none;bottom:202px;padding:4px 11px;font-size:11px;font-weight:600;
+  border:1px solid rgba(255,255,255,.16);color:var(--c-text-primary)}
+#sc-onroad[data-scenario="standstill"] .standstill-pill{display:inline-flex}
+
+.lead-start{top:104px;padding:8px 18px;font-size:15px;font-weight:700;color:var(--c-accent-warning);
+  border:2px solid rgba(255,176,32,.8);box-shadow:0 0 26px rgba(255,176,32,.22)}
+#sc-onroad[data-scenario="standstill"] .lead-start{display:inline-flex}
+
+.calib-pill{top:150px;padding:7px 16px;font-size:13px;font-weight:600;color:var(--c-text-primary);
+  border:1.5px solid rgba(255,176,32,.7)}
+#sc-onroad[data-scenario="calib"] .calib-pill{display:inline-flex}
+
+.dev-ui{position:absolute;right:16px;top:58px;z-index:4;display:none;flex-direction:column;align-items:flex-end;gap:2px;
+  font-family:var(--font-mono),monospace;font-size:10px;color:rgba(242,244,247,.78);text-align:right;
+  text-shadow:0 1px 4px rgba(0,0,0,.8)}
+.dev-ui b{color:var(--c-accent-success);font-weight:500}
+#sc-onroad[data-scenario="calib"] .dev-ui{display:flex}
+
+.navcard{position:absolute;left:20px;bottom:20px;width:270px;padding:13px 15px 12px;border-radius:var(--radius-lg);z-index:3}
 .navcard .turn{display:flex;align-items:center;gap:10px}
-.navcard .turn .ico{width:34px;height:34px;border-radius:11px;display:grid;place-items:center;
+.navcard .turn .ico{width:32px;height:32px;border-radius:10px;display:grid;place-items:center;
   background:rgba(139,124,255,.16);color:var(--c-accent-nav);flex:none}
-.navcard .turn b{font-size:19px;font-weight:600;letter-spacing:.01em}
-.navcard .turn small{display:block;font-size:11.5px;color:var(--c-text-tertiary);margin-top:1px}
-.navcard .bar{height:3px;border-radius:3px;background:rgba(255,255,255,.10);margin-top:12px;overflow:hidden}
+.navcard .turn b{font-size:18px;font-weight:600;letter-spacing:.01em}
+.navcard .turn small{display:block;font-size:11px;color:var(--c-text-tertiary);margin-top:1px}
+.navcard .bar{height:3px;border-radius:3px;background:rgba(255,255,255,.10);margin-top:10px;overflow:hidden}
 .navcard .bar i{display:block;height:100%;width:38%;border-radius:3px;background:var(--c-accent-nav);
   box-shadow:0 0 10px var(--c-accent-nav)}
-.navcard .meta{display:flex;justify-content:space-between;margin-top:8px;font-size:11px;color:var(--c-text-tertiary)}
+.navcard .meta{display:flex;justify-content:space-between;margin-top:7px;font-size:10.5px;color:var(--c-text-tertiary)}
 .navcard .meta b{color:var(--c-text-secondary);font-weight:600}
+.navcard .off{font-style:normal;color:var(--c-accent-success);font-weight:600;font-size:10px}
+#sc-onroad[data-scenario="tuning"] .navcard{display:none}
+
+/* 调参曲线小面板（左下，对应 hud_renderer_010._draw_tuning_curve） */
+.tuning-card{position:absolute;left:20px;bottom:20px;width:236px;height:132px;padding:10px 11px;border-radius:16px;z-index:3;display:none;
+  -webkit-backdrop-filter:blur(var(--blur-lg)) saturate(140%);backdrop-filter:blur(var(--blur-lg)) saturate(140%)}
+#sc-onroad[data-scenario="tuning"] .tuning-card{display:block}
+.tuning-card .t-head{display:flex;align-items:center;justify-content:space-between;font-size:10.5px;font-weight:600;color:var(--c-text-primary)}
+.tuning-card .legend{display:flex;align-items:center;gap:4px;font-size:9.5px;color:var(--c-text-tertiary);font-weight:500}
+.tuning-card .legend i{width:7px;height:2px;border-radius:2px;display:inline-block;margin-left:4px}
+.tuning-card .legend i.exp{background:var(--c-accent-warning)}
+.tuning-card .legend i.act{background:var(--c-accent-success)}
+.tuning-card svg{display:block;width:100%;height:88px;margin-top:4px;overflow:visible}
+.tuning-card .grid{stroke:rgba(255,255,255,.14);stroke-width:1;stroke-dasharray:2 3}
+.tuning-card .curve-exp{fill:none;stroke:var(--c-accent-warning);stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
+.tuning-card .curve-act{fill:none;stroke:var(--c-accent-success);stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
 
 .speedwrap{position:absolute;right:20px;bottom:18px;display:flex;align-items:flex-end;gap:16px;z-index:3}
 .speedring{position:relative;width:176px;height:176px;display:grid;place-items:center}
-/* 环底柔化：避免路面高光线穿过数字 */
 .speedring::before{content:"";position:absolute;inset:-8px;border-radius:50%;pointer-events:none;z-index:0;
   background:radial-gradient(closest-side,rgba(11,13,16,.66) 52%,rgba(11,13,16,.28) 78%,rgba(11,13,16,0) 100%)}
 .speedring svg{position:absolute;inset:0;transform:rotate(-90deg);z-index:1;filter:drop-shadow(0 0 18px rgba(77,163,255,.28))}
@@ -91,183 +169,243 @@ kbd{font-family:var(--font-mono),monospace;font-size:11px;padding:1px 5px;border
 .speedring .num{position:relative;z-index:2;text-align:center;line-height:.92}
 .speedring .num b{display:block;font-size:66px;font-weight:700;letter-spacing:-.03em;
   font-variant-numeric:tabular-nums;text-shadow:0 2px 24px rgba(0,0,0,.5)}
-.speedring .num small{display:block;font-size:11.5px;color:var(--c-text-tertiary);letter-spacing:.14em;margin-top:5px}
+.speedring .num small{display:block;font-size:11px;color:var(--c-text-tertiary);letter-spacing:.14em;margin-top:5px}
 .speedring .limit{position:absolute;top:-4px;right:-10px;width:38px;height:38px;border-radius:50%;
-  display:grid;place-items:center;font-size:14px;font-weight:700;
+  display:grid;place-items:center;font-size:14px;font-weight:700;z-index:3;
   background:rgba(255,255,255,.94);color:#111;border:3px solid var(--c-accent-danger);
-  box-shadow:0 4px 14px rgba(0,0,0,.5)}
-
-.alert{position:absolute;left:50%;top:70px;transform:translate(-50%,-14px);opacity:0;z-index:4;
-  display:flex;align-items:center;gap:10px;height:40px;padding:0 16px 0 12px;border-radius:var(--radius-pill);
-  font-size:13.5px;font-weight:600;color:var(--c-text-primary);
-  transition:opacity var(--dur-page) var(--ease-enter),transform var(--dur-page) var(--ease-enter)}
-.alert.show{opacity:1;transform:translate(-50%,0)}
-.alert .ico{width:22px;height:22px;border-radius:50%;display:grid;place-items:center;
-  background:rgba(255,176,32,.18);color:var(--c-accent-warning)}
-
-/* 功能角标：对应 selfdrive/ui/onroad/epl_chip.py（实机 2160 宽，预览半尺寸） */
-.chips{position:absolute;left:30px;top:160px;display:flex;flex-direction:column;gap:6px;z-index:3}
-.chip{display:flex;align-items:center;height:37px;padding:0 14px;border-radius:var(--radius-pill);
-  font-size:19px;font-weight:600;letter-spacing:.02em;color:var(--c-text-primary);
-  background:rgba(11,13,16,.59);border:1px solid rgba(255,255,255,.14);
-  -webkit-backdrop-filter:blur(calc(var(--blur-lg) * var(--glass-blur-k))) saturate(140%);
-  backdrop-filter:blur(calc(var(--blur-lg) * var(--glass-blur-k))) saturate(140%)}
-.chip.ok{color:var(--c-accent-ok,#3DDC97)}
-.chip.info{color:var(--c-accent-nav,#4DA3FF)}
-.chip.warn{color:var(--c-accent-warning,#FFB020)}
-.chip[hidden]{display:none}
+  box-shadow:0 4px 14px rgba(0,0,0,.5);transition:background var(--dur-standard),color var(--dur-standard)}
+#sc-onroad[data-scenario="overspeed"] .limit{background:var(--c-accent-danger);color:#fff;border-color:#fff;
+  animation:limitPulse .8s ease-in-out infinite}
+@keyframes limitPulse{0%,100%{box-shadow:0 0 0 0 rgba(255,90,95,.55),0 4px 14px rgba(0,0,0,.5)}50%{box-shadow:0 0 0 9px rgba(255,90,95,0),0 4px 14px rgba(0,0,0,.5)}}
 
 /* ---------- 设置页 ---------- */
 #sc-settings{background:var(--c-bg-base)}
-.bg-art{position:absolute;inset:-15%;pointer-events:none;filter:blur(58px);opacity:.95}
+.bg-art{position:absolute;inset:-15%;pointer-events:none;filter:blur(58px);opacity:.92}
 .blob{position:absolute;border-radius:50%;will-change:transform}
-.blob.a{width:600px;height:600px;left:-80px;top:-180px;background:rgba(77,163,255,.50);animation:drift1 26s ease-in-out infinite}
-.blob.b{width:520px;height:520px;right:40px;bottom:-180px;background:rgba(139,124,255,.46);animation:drift2 32s ease-in-out infinite}
-.blob.c{width:380px;height:380px;right:300px;top:-60px;background:rgba(61,220,151,.26);animation:drift1 38s ease-in-out infinite reverse}
+.blob.a{width:600px;height:600px;left:-80px;top:-180px;background:rgba(77,163,255,.42);animation:drift1 26s ease-in-out infinite}
+.blob.b{width:520px;height:520px;right:40px;bottom:-180px;background:rgba(139,124,255,.38);animation:drift2 32s ease-in-out infinite}
+.blob.c{width:380px;height:380px;right:300px;top:-60px;background:rgba(61,220,151,.20);animation:drift1 38s ease-in-out infinite reverse}
 @keyframes drift1{0%,100%{transform:translate3d(0,0,0)}50%{transform:translate3d(60px,40px,0)}}
 @keyframes drift2{0%,100%{transform:translate3d(0,0,0)}50%{transform:translate3d(-70px,-30px,0)}}
 
-.rail{position:absolute;left:16px;top:16px;bottom:16px;width:186px;border-radius:var(--radius-lg);
-  padding:12px 10px;display:flex;flex-direction:column;gap:2px;z-index:2;
-  -webkit-backdrop-filter:blur(calc(var(--blur-lg) * var(--glass-blur-k))) saturate(160%);backdrop-filter:blur(calc(var(--blur-lg) * var(--glass-blur-k))) saturate(160%)}
-.rail .logo{display:flex;align-items:center;gap:10px;padding:8px 10px 14px}
-.rail .logo .mark{width:26px;height:26px;border-radius:8px;overflow:hidden;
+.rail{position:absolute;left:14px;top:14px;bottom:14px;width:214px;border-radius:var(--radius-lg);
+  padding:10px 8px 8px;display:flex;flex-direction:column;gap:1px;z-index:2;
+  background:rgba(11,13,16,.82);
+  -webkit-backdrop-filter:blur(var(--blur-lg)) saturate(150%);backdrop-filter:blur(var(--blur-lg)) saturate(150%)}
+.rail .logo{display:flex;align-items:center;gap:9px;padding:5px 8px 9px}
+.rail .logo .mark{width:26px;height:26px;border-radius:8px;overflow:hidden;flex:none;
   box-shadow:0 4px 14px rgba(77,163,255,.35);display:grid;place-items:center}
 .rail .logo .mark img{width:100%;height:100%;display:block}
-.rail .logo b{font-size:13.5px;font-weight:600;letter-spacing:.02em}
-.rail .logo small{display:block;font-size:10px;color:var(--c-text-tertiary);letter-spacing:.06em}
-.rail button{display:flex;align-items:center;gap:11px;height:42px;padding:0 11px;border:0;border-radius:12px;
-  background:transparent;color:var(--c-text-secondary);font:inherit;font-size:14px;font-weight:500;
-  cursor:pointer;transition:background var(--dur-standard) var(--ease-standard),color var(--dur-standard) var(--ease-standard);text-align:left}
-.rail button svg{width:18px;height:18px;flex:none;opacity:.85}
-.rail button:hover{background:rgba(255,255,255,.05)}
-.rail button.on{background:rgba(255,255,255,.11);color:var(--c-text-primary);box-shadow:inset 0 1px 0 rgba(255,255,255,.10)}
-.rail button.on svg{opacity:1;color:var(--c-accent-info)}
-.rail .ver{margin-top:auto;padding:10px 10px 4px;font-size:10.5px;line-height:1.5;color:var(--c-text-tertiary)}
+.rail .logo b{font-size:13px;font-weight:600;letter-spacing:.02em}
+.rail .logo small{display:block;font-size:9.5px;color:var(--c-text-tertiary);letter-spacing:.05em}
+.rail .nav-btn{display:flex;align-items:center;gap:9px;height:33px;padding:0 9px;border:0;border-radius:10px;
+  background:transparent;color:var(--c-text-secondary);font:inherit;font-size:12.5px;font-weight:500;
+  cursor:pointer;transition:background var(--dur-standard) var(--ease-standard),color var(--dur-standard) var(--ease-standard);text-align:left;width:100%}
+.rail .nav-btn svg{width:16px;height:16px;flex:none;opacity:.8}
+.rail .nav-btn:hover{background:rgba(255,255,255,.05)}
+.rail .nav-btn.on{background:rgba(255,255,255,.11);color:var(--c-text-primary);box-shadow:inset 0 1px 0 rgba(255,255,255,.10)}
+.rail .nav-btn.on svg{opacity:1;color:var(--c-accent-info)}
+.rail .nav-btn .cnt{margin-left:auto;font-family:var(--font-mono),monospace;font-size:9px;color:var(--c-text-tertiary);opacity:.8}
+.rail .ver{margin-top:auto;padding:8px 8px 2px;font-size:9.5px;line-height:1.5;color:var(--c-text-tertiary)}
+.rail .ver b{display:block;color:var(--c-text-secondary);font-weight:500;font-size:10px}
 
-.content{position:absolute;left:214px;right:0;top:0;bottom:0;padding:22px 26px 34px 6px;overflow-y:auto;z-index:2;
-  -webkit-mask-image:linear-gradient(180deg,#000 0,#000 calc(100% - 26px),transparent 100%);
-  mask-image:linear-gradient(180deg,#000 0,#000 calc(100% - 26px),transparent 100%)}
+.content{position:absolute;left:238px;right:0;top:0;bottom:0;padding:16px 22px 30px 4px;overflow-y:auto;z-index:2;
+  -webkit-mask-image:linear-gradient(180deg,#000 0,#000 calc(100% - 24px),transparent 100%);
+  mask-image:linear-gradient(180deg,#000 0,#000 calc(100% - 24px),transparent 100%)}
 .content::-webkit-scrollbar{width:0}
-.h1row{display:flex;align-items:center;gap:12px;margin:0 0 4px 4px}
-.h1row h1{font-size:26px;font-weight:600;letter-spacing:-.01em}
-.h1row .status{margin-left:auto;display:flex;align-items:center;gap:7px;font-size:12px;color:var(--c-text-secondary)}
+.panel{display:none}
+.panel.active{display:block}
+.h1row{display:flex;align-items:center;gap:10px;margin:0 0 2px 4px}
+.h1row h1{font-size:23px;font-weight:600;letter-spacing:-.01em}
+.h1row .status{margin-left:auto;display:flex;align-items:center;gap:6px;font-size:11px;color:var(--c-text-secondary)}
 .h1row .status i{width:6px;height:6px;border-radius:50%;background:var(--c-accent-success);box-shadow:0 0 8px var(--c-accent-success)}
-.sub{margin:0 0 6px 4px;font-size:12.5px;color:var(--c-text-tertiary)}
+.sub{margin:0 0 4px 4px;font-size:11px;color:var(--c-text-tertiary);line-height:1.45}
 
-.sec-title{font-size:12px;font-weight:500;letter-spacing:.02em;color:var(--c-text-tertiary);margin:18px 0 8px 6px}
-.card{border-radius:var(--radius-lg);overflow:hidden}
-.row{display:flex;align-items:center;gap:16px;padding:11px 16px;min-height:54px}
+.sec-title{display:flex;align-items:center;justify-content:space-between;font-size:11px;font-weight:500;letter-spacing:.02em;
+  color:var(--c-text-tertiary);margin:13px 0 6px 6px}
+.sec-title .hint{font-size:9.5px;color:var(--c-text-tertiary);opacity:.72;font-weight:400;letter-spacing:0}
+.card{border-radius:20px;overflow:hidden}
+.row{display:flex;align-items:center;gap:12px;padding:8px 14px;min-height:46px}
 .row+.row{border-top:1px solid rgba(255,255,255,.055)}
-.row .txt{min-width:0}
-.row .txt b{display:block;font-size:14.5px;font-weight:500;letter-spacing:.005em}
-.row .txt span{display:block;font-size:12px;color:var(--c-text-tertiary);margin-top:2px}
-.row .ctrl{margin-left:auto;display:flex;align-items:center;gap:10px;flex:none}
+.row .txt{min-width:0;flex:1}
+.row .txt b{display:block;font-size:13px;font-weight:500;letter-spacing:.005em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .txt span{display:block;font-size:10.5px;color:var(--c-text-tertiary);margin-top:2px;line-height:1.35;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .ctrl{margin-left:auto;display:flex;align-items:center;gap:8px;flex:none}
+.row.muted{opacity:.42}
+.row.muted .ctrl{pointer-events:none}
+.row.clickable{cursor:pointer}
+.row.clickable:hover{background:rgba(255,255,255,.03)}
 
-.switch{width:46px;height:27px;border-radius:999px;border:0;background:rgba(255,255,255,.15);
-  position:relative;cursor:pointer;flex:none;
-  transition:background var(--dur-standard) var(--ease-standard)}
-.switch::after{content:"";position:absolute;left:3px;top:3px;width:21px;height:21px;border-radius:50%;
-  background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.45);
-  transition:transform var(--dur-standard) var(--ease-standard)}
+.switch{width:40px;height:23px;border-radius:999px;border:0;background:rgba(255,255,255,.15);
+  position:relative;cursor:pointer;flex:none;transition:background var(--dur-standard) var(--ease-standard)}
+.switch::after{content:"";position:absolute;left:3px;top:3px;width:17px;height:17px;border-radius:50%;
+  background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.45);transition:transform var(--dur-standard) var(--ease-standard)}
 .switch[aria-checked="true"]{background:var(--c-accent-success)}
-.switch[aria-checked="true"]::after{transform:translateX(19px)}
+.switch[aria-checked="true"]::after{transform:translateX(17px)}
 .switch:focus-visible{outline:2px solid var(--c-state-focus-ring);outline-offset:2px}
 
-.seg{display:inline-flex;padding:3px;border-radius:999px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.06)}
-.seg button{border:0;background:transparent;color:var(--c-text-secondary);font:inherit;font-size:12.5px;font-weight:500;
-  padding:5px 13px;border-radius:999px;cursor:pointer;
+.seg{display:inline-flex;padding:2px;border-radius:999px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.06)}
+.seg button{border:0;background:transparent;color:var(--c-text-secondary);font:inherit;font-size:10.5px;font-weight:500;
+  padding:4px 8px;border-radius:999px;cursor:pointer;white-space:nowrap;
   transition:background var(--dur-standard) var(--ease-standard),color var(--dur-standard) var(--ease-standard)}
 .seg button[aria-pressed="true"]{background:rgba(255,255,255,.15);color:var(--c-text-primary);
   box-shadow:inset 0 1px 0 rgba(255,255,255,.12)}
 
-.val{font-family:var(--font-mono),monospace;font-size:12.5px;color:var(--c-text-secondary);
-  min-width:52px;text-align:right;font-variant-numeric:tabular-nums}
-input[type=range]{width:172px;accent-color:var(--c-accent-info);height:22px;cursor:pointer}
-input[type=range]:focus-visible{outline:2px solid var(--c-state-focus-ring);outline-offset:4px;border-radius:6px}
-
-.chip{font-size:11px;font-weight:600;padding:3px 8px;border-radius:999px;
-  background:rgba(255,176,32,.14);color:var(--c-accent-warning);border:1px solid rgba(255,176,32,.28)}
-.chip.ok{background:rgba(61,220,151,.13);color:var(--c-accent-success);border-color:rgba(61,220,151,.26)}
-.chip.info{background:rgba(77,163,255,.13);color:var(--c-accent-info);border-color:rgba(77,163,255,.26)}
-
 .btn{border:1px solid var(--c-glass-stroke);background:rgba(255,255,255,.08);color:var(--c-text-primary);
-  font:inherit;font-size:12.5px;font-weight:600;padding:7px 14px;border-radius:11px;cursor:pointer;
+  font:inherit;font-size:11px;font-weight:600;padding:5px 11px;border-radius:9px;cursor:pointer;white-space:nowrap;
   transition:background var(--dur-instant) var(--ease-standard)}
 .btn:hover{background:rgba(255,255,255,.12)}
 .btn.danger{background:rgba(255,90,95,.13);color:var(--c-accent-danger);border-color:rgba(255,90,95,.3)}
 .btn.danger:hover{background:rgba(255,90,95,.2)}
+.btn.compact{padding:3px 9px;font-size:10px}
 
-/* 底部弹层 */
-.scrim{position:absolute;inset:0;background:var(--c-bg-scrim);opacity:0;pointer-events:none;z-index:5;
-  transition:opacity var(--dur-page) var(--ease-standard)}
-.sheet{position:absolute;left:0;right:0;bottom:0;z-index:6;padding:10px 26px 26px;border-radius:24px 24px 0 0;
-  background:var(--c-glass-sheet);
-  -webkit-backdrop-filter:blur(var(--blur-xl)) saturate(160%);backdrop-filter:blur(var(--blur-xl)) saturate(160%);
-  border-top:1px solid var(--c-glass-stroke);box-shadow:var(--shadow-sheet);
-  transform:translateY(112%);transition:transform var(--dur-page) var(--ease-standard)}
-.sheet .handle{width:38px;height:4px;border-radius:4px;background:rgba(255,255,255,.22);margin:0 auto 14px}
-.sheet h3{font-size:17px;font-weight:600;margin-bottom:4px}
-.sheet p{font-size:12.5px;color:var(--c-text-tertiary);margin-bottom:16px}
-.sheet .code{display:flex;gap:10px;align-items:center}
-.sheet .code b{font-family:var(--font-mono),monospace;font-size:30px;letter-spacing:.22em;font-weight:500}
-.sheet .qr{width:92px;height:92px;border-radius:12px;margin-left:auto;flex:none;
-  background:
-    repeating-conic-gradient(#f2f4f7 0 25%, transparent 0 50%) 0 0/11px 11px,
-    #0b0d10;border:6px solid #f2f4f7}
-.sheet .foot2{display:flex;gap:10px;margin-top:18px}
-.sheet.open{transform:none}
-.scrim.open{opacity:1;pointer-events:auto}
+.tag{font-size:9.5px;font-weight:600;padding:2px 7px;border-radius:999px;white-space:nowrap;
+  background:rgba(255,176,32,.14);color:var(--c-accent-warning);border:1px solid rgba(255,176,32,.28)}
+.tag.ok{background:rgba(61,220,151,.13);color:var(--c-accent-success);border-color:rgba(61,220,151,.26)}
+.tag.info{background:rgba(77,163,255,.13);color:var(--c-accent-info);border-color:rgba(77,163,255,.26)}
+.tag.dim{background:rgba(255,255,255,.06);color:var(--c-text-tertiary);border-color:rgba(255,255,255,.1)}
+
+.val{font-family:var(--font-mono),monospace;font-size:11px;color:var(--c-text-secondary);white-space:nowrap;font-variant-numeric:tabular-nums}
+.mono{font-family:var(--font-mono),monospace}
+.stepper{display:inline-flex;align-items:center;gap:4px}
+.stepper button{width:24px;height:24px;border-radius:7px;border:1px solid var(--c-glass-stroke);background:rgba(255,255,255,.08);
+  color:var(--c-text-primary);font:inherit;font-size:14px;line-height:1;cursor:pointer;display:grid;place-items:center}
+.stepper button:hover{background:rgba(255,255,255,.14)}
+.stepper .stepper-val{min-width:66px;text-align:center;font-family:var(--font-mono),monospace;font-size:11px;color:var(--c-text-primary);font-variant-numeric:tabular-nums}
+
+.qr{width:46px;height:46px;padding:3px;border-radius:7px;background:#f6f7f9;display:grid;
+  grid-template-columns:repeat(21,1fr);grid-template-rows:repeat(21,1fr);gap:0;box-shadow:0 2px 8px rgba(0,0,0,.35)}
+.qr i{display:block}
+.qr i.on{background:#0b0d10}
+.meter{height:4px;border-radius:4px;background:rgba(255,255,255,.1);overflow:hidden;width:120px}
+.meter i{display:block;height:100%;width:71%;border-radius:4px;background:var(--c-accent-info)}
+.note{font-size:10px;line-height:1.55;color:var(--c-text-tertiary);padding:8px 14px 10px}
+.note b{color:var(--c-text-secondary);font-weight:600}
+.note+.note{border-top:1px solid rgba(255,255,255,.055)}
+
+/* 模型列表 */
+.model-row{display:flex;align-items:center;gap:9px;padding:8px 13px;min-height:52px}
+.model-row+.model-row{border-top:1px solid rgba(255,255,255,.055)}
+.model-row .star{border:0;background:transparent;color:var(--c-text-tertiary);font-size:16px;line-height:1;cursor:pointer;padding:2px;flex:none}
+.model-row .star.on{color:var(--c-accent-warning)}
+.model-row .model-main{flex:1;min-width:0}
+.model-row .model-main b{display:block;font-size:12.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.model-row .model-main span{display:block;font-size:10px;color:var(--c-text-tertiary);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.model-row .progress{height:3px;border-radius:3px;background:rgba(255,255,255,.1);margin-top:5px;overflow:hidden}
+.model-row .progress i{display:block;height:100%;width:62%;background:var(--c-accent-info);border-radius:3px}
+.model-row .model-side{display:flex;align-items:center;gap:7px;flex:none}
+
+/* 底部弹层 / 模态 */
+.overlay{position:absolute;inset:0;z-index:30;display:flex;align-items:center;justify-content:center;padding:20px;
+  background:rgba(0,0,0,.56);-webkit-backdrop-filter:blur(7px);backdrop-filter:blur(7px);
+  opacity:0;pointer-events:none;transition:opacity var(--dur-page) var(--ease-standard)}
+.overlay.open{opacity:1;pointer-events:auto}
+.modal{width:min(680px,94%);max-height:100%;overflow-y:auto;border-radius:22px;padding:14px 16px 16px;
+  background:var(--c-glass-sheet);border:1px solid var(--c-glass-stroke);box-shadow:0 24px 80px rgba(0,0,0,.65)}
+.modal.wide{width:min(740px,96%)}
+.modal-head{display:flex;align-items:center;gap:9px;margin-bottom:8px}
+.modal-head h3{font-size:17px;font-weight:600}
+.modal-head .btn{margin-left:auto}
+.modal p.sub{margin:0 0 8px 2px;font-size:10.5px}
+.modal .card{border:1px solid rgba(255,255,255,.07);background:rgba(255,255,255,.025)}
+.log-pre{margin:8px 0 0;padding:10px 12px;border-radius:12px;background:rgba(0,0,0,.35);border:1px solid rgba(255,255,255,.07);
+  font-family:var(--font-mono),monospace;font-size:10px;line-height:1.55;color:var(--c-text-secondary);white-space:pre-wrap;word-break:break-word}
+.modal-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}
+
+.toast{position:absolute;left:50%;bottom:18px;transform:translate(-50%,8px);z-index:40;opacity:0;pointer-events:none;
+  padding:7px 14px;border-radius:999px;background:rgba(11,13,16,.92);border:1px solid rgba(255,255,255,.16);
+  font-size:11px;font-weight:600;color:var(--c-text-primary);box-shadow:0 10px 30px rgba(0,0,0,.45);
+  transition:opacity var(--dur-standard),transform var(--dur-standard);white-space:nowrap}
+.toast.show{opacity:1;transform:translate(-50%,0)}
 </style>
 </head>
 <body>
 <div class="app" id="app">
   <div class="toolbar">
-    <div class="brand">EasyPilot<em>UI Preview · 1080×540 @2x</em></div>
+    <div class="brand">EasyPilot<em>已实现功能效果图 · 2026-12-28</em></div>
     <div class="tabs" id="tabs">
       <button data-goto="onroad" class="on">行车</button>
       <button data-goto="settings">设置</button>
+    </div>
+    <div class="scenarios" id="scenarios" aria-label="行车演示情景">
+      <button data-scen="default" class="on">默认</button>
+      <button data-scen="lanechange">变道</button>
+      <button data-scen="blindspot">盲区</button>
+      <button data-scen="standstill">静止</button>
+      <button data-scen="tuning">调参</button>
+      <button data-scen="calib">校准</button>
+      <button data-scen="overspeed">超速</button>
     </div>
     <div class="fps"><i></i><b id="fps">--</b> fps</div>
   </div>
 
   <div class="bezel">
     <!-- ================= 行车 ================= -->
-    <section class="screen" id="sc-onroad">
+    <section class="screen" id="sc-onroad" data-scenario="default">
       <canvas id="road"></canvas>
       <div class="vignette"></div>
 
       <div class="hud-top">
-        <div class="pill ok glass"><i class="dot"></i><span class="t">ACC</span> 100</div>
-        <div class="pill ok glass"><i class="dot"></i><span class="t">LKAS</span></div>
+        <div class="pill ok glass"><i class="dot"></i><span>ACC</span> <b id="accSpeed">85</b></div>
+        <div class="pill ok glass"><i class="dot"></i><span>LKAS</span></div>
         <div class="pill nav glass"><i class="dot"></i>导航</div>
         <div class="spacer"></div>
         <div class="pill dim glass ghost clock" id="clock">--:--</div>
       </div>
 
+      <svg class="turn-arrow left" width="30" height="28" viewBox="0 0 30 28"><polygon points="25,3 25,25 3,14" fill="#3DDC97"/></svg>
+      <svg class="turn-arrow right" width="30" height="28" viewBox="0 0 30 28"><polygon points="5,3 5,25 27,14" fill="#3DDC97"/></svg>
+
       <div class="chips" id="chips">
-        <div class="chip ok" data-k="lat">横向独立</div>
-        <div class="chip ok" data-k="chg">变道中 ←</div>
-        <div class="chip info" data-k="wait" hidden>等待变道 →</div>
-        <div class="chip warn" data-k="bsm" hidden>盲区有车 →</div>
+        <div class="hud-chip ok" data-k="lat_only">横向独立</div>
+        <div class="hud-chip ok" data-k="changing" hidden>变道中 ←</div>
+        <div class="hud-chip info" data-k="waiting" hidden>等待变道 ←</div>
+        <div class="hud-chip info" data-k="latched" hidden>已变道·松杆解锁 ←</div>
+        <div class="hud-chip warn" data-k="blindspot" hidden>盲区有车 ←</div>
       </div>
 
-      <div class="alert glass" id="alert">
-        <span class="ico">
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 5v9M12 19v.01"/></svg>
-        </span>
-        前方 300m 右转 · 建议车速 45
+      <div class="blindbar left"></div>
+      <div class="blindbar right"></div>
+
+      <div class="lead-capsule">
+        前车 <b>18.2 m</b><i>·</i>相对 <b>-2.1 m/s</b><i>·</i>时距 <b>1.6 s</b>
+      </div>
+
+      <div class="standstill-pill">静止计时 <span class="mono">00:12</span></div>
+      <div class="lead-start">前车起步 ↑</div>
+      <div class="calib-pill">校准进行中：68% · 车速需高于 24 km/h</div>
+
+      <div class="dev-ui">
+        <span>fps <b>60</b> · v <b>54</b> · lat <b>1</b> · acc <b>1</b></span>
+        <span>bsd L0 R0 · max 85</span>
       </div>
 
       <div class="navcard glass">
         <div class="turn">
           <span class="ico">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 20V11a6 6 0 0 1 6-6h7"/><path d="m14 2 4 3-4 3"/></svg>
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 20V11a6 6 0 0 1 6-6h7"/><path d="m14 2 4 3-4 3"/></svg>
           </span>
           <div><b>300m 右转</b><small>进入 滨江大道</small></div>
         </div>
         <div class="bar"><i></i></div>
-        <div class="meta"><span>剩余 <b>12.4 km</b></span><span>限速 <b>80</b></span><span>ETA <b>18:42</b></span></div>
+        <div class="meta">
+          <span>剩余 <b>12.4 km</b></span>
+          <span>限速 <b>80</b> <i class="off">+5</i></span>
+          <span>ETA <b>18:42</b></span>
+        </div>
+      </div>
+
+      <div class="tuning-card glass">
+        <div class="t-head">
+          <span>调参曲线 · 横向加速度</span>
+          <span class="legend"><i class="exp"></i>期望<i class="act"></i>实际</span>
+        </div>
+        <svg viewBox="0 0 400 120" preserveAspectRatio="none" aria-label="期望与实际曲线">
+          <line class="grid" x1="0" y1="60" x2="400" y2="60"/>
+          <polyline class="curve-exp" points="0,88 40,74 80,52 120,40 160,58 200,76 240,90 280,62 320,48 360,62 400,84"/>
+          <polyline class="curve-act" points="0,90 40,78 80,57 120,45 160,62 200,80 240,92 280,68 320,53 360,67 400,86"/>
+        </svg>
       </div>
 
       <div class="speedwrap">
@@ -282,7 +420,7 @@ input[type=range]:focus-visible{outline:2px solid var(--c-state-focus-ring);outl
             <circle class="bar" id="ringBar" cx="88" cy="88" r="78"/>
           </svg>
           <div class="num"><b id="spd">0</b><small>KM/H</small></div>
-          <div class="limit">80</div>
+          <div class="limit" id="limitBadge">80</div>
         </div>
       </div>
     </section>
@@ -296,213 +434,424 @@ input[type=range]:focus-visible{outline:2px solid var(--c-state-focus-ring);outl
           <span class="mark"><img src="../logo/mark-128.png" alt="豹子头"></span>
           <div><b>EasyPilot</b><small>BYD TANG DM-i</small></div>
         </div>
-        <button class="on" data-sec="sec-drive">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="8.2"/><circle cx="12" cy="12" r="2.6"/><path d="M12 3.8v5.6M4.4 16.2l4.8-2.8M19.6 16.2l-4.8-2.8"/></svg>
-          驾驶
+        <button class="nav-btn" data-panel="device">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="4" y="2.5" width="16" height="19" rx="3.2"/><path d="M9 6.5h6M9 17.5h6"/></svg>
+          设备
         </button>
-        <button data-sec="sec-mads">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="8.2"/><path d="M3.9 12h6.3M13.8 12h6.3M12 12v8.1"/></svg>
-          辅助
-        </button>
-        <button data-sec="sec-car">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><path d="M4 15.5h16M5.5 15.5 7 9.8A2 2 0 0 1 8.9 8.3h6.2a2 2 0 0 1 1.9 1.5l1.5 5.7"/><circle cx="7.5" cy="17.6" r="1.6"/><circle cx="16.5" cy="17.6" r="1.6"/></svg>
-          车辆
-        </button>
-        <button data-sec="sec-display">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2.6v2.2M12 19.2v2.2M2.6 12h2.2M19.2 12h2.2M5.4 5.4l1.6 1.6M17 17l1.6 1.6M18.6 5.4 17 7M7 17l-1.6 1.6"/></svg>
-          显示
-        </button>
-        <button data-sec="sec-net">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M3.4 9.4a13 13 0 0 1 17.2 0M6.6 12.9a8.6 8.6 0 0 1 10.8 0M9.7 16.3a4.2 4.2 0 0 1 4.6 0"/><circle cx="12" cy="19.6" r="1.1" fill="currentColor" stroke="none"/></svg>
+        <button class="nav-btn" data-panel="network">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3.4 9.4a13 13 0 0 1 17.2 0M6.6 12.9a8.6 8.6 0 0 1 10.8 0M9.7 16.3a4.2 4.2 0 0 1 4.6 0"/><circle cx="12" cy="19.6" r="1.1" fill="currentColor" stroke="none"/></svg>
           网络
         </button>
-        <button data-sec="sec-sys">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="3.1"/><path d="M19.3 14.6a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.11a1.7 1.7 0 0 0-1.11-1.56 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.11a1.7 1.7 0 0 0 1.56-1.11 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34H9.1a1.7 1.7 0 0 0 1.03-1.56V3a2 2 0 1 1 4 0v.11a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.08a1.7 1.7 0 0 0 1.56 1.03H21a2 2 0 1 1 0 4h-.11a1.7 1.7 0 0 0-1.56 1.03z"/></svg>
-          系统
+        <button class="nav-btn" data-panel="toggles">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 8h10M18 8h2M4 16h2M10 16h10"/><circle cx="16" cy="8" r="2.2"/><circle cx="8" cy="16" r="2.2"/></svg>
+          开关
         </button>
-        <div class="ver">EasyPilot 0.10.1-glass<br>分支 dev/ui-glass<br>safety: byd 0.11</div>
+        <button class="nav-btn" data-panel="assist">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="8.2"/><path d="M3.9 12h6.3M13.8 12h6.3M12 12v8.1"/></svg>
+          辅助 <span class="cnt">32</span>
+        </button>
+        <button class="nav-btn" data-panel="models">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="7" y="7" width="10" height="10" rx="2"/><path d="M10 3.5v3M14 3.5v3M10 17.5v3M14 17.5v3M3.5 10h3M3.5 14h3M17.5 10h3M17.5 14h3"/></svg>
+          模型
+        </button>
+        <button class="nav-btn" data-panel="visuals">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M2.5 12s3.4-6.2 9.5-6.2S21.5 12 21.5 12s-3.4 6.2-9.5 6.2S2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="2.8"/></svg>
+          视觉 <span class="cnt">14</span>
+        </button>
+        <button class="nav-btn" data-panel="software">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 3v11M8 7.5 12 3l4 4.5M5 13v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5"/></svg>
+          软件
+        </button>
+        <button class="nav-btn" data-panel="vehicle">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M4 15.5h16M5.5 15.5 7 9.8A2 2 0 0 1 8.9 8.3h6.2a2 2 0 0 1 1.9 1.5l1.5 5.7"/><circle cx="7.5" cy="17.6" r="1.6"/><circle cx="16.5" cy="17.6" r="1.6"/></svg>
+          车辆设定
+        </button>
+        <button class="nav-btn" data-panel="firehose">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 3.2c2 4.1 5.8 5.8 5.8 10.1a5.8 5.8 0 0 1-11.6 0c0-2 .9-3.5 2.3-5 .2 1.8.9 2.9 1.8 3.4.3-3.3 1-6.1 1.7-8.5Z"/></svg>
+          Firehose
+        </button>
+        <button class="nav-btn" data-panel="developer">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m8.5 8.5-4 3.5 4 3.5M15.5 8.5l4 3.5-4 3.5M13.4 5.5l-2.8 13"/></svg>
+          开发 <span class="cnt">14</span>
+        </button>
+        <div class="ver">
+          <b>EasyPilot 0.10.3</b>
+          branch: main<br>
+          safety: byd
+        </div>
       </aside>
 
       <main class="content" id="content">
-        <div class="h1row">
-          <h1>设置</h1>
-          <div class="status"><i></i>已连接 · 唐 DM-i 2021</div>
-        </div>
-        <p class="sub">行驶中仅可调整显示与音量类设置</p>
-
-        <div class="sec-title" id="sec-drive">驾驶</div>
-        <div class="card glass">
-          <div class="row">
-            <div class="txt"><b>横向控制手感</b><span>影响转向力矩曲线与回正速度</span></div>
-            <div class="ctrl">
-              <div class="seg" data-seg>
-                <button>舒适</button><button aria-pressed="true">标准</button><button>运动</button>
-              </div>
-            </div>
+        <!-- ===== 设备 ===== -->
+        <div class="panel" id="panel-device">
+          <div class="h1row">
+            <h1>设备</h1>
+            <div class="status"><i></i>已连接 · 唐 DM-i 2021</div>
           </div>
-          <div class="row">
-            <div class="txt"><b>纵向控制（ACC）</b><span>关闭后仅保留横向，踏板完全由你控制</span></div>
-            <div class="ctrl"><button class="switch" role="switch" aria-checked="true" aria-label="纵向控制"></button></div>
+          <p class="sub">车型与设备状态（官方面板，保留）</p>
+          <div class="sec-title">车辆与设备 <span class="hint">comma tici (C3)</span></div>
+          <div class="card glass">
+            <div class="row"><div class="txt"><b>车型</b><span>BYD TANG DM-i 2021</span></div><div class="ctrl"><span class="tag ok">已连接</span></div></div>
+            <div class="row"><div class="txt"><b>设备</b><span>comma tici (C3)</span></div><div class="ctrl"><span class="tag info">C3</span></div></div>
+            <div class="row"><div class="txt"><b>系统</b><span>AGNOS 12.4 · Python 3.12.3</span></div><div class="ctrl"><span class="tag dim">0.10.3</span></div></div>
+            <div class="row"><div class="txt"><b>存储</b><span>已用 22.4 GB / 31.6 GB</span></div><div class="ctrl"><div class="meter"><i></i></div><span class="val">71%</span></div></div>
+            <div class="row"><div class="txt"><b>电源</b><span>12.6 V</span></div><div class="ctrl"><span class="tag ok">正常</span></div></div>
           </div>
-          <div class="row">
-            <div class="txt"><b>限速偏移</b><span>相对道路限速的自动调整量</span></div>
-            <div class="ctrl">
-              <input type="range" min="-10" max="20" step="1" value="5" id="speedOffset">
-              <span class="val" id="speedOffsetVal">+5 km/h</span>
-            </div>
-          </div>
-          <div class="row">
-            <div class="txt"><b>接管灵敏度</b><span>方向盘扭矩阈值，越低越容易被接管</span></div>
-            <div class="ctrl">
-              <div class="seg" data-seg>
-                <button>低</button><button aria-pressed="true">中</button><button>高</button>
-              </div>
-            </div>
+          <div class="sec-title">当前运行 <span class="hint">EasyPilot 唯一发布路径：0.10.3 树</span></div>
+          <div class="card glass">
+            <div class="row"><div class="txt"><b>驾驶状态</b><span>停车 · P 挡 · 可以调整全部设置</span></div><div class="ctrl"><span class="tag ok">offroad</span></div></div>
+            <div class="row"><div class="txt"><b>横向控制</b><span>扭矩横向（唐 DM-i 原厂标定数据）</span></div><div class="ctrl"><span class="tag info">torque</span></div></div>
+            <div class="row"><div class="txt"><b>盲区监测</b><span>ESC + MPC 双总线订阅 · 0x418</span></div><div class="ctrl"><span class="tag ok">已接入</span></div></div>
           </div>
         </div>
 
-        <div class="sec-title" id="sec-mads">辅助驾驶 · MADS</div>
-        <div class="card glass">
-          <div class="row">
-            <div class="txt"><b>模块化辅助驾驶（MADS）</b><span>打开后横向由 MADS 掌管；关闭时完全按原版逻辑运行</span></div>
-            <div class="ctrl"><button class="switch" role="switch" aria-checked="false" aria-label="MADS"></button></div>
+        <!-- ===== 网络 ===== -->
+        <div class="panel" id="panel-network">
+          <div class="h1row">
+            <h1>网络</h1>
+            <div class="status"><i></i>Wi-Fi 已连接</div>
           </div>
-          <div class="row">
-            <div class="txt"><b>踩刹车时的横向</b><span>保持＝继续控车（当前默认）；暂停＝让出后可自动拿回；退出＝需再按 ACC</span></div>
-            <div class="ctrl">
-              <div class="seg" data-seg>
-                <button aria-pressed="true">保持</button><button>暂停</button><button>退出</button>
-              </div>
-            </div>
+          <p class="sub">官方网络面板（保留） · 数据采集器与日志上传共用本机网络</p>
+          <div class="sec-title">Wi-Fi</div>
+          <div class="card glass">
+            <div class="row"><div class="txt"><b>Wi-Fi</b><span>连接后用于模型下载、日志上传</span></div><div class="ctrl"><button class="switch" role="switch" aria-checked="true" aria-label="Wi-Fi"></button></div></div>
+            <div class="row"><div class="txt"><b>Home-5G</b><span>已连接 · 信号强</span></div><div class="ctrl"><span class="tag ok">已连接</span></div></div>
+            <div class="row"><div class="txt"><b>开放网络</b><span>加密方式：无</span></div><div class="ctrl"><span class="tag dim">可用</span></div></div>
           </div>
-          <div class="row">
-            <div class="txt"><b>退出 ACC 之后</b><span>安全层仍绑定 AccState，此时横向会随 ACC 一起停</span></div>
-            <div class="ctrl"><span class="chip">待解耦</span></div>
-          </div>
-        </div>
-
-        <div class="sec-title" id="sec-lc">辅助驾驶 · 打灯变道</div>
-        <div class="card glass">
-          <div class="row">
-            <div class="txt"><b>打灯自动变道</b><span>拨杆确认后变一条道，一次打灯只变一条</span></div>
-            <div class="ctrl"><button class="switch" role="switch" aria-checked="false" aria-label="打灯自动变道"></button></div>
-          </div>
-          <div class="row">
-            <div class="txt"><b>变道等待</b><span>打灯后等多久开始动作，0s 与关闭时行为等同原版</span></div>
-            <div class="ctrl">
-              <div class="seg" data-seg>
-                <button>0s</button><button>0.5s</button><button aria-pressed="true">1s</button><button>2s</button><button>3s</button>
-              </div>
-            </div>
-          </div>
-          <div class="row">
-            <div class="txt"><b>盲区雷达</b><span>ESC + MPC 双总线订阅，目标侧有车只拦不重置</span></div>
-            <div class="ctrl"><span class="chip ok">已接入</span></div>
+          <div class="sec-title">数据采集器 <span class="hint">局域网直连，无需 token</span></div>
+          <div class="card glass">
+            <div class="row"><div class="txt"><b>采集器地址</b><span>http://192.168.1.42:27190/ · 同一局域网可直接打开</span></div><div class="ctrl"><span class="tag ok">已开启</span></div></div>
           </div>
         </div>
 
-        <div class="sec-title" id="sec-car">车辆 · BYD 专用</div>
-        <div class="card glass">
-          <div class="row">
-            <div class="txt"><b>扭矩重匹配</b><span>按实测 EPS 曲线补偿，唐 DM-i 建议开启</span></div>
-            <div class="ctrl"><span class="chip ok">已验证</span><button class="switch" role="switch" aria-checked="true" aria-label="扭矩重匹配"></button></div>
+        <!-- ===== 开关 ===== -->
+        <div class="panel" id="panel-toggles">
+          <div class="h1row">
+            <h1>开关</h1>
+            <div class="status"><i></i>官方开关</div>
           </div>
-          <div class="row">
-            <div class="txt"><b>低速扭矩增强</b><span>≤10 km/h 时提高转向助力，改善泊车手感</span></div>
-            <div class="ctrl"><button class="switch" role="switch" aria-checked="false" aria-label="低速扭矩增强"></button></div>
-          </div>
-          <div class="row">
-            <div class="txt"><b>转向限幅</b><span>STEER_MAX 当前值，超出需重新标定</span></div>
-            <div class="ctrl"><span class="val">300</span><span class="chip">未标定</span></div>
-          </div>
-          <div class="row">
-            <div class="txt"><b>倒车时保持 ACC</b><span>挂入 R 档不主动退出纵向控制</span></div>
-            <div class="ctrl"><button class="switch" role="switch" aria-checked="false" aria-label="倒车保持 ACC"></button></div>
+          <p class="sub">openpilot 官方基础开关（示意） · EasyPilot 新增功能在「辅助 / 视觉 / 车辆设定 / 开发」</p>
+          <div class="sec-title">驾驶</div>
+          <div class="card glass">
+            <div class="row"><div class="txt"><b>实验模式 (Experimental Mode)</b><span>DEC 动态实验模式需要先开启本项</span></div><div class="ctrl"><button class="switch" role="switch" aria-checked="false" aria-label="实验模式"></button></div></div>
+            <div class="row"><div class="txt"><b>openpilot 纵向控制</b><span>由 openpilot 接管油门与刹车</span></div><div class="ctrl"><button class="switch" role="switch" aria-checked="true" aria-label="openpilot 纵向控制"></button></div></div>
+            <div class="row"><div class="txt"><b>踩油门取消</b><span>踩下油门时退出横向控制</span></div><div class="ctrl"><button class="switch" role="switch" aria-checked="true" aria-label="踩油门取消"></button></div></div>
+            <div class="row"><div class="txt"><b>驾驶风格</b><span>影响跟车距离与加减速响应</span></div><div class="ctrl"><div class="seg" data-seg><button>轻松</button><button aria-pressed="true">标准</button><button>运动</button></div></div></div>
+            <div class="row"><div class="txt"><b>车道偏离警告</b><span>未接管时压线提醒</span></div><div class="ctrl"><button class="switch" role="switch" aria-checked="false" aria-label="车道偏离警告"></button></div></div>
           </div>
         </div>
 
-        <div class="sec-title" id="sec-display">显示</div>
-        <div class="card glass">
-          <div class="row">
-            <div class="txt"><b>屏幕亮度</b><span>自动跟随环境光，可手动覆盖</span></div>
-            <div class="ctrl">
-              <input type="range" min="10" max="100" step="1" value="72" id="brightness">
-              <span class="val" id="brightnessVal">72%</span>
-            </div>
+        <!-- ===== 辅助 ===== -->
+        <div class="panel" id="panel-assist">
+          <div class="h1row">
+            <h1>辅助</h1>
+            <div class="status"><i></i>32 项设置</div>
           </div>
-          <div class="row">
-            <div class="txt"><b>单位</b><span>车速与距离显示单位</span></div>
-            <div class="ctrl">
-              <div class="seg" data-seg>
-                <button aria-pressed="true">km/h</button><button>mph</button>
-              </div>
-            </div>
+          <p class="sub">MADS / 打灯变道 / ACC / 起步停车 / 弯道 / DEC / 扭矩横向 / 日志 / 采集器 / 原地标定</p>
+
+          <div class="sec-title">MADS 横向控制 <span class="hint">C3-MADS · 横向独立</span></div>
+          <div class="card glass">
+            <div class="row"><div class="txt"><b>MADS 横向独立</b><span>ACC 激活时由 openpilot 决定方向盘；关闭时与官方完全一致</span></div><div class="ctrl"><button class="switch" role="switch" aria-checked="true" aria-label="MADS 横向独立"></button></div></div>
+            <div class="row"><div class="txt"><b>巡航 Main 键开关</b><span>用原车巡航 Main 键请求 / 结束横向辅助（唐 DM-i 没有独立 LKAS 键）</span></div><div class="ctrl"><button class="switch" role="switch" aria-checked="true" aria-label="巡航 Main 键开关"></button></div></div>
+            <div class="row"><div class="txt"><b>统一激活模式 (UEM)</b><span>开启巡航时同时接管横向与纵向，取消巡航后横向仍保持</span></div><div class="ctrl"><button class="switch" role="switch" aria-checked="true" aria-label="统一激活模式"></button></div></div>
+            <div class="row"><div class="txt"><b>ACC 关闭后保持横向</b><span>允许 ACC 关闭后继续控方向；需重新上电生效</span></div><div class="ctrl"><button class="switch" role="switch" aria-checked="true" aria-label="ACC 关闭后保持横向"></button></div></div>
+            <div class="row"><div class="txt"><b>踩刹车时</b><span>保持＝继续扶方向；暂停＝松开，松刹车恢复；退出＝结束本次 MADS</span></div><div class="ctrl"><div class="seg" data-seg><button aria-pressed="true">保持</button><button>暂停</button><button>退出</button></div></div></div>
           </div>
-          <div class="row">
-            <div class="txt"><b>玻璃不透明度</b><span>卡片/侧栏/浮层的底色浓度；行车页最低锁 60%</span></div>
-            <div class="ctrl">
-              <input type="range" min="30" max="90" step="1" value="55" id="glassAlpha">
-              <span class="val" id="glassAlphaVal">55%</span>
-            </div>
+
+          <div class="sec-title">打灯自动变道（ALC） <span class="hint">C3-ALC</span></div>
+          <div class="card glass">
+            <div class="row"><div class="txt"><b>打灯自动变道</b><span>一次打灯最多变一条道；条件不满足时不动作</span></div><div class="ctrl"><button class="switch" role="switch" aria-checked="true" aria-label="打灯自动变道"></button></div></div>
+            <div class="row"><div class="txt"><b>变道等待</b><span>打完灯到开始变道之间的等待时间，0＝与原车一致</span></div><div class="ctrl"><div class="seg" data-seg><button>0</button><button>0.5s</button><button aria-pressed="true">1s</button><button>2s</button><button>3s</button></div></div></div>
+            <div class="row"><div class="txt"><b>变道道路边缘检测</b><span>目标侧道路边缘不足一条车道时不自动变道</span></div><div class="ctrl"><button class="switch" role="switch" aria-checked="true" aria-label="变道道路边缘检测"></button></div></div>
+            <div class="row"><div class="txt"><b>盲区清空后等待</b><span>盲区有车只等待不取消，清空后稳定这段时间再开始</span></div><div class="ctrl"><div class="seg" data-seg><button>0</button><button>0.5s</button><button aria-pressed="true">1s</button><button>2s</button></div></div></div>
+            <div class="row"><div class="txt"><b>打灯暂停横向</b><span>打灯期间松开方向盘控制，回灯恢复；与自动变道互斥</span></div><div class="ctrl"><button class="switch" role="switch" aria-checked="false" aria-label="打灯暂停横向"></button></div></div>
           </div>
-          <div class="row">
-            <div class="txt"><b>毛玻璃强度</b><span>低性能档会自动降到 8× 降采样</span></div>
-            <div class="ctrl">
-              <div class="seg" data-seg data-blur>
-                <button data-k="0">关闭</button><button data-k="1" aria-pressed="true">标准</button><button data-k="1.4">强</button>
-              </div>
-            </div>
+
+          <div class="sec-title">车道与 ACC <span class="hint">P1</span></div>
+          <div class="card glass">
+            <div class="row"><div class="txt"><b>车道内偏移</b><span>正值向左、负值向右，步进 5 cm，范围 ±20 cm；0＝完全居中</span></div><div class="ctrl"><div class="stepper" data-stepper="laneOffset"><button data-key="laneOffset" data-step="-1" aria-label="减小">-</button><span class="stepper-val" data-value="laneOffset">0 cm</span><button data-key="laneOffset" data-step="1" aria-label="增大">+</button></div></div></div>
+            <div class="row"><div class="txt"><b>自定义 ACC 速度步进</b><span>关闭时与官方一致（短按 1、长按 5 km/h）</span></div><div class="ctrl"><button class="switch" role="switch" aria-checked="true" aria-label="自定义 ACC 速度步进"></button></div></div>
+            <div class="row"><div class="txt"><b>ACC 短按步进</b><span>短按一次巡航加减键的步进</span></div><div class="ctrl"><div class="seg" data-seg><button>1</button><button aria-pressed="true">2</button><button>5</button><button>10</button></div></div></div>
+            <div class="row"><div class="txt"><b>ACC 长按步进</b><span>长按 0.5 秒触发一次的步进</span></div><div class="ctrl"><div class="seg" data-seg><button>5</button><button aria-pressed="true">10</button><button>20</button><button>30</button></div></div></div>
+          </div>
+
+          <div class="sec-title">起步 / 停车 / 弯道 / DEC <span class="hint">P2-2 · P2-3 · P2-9</span></div>
+          <div class="card glass">
+            <div class="row"><div class="txt"><b>起步提速</b><span>静止起步加速度档位（原标定 ×1.0 / 1.25 / 1.5）</span></div><div class="ctrl"><div class="seg" data-seg><button>关</button><button aria-pressed="true">标准</button><button>强</button></div></div></div>
+            <div class="row"><div class="txt"><b>拟人停车</b><span>跟停最后阶段减速度档位（×1.0 / 0.8 / 0.6，越强越柔和）</span></div><div class="ctrl"><div class="seg" data-seg><button>关</button><button aria-pressed="true">标准</button><button>强</button></div></div></div>
+            <div class="row"><div class="txt"><b>弯道居中增强</b><span>仅放大横向 PID 反馈项（×1.25 / ×1.5），R500m 渐变到 R100m</span></div><div class="ctrl"><div class="seg" data-seg><button>关</button><button aria-pressed="true">标准</button><button>强</button></div></div></div>
+            <div class="row"><div class="txt"><b>弯道减速倍数</b><span>按 2.5 m/s² 参考横向加速度算弯道限速，取设定值与弯道限速较小值</span></div><div class="ctrl"><div class="seg" data-seg><button>关</button><button>50%</button><button aria-pressed="true">75%</button><button>100%</button><button>125%</button></div></div></div>
+            <div class="row"><div class="txt"><b>动态实验模式 (DEC)</b><span>需先开实验模式与 openpilot 纵向；ACC ↔ Experimental 自动切换，10 帧保持 + 滞回</span></div><div class="ctrl"><button class="switch" role="switch" aria-checked="true" aria-label="动态实验模式 DEC"></button></div></div>
+          </div>
+
+          <div class="sec-title">扭矩横向控制 <span class="hint">P2-5 · P2-8 C3-R10</span></div>
+          <div class="card glass">
+            <div class="row"><div class="txt"><b>强制扭矩横向控制</b><span>让默认 PID 的 BYD 车型改用扭矩横向；唐 DM-i 本已扭矩，无增量；改后需重启</span></div><div class="ctrl"><button class="switch" role="switch" aria-checked="false" aria-label="强制扭矩横向控制"></button></div></div>
+            <div class="row clickable" id="torqueRow"><div class="txt"><b>自定义参数</b><span>Self-Tune 自学习、宽松设置、启用自定义调参、手动实时调参</span></div><div class="ctrl"><button class="btn" id="openTorque">打开</button></div></div>
+          </div>
+
+          <div class="sec-title">日志与数据 <span class="hint">功能日志 · 数据采集器</span></div>
+          <div class="card glass">
+            <div class="row"><div class="txt"><b>功能日志</b><span>记录 MADS 状态、变道事件与固件放行横向；不含图像/位置/录音</span></div><div class="ctrl"><button class="switch" role="switch" aria-checked="true" aria-label="功能日志"></button></div></div>
+            <div class="row"><div class="txt"><b>日志上传</b><span>把已记录但还没上传的日志立刻推送一次</span></div><div class="ctrl"><button class="btn" id="uploadLog">立即上传</button></div></div>
+            <div class="row"><div class="txt"><b>日志状态</b><span>服务器地址在 EplLogUploadUrl 参数中配置</span></div><div class="ctrl"><span class="val" id="logStatus">待上传：2 个文件 / 36 KB</span></div></div>
+            <div class="row"><div class="txt"><b>数据采集器</b><span>只读镜像 rlog/qlog/启动日志（不采视频），提供局域网只读网页导出</span></div><div class="ctrl"><button class="switch" role="switch" aria-checked="true" aria-label="数据采集器"></button></div></div>
+            <div class="row"><div class="txt"><b>采集器地址</b><span>同一局域网直接打开，无需验证码</span></div><div class="ctrl"><span class="val">http://192.168.1.42:27190/</span></div></div>
+            <div class="row"><div class="txt"><b>采集器二维码</b><span>手机扫码打开只读网页；需与车机在同一个局域网</span></div><div class="ctrl"><div class="qr" id="qrBox" aria-label="示意二维码"></div></div></div>
+            <div class="row"><div class="txt"><b>已采集</b><span>512 MB 配额，超配额从最老 segment 整段删</span></div><div class="ctrl"><span class="val">128 个文件 / 84.2 MB</span></div></div>
+          </div>
+
+          <div class="sec-title">原地标定 <span class="hint">P 挡 · 车辆静止</span></div>
+          <div class="card glass">
+            <div class="row"><div class="txt"><b>原地标定</b><span>按提示打方向、踩踏板、按按键、打转向灯，记录角度/扭矩/踏板/按键</span></div><div class="ctrl"><button class="btn" id="calibBtn">开始标定</button></div></div>
+            <div class="row"><div class="txt"><b>标定步骤</b><span>挂 P 挡且车辆静止后可开始</span></div><div class="ctrl"><span class="val" id="calibStep">未开始</span></div></div>
+            <div class="row"><div class="txt"><b>标定结果</b><span>完成后写入标定结果</span></div><div class="ctrl"><span class="val" id="calibResult">未开始</span></div></div>
+            <div class="row"><div class="txt"><b>标定动画</b><span>手机动画提示复用数据采集器网页</span></div><div class="ctrl"><span class="val">打开数据采集器后可用</span></div></div>
           </div>
         </div>
 
-        <div class="sec-title" id="sec-net">网络</div>
-        <div class="card glass">
-          <div class="row">
-            <div class="txt"><b>手机投屏</b><span>数据模式只同步状态，视频模式走 H.264 硬编</span></div>
-            <div class="ctrl">
-              <div class="seg" data-seg>
-                <button>关闭</button><button aria-pressed="true">数据</button><button>视频</button>
-              </div>
+        <!-- ===== 模型 ===== -->
+        <div class="panel" id="panel-models">
+          <div class="h1row">
+            <h1>模型</h1>
+            <div class="status"><i></i>已获取 4 个模型</div>
+          </div>
+          <p class="sub">模型选择器：后台下载 .part（支持断点续传）→ SHA256 校验 → 原子替换安装 → 写 EplModelActive</p>
+          <div class="sec-title">模型状态</div>
+          <div class="card glass">
+            <div class="row"><div class="txt"><b>当前模型</b><span>选择后后台下载并校验，完成后自动切换</span></div><div class="ctrl"><span class="tag ok">tang-dmi-2021-v1</span></div></div>
+            <div class="row"><div class="txt"><b>状态</b><span id="modelStatus">已获取 4 个模型（12-28 18:20）</span></div><div class="ctrl"><span class="tag info">就绪</span></div></div>
+            <div class="row"><div class="txt"><b>模型列表</b><span>从服务器重新拉取清单（示例地址 119.29.232.132:8787）</span></div><div class="ctrl"><button class="btn" id="refreshModels">刷新</button></div></div>
+            <div class="row"><div class="txt"><b>可清理缓存</b><span id="cacheDesc">可清理：412 MB（2 个未使用模型）</span></div><div class="ctrl"><button class="btn" id="clearCache">清理</button></div></div>
+            <div class="row"><div class="txt"><b>官方内置模型</b><span>切回 openpilot 自带模型；已下载文件保留</span></div><div class="ctrl"><button class="btn" id="stockModel">切回</button></div></div>
+            <div class="row"><div class="txt"><b>模型筛选</b><span>全部 / 收藏 / 匹配本车</span></div><div class="ctrl"><div class="seg" data-seg><button aria-pressed="true">全部</button><button>收藏</button><button>匹配本车</button></div></div></div>
+          </div>
+
+          <div class="sec-title">可用模型 <span class="hint">点击星标收藏 · 示例数据</span></div>
+          <div class="card glass" id="modelList">
+            <div class="model-row">
+              <button class="star on" data-star aria-label="取消收藏">★</button>
+              <div class="model-main"><b>tang-dmi-2021-v1</b><span>BYD TANG DM-i 2021 · 48.6 MB · SHA256 校验通过</span></div>
+              <div class="model-side"><span class="tag ok">当前</span></div>
+            </div>
+            <div class="model-row">
+              <button class="star" data-star aria-label="收藏">☆</button>
+              <div class="model-main"><b>tang-dmi-comfort</b><span>BYD TANG DM-i 2021 · 48.6 MB · 已下载</span></div>
+              <div class="model-side"><button class="btn compact" data-model-act>切换</button></div>
+            </div>
+            <div class="model-row">
+              <button class="star" data-star aria-label="收藏">☆</button>
+              <div class="model-main"><b>tang-dmi-smooth</b><span>BYD TANG DM-i 2021 · 49.1 MB · 可下载</span></div>
+              <div class="model-side"><button class="btn compact" data-model-act>下载</button></div>
+            </div>
+            <div class="model-row">
+              <button class="star" data-star aria-label="收藏">☆</button>
+              <div class="model-main"><b>tang-dmi-v2-beta</b><span>下载中 62% · 已下载 30.4 / 48.8 MB · .part 可续传</span><div class="progress"><i></i></div></div>
+              <div class="model-side"><span class="tag info">下载中</span></div>
             </div>
           </div>
-          <div class="row">
-            <div class="txt"><b>远程访问</b><span>局域网内通过 8443 端口连接</span></div>
-            <div class="ctrl"><span class="val">8443</span><button class="btn" id="pairBtn">配对码</button></div>
+          <div class="note"><b>说明：</b>列表来自服务器静态 JSON；只接收同一 0.10.x 模型管线可加载的四件套，下载完成后校验 sha256 并原子替换。模型名与时间为示意数据。</div>
+        </div>
+
+        <!-- ===== 视觉 ===== -->
+        <div class="panel" id="panel-visuals">
+          <div class="h1row">
+            <h1>视觉</h1>
+            <div class="status"><i></i>14 项设置</div>
+          </div>
+          <p class="sub">P0 视觉设置包：行车显示 / 氛围与提醒 / 限速与巡航 / 开发者与提示</p>
+
+          <div class="sec-title">行车显示</div>
+          <div class="card glass">
+            <div class="row"><div class="txt"><b>显示转向灯</b><span>画面顶部显示左右转向灯箭头，跟随原车信号闪烁</span></div><div class="ctrl"><button class="switch" role="switch" aria-checked="true" aria-label="显示转向灯"></button></div></div>
+            <div class="row"><div class="txt"><b>隐藏车速</b><span>隐藏速度环中央数字与单位（圆弧保留）</span></div><div class="ctrl"><button class="switch" role="switch" aria-checked="false" aria-label="隐藏车速"></button></div></div>
+            <div class="row"><div class="txt"><b>始终显示真实速度</b><span>默认显示仪表车速；开启后始终显示 vEgo</span></div><div class="ctrl"><button class="switch" role="switch" aria-checked="false" aria-label="始终显示真实速度"></button></div></div>
+            <div class="row"><div class="txt"><b>追踪车辆下方显示数据</b><span>在前车下方显示车距、相对速度、时距或全部</span></div><div class="ctrl"><div class="seg" data-seg><button>关</button><button>距离</button><button>速度</button><button>时间</button><button aria-pressed="true">全部</button></div></div></div>
+            <div class="row"><div class="txt"><b>盲点警示</b><span>左右有车时在屏幕对应侧边缘显示琥珀色呼吸竖条</span></div><div class="ctrl"><button class="switch" role="switch" aria-checked="true" aria-label="盲点警示"></button></div></div>
+            <div class="row"><div class="txt"><b>开发人员 UI 显示设置</b><span>显示帧率、车速与控制状态：关 / 右侧 / 右&下</span></div><div class="ctrl"><div class="seg" data-seg><button>关</button><button aria-pressed="true">右侧</button><button>右&下</button></div></div></div>
+          </div>
+
+          <div class="sec-title">氛围与提醒</div>
+          <div class="card glass">
+            <div class="row"><div class="txt"><b>Tesla 彩虹模式</b><span>彩虹车道线，颜色随时间流动</span></div><div class="ctrl"><button class="switch" role="switch" aria-checked="false" aria-label="Tesla 彩虹模式"></button></div></div>
+            <div class="row"><div class="txt"><b>静止计时器</b><span>车辆静止时在速度环上方显示等待计时</span></div><div class="ctrl"><button class="switch" role="switch" aria-checked="true" aria-label="静止计时器"></button></div></div>
+            <div class="row"><div class="txt"><b>前车起步提醒</b><span>等红灯时前车驶离而本车仍静止，在 HUD 提示「前车起步」</span></div><div class="ctrl"><button class="switch" role="switch" aria-checked="true" aria-label="前车起步提醒"></button></div></div>
+          </div>
+
+          <div class="sec-title">限速与巡航 <span class="hint">含 P2-1 智能巡航-限速</span></div>
+          <div class="card glass">
+            <div class="row"><div class="txt"><b>限速偏移</b><span>限速圆标显示值加偏移（km/h）</span></div><div class="ctrl"><div class="seg" data-seg><button>-10</button><button>-5</button><button>0</button><button aria-pressed="true">+5</button><button>+10</button></div></div></div>
+            <div class="row"><div class="txt"><b>超速提醒</b><span>车速超过「限速 + 偏移 + 2 km/h」时圆标红底白字并呼吸闪烁</span></div><div class="ctrl"><button class="switch" role="switch" aria-checked="true" aria-label="超速提醒"></button></div></div>
+            <div class="row"><div class="txt"><b>智能巡航-限速</b><span>识别到限速后把巡航设定速度跟随「限速 + 偏移」调整一次；手动加减不被拉回</span></div><div class="ctrl"><button class="switch" role="switch" aria-checked="true" aria-label="智能巡航-限速"></button></div></div>
+          </div>
+
+          <div class="sec-title">开发者与提示</div>
+          <div class="card glass">
+            <div class="row"><div class="txt"><b>关闭 GPS 无信号提示</b><span>只隐藏该条提醒，不影响定位数据</span></div><div class="ctrl"><button class="switch" role="switch" aria-checked="false" aria-label="关闭 GPS 无信号提示"></button></div></div>
+            <div class="row"><div class="txt"><b>录制高清视频</b><span>loggerd 主干码率约 ×2；占更多存储、增加负载</span></div><div class="ctrl"><button class="switch" role="switch" aria-checked="false" aria-label="录制高清视频"></button></div></div>
           </div>
         </div>
 
-        <div class="sec-title" id="sec-sys">系统</div>
-        <div class="card glass">
-          <div class="row">
-            <div class="txt"><b>版本</b><span>2025.002 · opendbc 0.11 · panda 615009cf</span></div>
-            <div class="ctrl"><span class="chip info">已是最新</span></div>
+        <!-- ===== 软件 ===== -->
+        <div class="panel" id="panel-software">
+          <div class="h1row">
+            <h1>软件</h1>
+            <div class="status"><i></i>官方更新页</div>
           </div>
-          <div class="row">
-            <div class="txt"><b>驾驶日志</b><span>上传最近 3 段路线用于调参</span></div>
-            <div class="ctrl"><button class="btn">查看</button></div>
+          <p class="sub">当前运行 0.10.3 树 + EasyPilot 功能集（官方面板，保留）</p>
+          <div class="sec-title">版本与更新</div>
+          <div class="card glass">
+            <div class="row"><div class="txt"><b>版本</b><span>openpilot 0.10.3 · EasyPilot 功能集</span></div><div class="ctrl"><span class="tag info">0.10.3</span></div></div>
+            <div class="row"><div class="txt"><b>分支</b><span>main · Gitee 部署仓库 elp-deploy</span></div><div class="ctrl"><span class="val">main</span></div></div>
+            <div class="row"><div class="txt"><b>检查更新</b><span>联网后检查软件更新</span></div><div class="ctrl"><button class="btn" id="checkUpdate">检查</button></div></div>
+            <div class="row"><div class="txt"><b>重启设备</b><span>重启后生效（修改 Params 键后需先重编 params_pyx）</span></div><div class="ctrl"><button class="btn danger" id="rebootBtn">重启</button></div></div>
           </div>
-          <div class="row">
-            <div class="txt"><b>恢复默认设置</b><span>不会删除日志与标定数据</span></div>
-            <div class="ctrl"><button class="btn danger">恢复</button></div>
+        </div>
+
+        <!-- ===== 车辆设定 ===== -->
+        <div class="panel" id="panel-vehicle">
+          <div class="h1row">
+            <h1>车辆设定</h1>
+            <div class="status"><i></i>BYD 专用</div>
+          </div>
+          <p class="sub">P2-6 BYD 车辆设定项 · 默认全部关闭 / 偏移 0°，关闭时保持原有行为</p>
+          <div class="sec-title">车辆参数</div>
+          <div class="card glass">
+            <div class="row"><div class="txt"><b>强制扭矩修正</b><span>规避方向机离手检测：LKAS_Output 上叠加 ±1 count，约 1 s 周期微幅修正</span></div><div class="ctrl"><button class="switch" role="switch" aria-checked="false" aria-label="强制扭矩修正"></button></div></div>
+            <div class="row"><div class="txt"><b>强制使用低扭参数</b><span>扭矩车型使用，遇 LKAS 报错或方向机过载时打开：上限压到 STEER_MAX 的 60%</span></div><div class="ctrl"><button class="switch" role="switch" aria-checked="false" aria-label="强制使用低扭参数"></button></div></div>
+            <div class="row"><div class="txt"><b>打开雷达测距</b><span>启用前向雷达测距：HUD 显示前车米数；修改后需重启车机/card；后向雷达暂不支持</span></div><div class="ctrl"><button class="switch" role="switch" aria-checked="false" aria-label="打开雷达测距"></button></div></div>
+            <div class="row"><div class="txt"><b>角度控制器偏移</b><span>仅角度控制车型生效；范围 -10 ~ +10 度，默认 0 度</span></div><div class="ctrl"><div class="stepper" data-stepper="angleOffset"><button data-key="angleOffset" data-step="-1" aria-label="减小">-</button><span class="stepper-val" data-value="angleOffset">0°</span><button data-key="angleOffset" data-step="1" aria-label="增大">+</button></div></div></div>
+          </div>
+          <div class="sec-title">适用说明 <span class="hint">实车确认前保持默认</span></div>
+          <div class="card glass">
+            <div class="note"><b>唐 DM-i：</b>扭矩横向，强制扭矩横向控制与角度控制器偏移对其无增量；强制扭矩修正默认关闭，需实车确认效果。</div>
+            <div class="note"><b>安全提示：</b>强制使用低扭参数可能降低最大转向助力；雷达测距可能引起幽灵刹车或报错，只建议需要时打开。</div>
+          </div>
+        </div>
+
+        <!-- ===== Firehose ===== -->
+        <div class="panel" id="panel-firehose">
+          <div class="h1row">
+            <h1>Firehose</h1>
+            <div class="status"><i></i>官方诊断页</div>
+          </div>
+          <p class="sub">官方诊断与固件页（保留） · 仅作展示，不在预览中触发刷写</p>
+          <div class="sec-title">车辆总线</div>
+          <div class="card glass">
+            <div class="row"><div class="txt"><b>Panda 固件</b><span>615009cf</span></div><div class="ctrl"><span class="tag ok">正常</span></div></div>
+            <div class="row"><div class="txt"><b>CAN 总线</b><span>bus0 / bus2 在线 · 0x418 双总线 OR</span></div><div class="ctrl"><span class="tag ok">在线</span></div></div>
+            <div class="row"><div class="txt"><b>故障码</b><span>暂无故障码</span></div><div class="ctrl"><span class="tag dim">无</span></div></div>
+          </div>
+        </div>
+
+        <!-- ===== 开发 ===== -->
+        <div class="panel" id="panel-developer">
+          <div class="h1row">
+            <h1>Developer</h1>
+            <div class="status"><i></i>高级控制默认隐藏</div>
+          </div>
+          <p class="sub">P2-7 调试增强 + P2-8 外部存储 + 错误日志（只读）</p>
+          <div class="sec-title">官方开发项</div>
+          <div class="card glass">
+            <div class="row"><div class="txt"><b>Enable ADB</b><span>启用 Android 调试桥</span></div><div class="ctrl"><button class="switch" role="switch" aria-checked="false" aria-label="Enable ADB"></button></div></div>
+            <div class="row"><div class="txt"><b>Enable SSH</b><span>启用 SSH 登录</span></div><div class="ctrl"><button class="switch" role="switch" aria-checked="false" aria-label="Enable SSH"></button></div></div>
+            <div class="row"><div class="txt"><b>SSH Keys</b><span>0 个密钥</span></div><div class="ctrl"><button class="btn">管理</button></div></div>
+            <div class="row"><div class="txt"><b>Joystick Debug Mode</b><span>摇杆调试模式</span></div><div class="ctrl"><button class="switch" role="switch" aria-checked="false" aria-label="Joystick Debug Mode"></button></div></div>
+            <div class="row"><div class="txt"><b>Longitudinal Maneuver Mode</b><span>纵向机动测试模式</span></div><div class="ctrl"><button class="switch" role="switch" aria-checked="false" aria-label="Longitudinal Maneuver Mode"></button></div></div>
+            <div class="row"><div class="txt"><b>openpilot Longitudinal Control (Alpha)</b><span>openpilot 纵向控制（Alpha）</span></div><div class="ctrl"><button class="switch" role="switch" aria-checked="false" aria-label="openpilot Longitudinal Control Alpha"></button></div></div>
+            <div class="row"><div class="txt"><b>外部存储</b><span id="storageDesc">外部存储：已挂载到 /mnt/external_realdata，已用 3.2G / 29.8G。点击「卸载」后可安全拔出。</span></div><div class="ctrl"><span class="tag ok" id="storageTag">已挂载</span><button class="btn" id="storageBtn" title="演示：点击切换外部存储状态">卸载</button></div></div>
+            <div class="row"><div class="txt"><b>UI Debug Mode</b><span>UI 调试模式</span></div><div class="ctrl"><button class="switch" role="switch" aria-checked="false" aria-label="UI Debug Mode"></button></div></div>
+            <div class="row"><div class="txt"><b>显示高级控制</b><span>仅控制下方 4 行显示/隐藏，不联动关闭已开启项；默认隐藏</span></div><div class="ctrl"><button class="switch" role="switch" aria-checked="true" aria-label="显示高级控制" id="showAdvanced"></button></div></div>
+          </div>
+
+          <div class="card glass" id="advancedCard" style="margin-top:8px">
+            <div class="row"><div class="txt"><b>显示调参曲线</b><span>HUD 左下角绘制期望 vs 实际双曲线（橙＝期望，绿＝实际）</span></div><div class="ctrl"><div class="seg" data-seg><button>关闭</button><button aria-pressed="true">横向加速度</button><button>曲率</button></div></div></div>
+            <div class="row"><div class="txt"><b>转向极限测试</b><span>仅静止时人工左右打方向做只读记录；不主动施加转向力矩</span></div><div class="ctrl"><button class="switch" role="switch" aria-checked="false" aria-label="转向极限测试"></button></div></div>
+            <div class="row"><div class="txt"><b>转向极限测试轮数</b><span>左右各到达一次 ±180° 记一轮；满轮写入报告并自动回写开关为关</span></div><div class="ctrl"><div class="seg" data-seg><button>5</button><button aria-pressed="true">10</button><button>20</button></div></div></div>
+            <div class="row"><div class="txt"><b>转向极限测试报告</b><span>最近一次转向极限测试生成的文字报告；尚未完成时显示「无」</span></div><div class="ctrl"><span class="val">无</span></div></div>
+          </div>
+
+          <div class="card glass" style="margin-top:8px">
+            <div class="row clickable" id="crashRow"><div class="txt"><b>错误日志</b><span>查看设备 /var/crash 下的错误日志列表与最新文件开头；只读，不修改文件</span></div><div class="ctrl"><button class="btn" id="openCrash">查看</button></div></div>
           </div>
         </div>
       </main>
 
-      <div class="scrim" id="scrim"></div>
-      <div class="sheet" id="sheet">
-        <div class="handle"></div>
-        <h3>配对码</h3>
-        <p>扫码或在手机端输入以下 6 位码，2 分钟内有效</p>
-        <div class="code"><b>4 8 2 9 1 6</b><canvas class="qr" id="qr" width="92" height="92"></canvas></div>
-        <div class="foot2">
-          <button class="btn" id="closeSheet">关闭</button>
-          <button class="btn">刷新</button>
+      <!-- ===== 模态：自定义参数 ===== -->
+      <div class="overlay" id="torqueOverlay" aria-hidden="true">
+        <div class="modal wide" role="dialog" aria-label="自定义参数">
+          <div class="modal-head">
+            <h3>自定义参数</h3>
+            <span class="tag info">C3-R10 · 扭矩横向子页</span>
+            <button class="btn" id="torqueBack">返回</button>
+          </div>
+          <p class="sub">对应 C3 Customize Params · 全部默认关闭，关闭时 torqued / latcontrol_torque 走官方路径</p>
+          <div class="card">
+            <div class="row"><div class="txt"><b>Self-Tune 自学习</b><span>按行车数据学习横向加速度系数、偏移与摩擦系数；手动实时调参开启时暂停</span></div><div class="ctrl"><button class="switch" role="switch" aria-checked="false" aria-label="Self-Tune 自学习" id="selfTune"></button></div></div>
+            <div class="row"><div class="txt"><b>Self-Tune 宽松设置 (Beta)</b><span>降低学习门槛并放宽参数合理性边界；误学习风险更高</span></div><div class="ctrl"><button class="switch" role="switch" aria-checked="false" aria-label="Self-Tune 宽松设置"></button></div></div>
+            <div class="row"><div class="txt"><b>启用自定义调参</b><span>修改下方参数会覆盖 torque_data 离线标定值；关闭仅收起内部项</span></div><div class="ctrl"><button class="switch" role="switch" aria-checked="true" aria-label="启用自定义调参"></button></div></div>
+            <div class="row"><div class="txt"><b>手动实时调参</b><span>强制扭矩横向使用下方固定值；开启后自学习暂停，需重启 card / 车机</span></div><div class="ctrl"><button class="switch" role="switch" aria-checked="false" aria-label="手动实时调参" id="overrideToggle"></button></div></div>
+            <div class="row"><div class="txt"><b id="lafTitle">横向加速度系数（仅离线）</b><span>范围 0.01 ~ 5.00 m/s²，默认 2.50</span></div><div class="ctrl"><div class="stepper" data-stepper="latAccel"><button data-key="latAccel" data-step="-1" aria-label="减小">-</button><span class="stepper-val" data-value="latAccel">2.50 m/s²</span><button data-key="latAccel" data-step="1" aria-label="增大">+</button></div></div></div>
+            <div class="row"><div class="txt"><b id="frictionTitle">摩擦系数（仅离线）</b><span>范围 0.01 ~ 1.00，默认 0.10</span></div><div class="ctrl"><div class="stepper" data-stepper="friction"><button data-key="friction" data-step="-1" aria-label="减小">-</button><span class="stepper-val" data-value="friction">0.10</span><button data-key="friction" data-step="1" aria-label="增大">+</button></div></div></div>
+          </div>
+          <div class="note" style="padding-left:2px">手动实时调参需要同时开启「强制扭矩横向控制」并在重启 card / 车机后实时生效。</div>
         </div>
       </div>
+
+      <!-- ===== 模态：错误日志 ===== -->
+      <div class="overlay" id="crashOverlay" aria-hidden="true">
+        <div class="modal" role="dialog" aria-label="错误日志">
+          <div class="modal-head">
+            <h3>错误日志</h3>
+            <span class="tag dim">只读 · /var/crash</span>
+            <button class="btn" id="crashClose">关闭</button>
+          </div>
+          <p class="sub">列出目录文件与最新文件开头（最多 5 个文件 / 12 行摘要）；不修改或删除任何文件</p>
+          <div class="card">
+            <div class="row"><div class="txt"><b>/var/crash/crash-20261228-1812.log</b><span>18.4 KB · 最新</span></div><div class="ctrl"><span class="tag warn">最新</span></div></div>
+            <div class="row"><div class="txt"><b>/var/crash/swaglog-20261228-1710.log</b><span>9.1 KB</span></div><div class="ctrl"><span class="tag dim">2 小时前</span></div></div>
+            <div class="row"><div class="txt"><b>/var/crash/dmesg-20261227-2154.log</b><span>6.8 KB</span></div><div class="ctrl"><span class="tag dim">昨天</span></div></div>
+          </div>
+          <pre class="log-pre">错误日志 3 个（/var/crash）：
+- crash-20261228-1812.log (18.4 KB)
+- swaglog-20261228-1710.log (9.1 KB)
+- dmesg-20261227-2154.log (6.8 KB)
+
+最新文件 crash-20261228-1812.log 摘要：
+18:12:03 controlsd started
+18:12:04 MADS state: lat_active=1 op_active=0
+18:12:06 ALC: waiting for blindspot clear (left)
+18:12:08 ALC: lane change started (left)
+18:12:11 ALC: finished, latch set
+18:12:12 torqued: Self-Tune paused (override enabled)</pre>
+          <div class="modal-actions"><button class="btn" id="crashClose2">关闭</button></div>
+        </div>
+      </div>
+
+      <!-- ===== 模态：格式化确认 ===== -->
+      <div class="overlay" id="formatOverlay" aria-hidden="true">
+        <div class="modal" style="width:min(520px,92%)" role="dialog" aria-label="格式化外部存储">
+          <div class="modal-head">
+            <h3>格式化外部存储</h3>
+            <span class="tag warn">不可恢复</span>
+          </div>
+          <p class="sub">检测到 /dev/sdg，但不是带 openpilot 标签的 ext4 分区。</p>
+          <div class="note" style="padding:10px 12px;border-radius:12px;background:rgba(255,90,95,.08);border:1px solid rgba(255,90,95,.22);color:var(--c-text-secondary)">
+            将执行 <span class="mono">wipefs -a /dev/sdg</span> → GPT ext4（LABEL=openpilot）→ 挂载到 /mnt/external_realdata。<br>
+            会清空整个驱动器，仅用于空白或确认无数据的 U 盘。操作前会校验 /dev/sdg 不是根设备。
+          </div>
+          <div class="modal-actions">
+            <button class="btn" id="formatCancel">取消</button>
+            <button class="btn danger" id="formatConfirm">确认格式化</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="toast" id="toast"></div>
     </section>
   </div>
 
-  <div class="foot"><kbd>1</kbd> 行车 · <kbd>2</kbd> 设置 · 所有颜色/圆角/字号来自 design/tokens/design_tokens.json（tokens.css 自动生成）</div>
+  <div class="foot"><kbd>1</kbd> 行车 · <kbd>2</kbd> 设置 · 侧栏切换 10 个面板 · 行车页顶部按钮切换演示情景 · 示意数据，以实车为准</div>
 </div>
 
 <script>
@@ -517,7 +866,8 @@ input[type=range]:focus-visible{outline:2px solid var(--c-state-focus-ring);outl
     scOn.classList.toggle('hide', !on);
     scSet.classList.toggle('hide', on);
     $$('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.goto === name));
-    if (!on) closeSheet();
+    $('#scenarios').style.display = on ? 'flex' : 'none';
+    if (!on) closeAllOverlays();
     fit();
   }
   $('#tabs').addEventListener('click', e => {
@@ -526,16 +876,33 @@ input[type=range]:focus-visible{outline:2px solid var(--c-state-focus-ring);outl
   addEventListener('keydown', e => {
     if (e.key === '1') goto('onroad');
     if (e.key === '2') goto('settings');
-    if (e.key === 'Escape') closeSheet();
+    if (e.key === 'Escape') closeAllOverlays();
   });
 
   /* ---------- 自适应缩放 ---------- */
   function fit() {
     const app = $('#app');
-    const s = Math.min(1, (innerWidth - 60) / 1100, (innerHeight - 100) / 660);
+    const s = Math.min(1, (innerWidth - 60) / 1100, (innerHeight - 90) / 650);
     app.style.transform = `scale(${s.toFixed(3)})`;
   }
   addEventListener('resize', fit);
+
+  /* ---------- 示意二维码（伪码，扫不出来） ---------- */
+  function drawFakeQR(el) {
+    if (!el) return;
+    const n = 21;
+    const finder = (x, y, ox, oy) => x >= ox && x < ox + 7 && y >= oy && y < oy + 7 &&
+      (x === ox || x === ox + 6 || y === oy || y === oy + 6 || (x >= ox + 2 && x <= ox + 4 && y >= oy + 2 && y <= oy + 4));
+    let s = 0x5eed;
+    const rnd = () => (s = (s * 1664525 + 1013904223) >>> 0) / 4294967296;
+    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+      const cell = document.createElement('i');
+      const dark = finder(x, y, 0, 0) || finder(x, y, 14, 0) || finder(x, y, 0, 14) || rnd() > 0.52;
+      if (dark) cell.classList.add('on');
+      el.appendChild(cell);
+    }
+  }
+  drawFakeQR($('#qrBox'));
 
   /* ---------- 时钟 ---------- */
   function tickClock() {
@@ -545,71 +912,241 @@ input[type=range]:focus-visible{outline:2px solid var(--c-state-focus-ring);outl
   tickClock(); setInterval(tickClock, 15000);
 
   /* ---------- 弹层 ---------- */
-  const sheet = $('#sheet'), scrim = $('#scrim');
-  const openSheet = () => { sheet.classList.add('open'); scrim.classList.add('open'); };
-  const closeSheet = () => { sheet.classList.remove('open'); scrim.classList.remove('open'); };
-  $('#pairBtn').addEventListener('click', openSheet);
-  $('#closeSheet').addEventListener('click', closeSheet);
-  scrim.addEventListener('click', closeSheet);
+  const overlays = $$('.overlay');
+  const openOverlay = id => { const el = document.getElementById(id); if (el) { el.classList.add('open'); el.setAttribute('aria-hidden','false'); } };
+  const closeOverlay = id => { const el = document.getElementById(id); if (el) { el.classList.remove('open'); el.setAttribute('aria-hidden','true'); } };
+  function closeAllOverlays() { overlays.forEach(el => { el.classList.remove('open'); el.setAttribute('aria-hidden','true'); }); }
+  overlays.forEach(ov => ov.addEventListener('click', e => { if (e.target === ov) closeOverlay(ov.id); }));
 
-  /* ---------- 控件 ---------- */
-  const root = document.documentElement, rootStyle = root.style;
-  const cssVar = n => getComputedStyle(root).getPropertyValue(n).trim();
-  const withAlpha = (rgba, a) => {
-    const m = rgba.match(/rgba?\(([^)]+)\)/);
-    if (!m) return rgba;
-    const [r, g, b] = m[1].split(',').map(s => s.trim());
-    return `rgba(${r},${g},${b},${Math.min(1, a).toFixed(3)})`;
-  };
-  const FILL = cssVar('--c-glass-fill'), FILL_STRONG = cssVar('--c-glass-fill-strong');
-  function setGlassAlpha(pct) {
-    const a = pct / 100;
-    rootStyle.setProperty('--glass-fill', withAlpha(FILL, a));
-    rootStyle.setProperty('--glass-fill-strong', withAlpha(FILL_STRONG, Math.min(0.96, a + 0.17)));
-    // 行车页下限 60%：车速/告警必须保住对比度
-    const aOn = Math.max(a, 0.6);
-    scOn.style.setProperty('--glass-fill', withAlpha(FILL, aOn));
-    scOn.style.setProperty('--glass-fill-strong', withAlpha(FILL_STRONG, Math.min(0.96, aOn + 0.17)));
-    const el = $('#glassAlpha');
-    if (el) el.value = pct;
-    $('#glassAlphaVal').textContent = pct + '%';
+  /* ---------- 视觉提示 ---------- */
+  let toastTimer = null;
+  function toast(msg) {
+    const el = $('#toast'); if (!el) return;
+    el.textContent = msg; el.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
   }
-  setGlassAlpha(55);
 
-  $$('.switch').forEach(sw => sw.addEventListener('click', () => {
-    sw.setAttribute('aria-checked', sw.getAttribute('aria-checked') === 'true' ? 'false' : 'true');
-  }));
-  $$('[data-seg]').forEach(seg => seg.addEventListener('click', e => {
-    const b = e.target.closest('button'); if (!b) return;
-    $$('button', seg).forEach(x => x.setAttribute('aria-pressed', String(x === b)));
-    if (seg.hasAttribute('data-blur')) rootStyle.setProperty('--glass-blur-k', b.dataset.k);
-  }));
-  const bindRange = (id, fmt) => {
-    const el = $('#' + id), out = $('#' + id + 'Val');
-    const upd = () => out.textContent = fmt(el.value);
-    el.addEventListener('input', upd); upd();
+  /* ---------- 行车情景 ---------- */
+  const SCEN_SPEED = { default: 68, lanechange: 68, blindspot: 68, standstill: 0, tuning: 72, calib: 54, overspeed: 89 };
+  let v = 68, target = 68;
+  let laneTimer = null, laneStep = 0;
+  const chipEls = {};
+  $$('#chips .hud-chip').forEach(el => { chipEls[el.dataset.k] = el; });
+  const showChips = keys => {
+    const want = new Set(keys);
+    Object.entries(chipEls).forEach(([k, el]) => { el.hidden = !want.has(k); });
   };
-  bindRange('speedOffset', v => `${v >= 0 ? '+' : ''}${v} km/h`);
-  bindRange('brightness', v => `${v}%`);
-  $('#glassAlpha').addEventListener('input', e => setGlassAlpha(+e.target.value));
 
-  /* 侧栏跳转 */
-  const content = $('#content');
-  $$('.rail button').forEach(b => b.addEventListener('click', () => {
-    $$('.rail button').forEach(x => x.classList.toggle('on', x === b));
-    const t = document.getElementById(b.dataset.sec);
-    if (t) content.scrollTo({ top: t.offsetTop - 10, behavior: 'smooth' });
-  }));
+  function setScenario(name) {
+    if (!(name in SCEN_SPEED)) name = 'default';
+    scOn.dataset.scenario = name;
+    $$('#scenarios button').forEach(b => b.classList.toggle('on', b.dataset.scen === name));
+    clearInterval(laneTimer); laneTimer = null;
+    target = SCEN_SPEED[name];
+    v = target;
+    $('#accSpeed').textContent = '85';
+    if (name === 'lanechange') {
+      laneStep = 0;
+      const seq = [['lat_only', 'waiting'], ['lat_only', 'changing'], ['lat_only', 'latched']];
+      const step = () => showChips(seq[laneStep++ % seq.length]);
+      step();
+      laneTimer = setInterval(step, 2200);
+    } else if (name === 'blindspot') {
+      showChips(['lat_only', 'blindspot']);
+    } else if (name === 'standstill' || name === 'calib') {
+      showChips([]);
+    } else {
+      showChips(['lat_only']);
+    }
+  }
+  $('#scenarios').addEventListener('click', e => {
+    const b = e.target.closest('button'); if (b) setScenario(b.dataset.scen);
+  });
+
+  /* ---------- 侧栏面板 ---------- */
+  const panels = $$('.panel');
+  const navBtns = $$('.rail .nav-btn');
+  function showPanel(key) {
+    const ids = panels.map(p => p.id.replace('panel-',''));
+    if (!ids.includes(key)) key = 'assist';
+    panels.forEach(p => p.classList.toggle('active', p.id === 'panel-' + key));
+    navBtns.forEach(b => b.classList.toggle('on', b.dataset.panel === key));
+    $('#content').scrollTop = 0;
+    closeAllOverlays();
+  }
+  navBtns.forEach(b => b.addEventListener('click', () => showPanel(b.dataset.panel)));
+
+  /* ---------- 控件：开关 / 分段 / 步进器 / 其他 ---------- */
+  const stepState = { laneOffset: 0, angleOffset: 0, latAccel: 2.5, friction: 0.1 };
+  const stepCfg = {
+    laneOffset: { min:-20, max:20, step:5, fmt:v => (v > 0 ? '+' : '') + v + ' cm' },
+    angleOffset: { min:-10, max:10, step:1, fmt:v => (v > 0 ? '+' : '') + v + '°' },
+    latAccel: { min:0.01, max:5, step:0.05, fmt:v => v.toFixed(2) + ' m/s²' },
+    friction: { min:0.01, max:1, step:0.05, fmt:v => v.toFixed(2) },
+  };
+  function renderStep(key) {
+    const cfg = stepCfg[key];
+    $$('[data-value="' + key + '"]').forEach(el => { el.textContent = cfg.fmt(stepState[key]); });
+  }
+  function syncOverrideLabels() {
+    const on = $('#overrideToggle')?.getAttribute('aria-checked') === 'true';
+    const suffix = on ? '实时+离线' : '仅离线';
+    const laf = $('#lafTitle'), fr = $('#frictionTitle');
+    if (laf) laf.textContent = '横向加速度系数（' + suffix + '）';
+    if (fr) fr.textContent = '摩擦系数（' + suffix + '）';
+  }
+  function syncAdvanced() {
+    const on = $('#showAdvanced')?.getAttribute('aria-checked') === 'true';
+    const card = $('#advancedCard');
+    if (card) card.hidden = !on;
+  }
+
+  document.addEventListener('click', e => {
+    // 开关
+    const sw = e.target.closest('.switch');
+    if (sw) {
+      const next = sw.getAttribute('aria-checked') !== 'true';
+      sw.setAttribute('aria-checked', String(next));
+      if (sw.id === 'showAdvanced') syncAdvanced();
+      if (sw.id === 'overrideToggle') {
+        syncOverrideLabels();
+        if (next && $('#selfTune')) $('#selfTune').setAttribute('aria-checked', 'false');
+      }
+      if (sw.id === 'selfTune' && next && $('#overrideToggle')) {
+        $('#overrideToggle').setAttribute('aria-checked', 'false');
+        syncOverrideLabels();
+      }
+      return;
+    }
+    // 分段控件
+    const segBtn = e.target.closest('.seg button');
+    if (segBtn) {
+      $$('button', segBtn.closest('.seg')).forEach(x => x.setAttribute('aria-pressed', String(x === segBtn)));
+      return;
+    }
+    // 步进器
+    const stepBtn = e.target.closest('[data-step]');
+    if (stepBtn) {
+      const key = stepBtn.dataset.key, cfg = stepCfg[key];
+      if (cfg) {
+        const raw = stepState[key] + (+stepBtn.dataset.step) * cfg.step;
+        stepState[key] = Math.max(cfg.min, Math.min(cfg.max, Math.round(raw * 100) / 100));
+        renderStep(key);
+      }
+      return;
+    }
+    // 模型星标
+    const star = e.target.closest('[data-star]');
+    if (star) {
+      const on = !star.classList.contains('on');
+      star.classList.toggle('on', on);
+      star.textContent = on ? '★' : '☆';
+      return;
+    }
+    const modelAct = e.target.closest('[data-model-act]');
+    if (modelAct) {
+      toast(modelAct.textContent.trim() === '切换' ? '正在校验并切换模型…' : '开始下载模型（支持断点续传）…');
+      return;
+    }
+    // Torque modal / crash modal
+    if (e.target.closest('#torqueRow') || e.target.closest('#openTorque')) { openOverlay('torqueOverlay'); return; }
+    if (e.target.closest('#torqueBack')) { closeOverlay('torqueOverlay'); return; }
+    if (e.target.closest('#crashRow') || e.target.closest('#openCrash')) { openOverlay('crashOverlay'); return; }
+    if (e.target.closest('#crashClose') || e.target.closest('#crashClose2')) { closeOverlay('crashOverlay'); return; }
+
+    // 日志上传
+    if (e.target.closest('#uploadLog')) {
+      $('#logStatus').textContent = '已排队，下一次联网时上传';
+      toast('日志上传已排队');
+      return;
+    }
+    // 原地标定
+    if (e.target.closest('#calibBtn')) {
+      const btn = $('#calibBtn');
+      if (btn.textContent.trim() === '开始标定') {
+        btn.textContent = '停止标定';
+        $('#calibStep').textContent = '等待开始（P 挡 / 静止）';
+        $('#calibResult').textContent = '进行中';
+        toast('原地标定需挂 P 挡且车辆静止');
+      } else {
+        btn.textContent = '开始标定';
+        $('#calibStep').textContent = '已中止';
+        $('#calibResult').textContent = '未完成';
+        toast('已停止原地标定');
+      }
+      return;
+    }
+    // 模型刷新 / 清理 / 切回
+    if (e.target.closest('#refreshModels')) {
+      $('#modelStatus').textContent = '已获取 4 个模型（12-28 18:20）';
+      toast('已刷新模型列表');
+      return;
+    }
+    if (e.target.closest('#clearCache')) {
+      $('#cacheDesc').textContent = '可清理：0 MB';
+      $('#cacheDesc').closest('.row').classList.add('muted');
+      toast('已清理 2 个未使用模型，释放 412 MB');
+      return;
+    }
+    if (e.target.closest('#stockModel')) {
+      toast('已切回官方内置模型（已下载文件保留）');
+      return;
+    }
+    if (e.target.closest('#checkUpdate')) { toast('已是最新版本'); return; }
+    if (e.target.closest('#rebootBtn')) { toast('预览不执行重启'); return; }
+  });
+
+  /* ---------- 外部存储状态演示 ---------- */
+  const storageStates = {
+    mounted: {
+      btn: '卸载', tag: '已挂载', tagClass: 'ok',
+      desc: '外部存储：已挂载到 /mnt/external_realdata，已用 3.2G / 29.8G。点击「卸载」后可安全拔出。'
+    },
+    no_drive: {
+      btn: '查看', tag: '未检测到', tagClass: 'dim',
+      desc: '外部存储：未检测到驱动器（/dev/sdg）。请将标有 openpilot 的 ext4 U 盘插入辅助口，插入后点「查看」。'
+    },
+    needs_format: {
+      btn: '格式化', tag: '需格式化', tagClass: 'warn',
+      desc: '外部存储：检测到 /dev/sdg，但不是带 openpilot 标签的 ext4 分区。点「格式化」会清空整个驱动器，仅用于空白或确认无数据的 U 盘。'
+    },
+  };
+  let storageState = 'mounted';
+  function renderStorage() {
+    const st = storageStates[storageState];
+    const btn = $('#storageBtn'), tag = $('#storageTag'), desc = $('#storageDesc');
+    if (!btn) return;
+    btn.textContent = st.btn;
+    tag.textContent = st.tag;
+    tag.className = 'tag ' + st.tagClass;
+    desc.textContent = st.desc;
+  }
+  document.addEventListener('click', e => {
+    if (e.target.closest('#storageBtn')) {
+      if (storageState === 'mounted') { storageState = 'no_drive'; renderStorage(); toast('已卸载外部存储'); }
+      else if (storageState === 'no_drive') { storageState = 'needs_format'; renderStorage(); toast('演示：检测到未格式化 U 盘'); }
+      else { openOverlay('formatOverlay'); }
+      return;
+    }
+    if (e.target.closest('#formatCancel')) { closeOverlay('formatOverlay'); toast('已取消格式化'); return; }
+    if (e.target.closest('#formatConfirm')) {
+      storageState = 'mounted'; renderStorage(); closeOverlay('formatOverlay');
+      toast('已格式化 /dev/sdg1 并挂载到 /mnt/external_realdata');
+      return;
+    }
+  });
 
   /* ---------- 速度环 ---------- */
   const R = 78, C = 2 * Math.PI * R;
   const bar = $('#ringBar'), spdEl = $('#spd');
   bar.style.strokeDasharray = C;
-  let v = 64, target = 68, t0 = performance.now();
+  let t0 = performance.now();
   function updateSpeed(now) {
     const dt = Math.min(0.05, (now - t0) / 1000); t0 = now;
-    const goal = target + Math.sin(now / 1400) * 1.2;
-    v += (goal - v) * Math.min(1, dt * 2.2);
+    const goal = target > 0 ? target + Math.sin(now / 1400) * 1.1 : 0;
+    v += (goal - v) * Math.min(1, dt * 2.4);
+    if (Math.abs(goal - v) < 0.05) v = goal;
     spdEl.textContent = Math.round(v);
     bar.style.strokeDashoffset = C * (1 - Math.min(1, v / 160));
   }
@@ -619,11 +1156,9 @@ input[type=range]:focus-visible{outline:2px solid var(--c-state-focus-ring);outl
   let W = 1080, H = 540, DPR = 1;
   const F = 560, CAMH = 1.35;
   let HORIZON = 216;
-
   const lights = Array.from({ length: 46 }, () => ({
     x: Math.random(), y: Math.random(), r: Math.random() * 1.6 + .4, a: Math.random() * .35 + .12
   }));
-
   function resize() {
     const r = cv.getBoundingClientRect();
     DPR = Math.min(2, window.devicePixelRatio || 1);
@@ -636,25 +1171,21 @@ input[type=range]:focus-visible{outline:2px solid var(--c-state-focus-ring);outl
 
   function road(now) {
     const t = now / 1000;
-    // 天空
     let g = ctx.createLinearGradient(0, 0, 0, HORIZON + 30);
     g.addColorStop(0, '#090b10'); g.addColorStop(.62, '#101722'); g.addColorStop(1, '#1b2734');
     ctx.fillStyle = g; ctx.fillRect(0, 0, W, HORIZON + 30);
 
-    // 远处城市灯
     for (const l of lights) {
       ctx.beginPath();
       ctx.arc(l.x * W, HORIZON - 4 - l.y * 42, l.r, 0, 7);
       ctx.fillStyle = `rgba(190,215,255,${l.a})`; ctx.fill();
     }
-    // 地平线光带
     g = ctx.createLinearGradient(0, HORIZON - 22, 0, HORIZON + 46);
     g.addColorStop(0, 'rgba(77,163,255,0)');
     g.addColorStop(.55, 'rgba(77,163,255,0.13)');
     g.addColorStop(1, 'rgba(77,163,255,0)');
     ctx.fillStyle = g; ctx.fillRect(0, HORIZON - 22, W, 68);
 
-    // 路面（近端压到画面底部，避免出现暗带）
     const [xl, yFar] = proj(-9.2, 300), [xr] = proj(9.2, 300);
     const [xlN, yNear] = proj(-19, 2.3), [xrN] = proj(19, 2.3);
     g = ctx.createLinearGradient(0, HORIZON, 0, H);
@@ -663,7 +1194,6 @@ input[type=range]:focus-visible{outline:2px solid var(--c-state-focus-ring);outl
     ctx.moveTo(xl, yFar); ctx.lineTo(xr, yFar); ctx.lineTo(xrN, yNear); ctx.lineTo(xlN, yNear);
     ctx.closePath(); ctx.fillStyle = g; ctx.fill();
 
-    // 本车道淡蓝引导
     const [l1, y1] = proj(-1.75, 2.3), [l2, y2] = proj(1.75, 2.3);
     const [l3, y3] = proj(-1.75, 120), [l4, y4] = proj(1.75, 120);
     g = ctx.createLinearGradient(0, y4, 0, H);
@@ -671,7 +1201,6 @@ input[type=range]:focus-visible{outline:2px solid var(--c-state-focus-ring);outl
     ctx.beginPath(); ctx.moveTo(l3, y3); ctx.lineTo(l4, y4); ctx.lineTo(l2, y2); ctx.lineTo(l1, y1);
     ctx.closePath(); ctx.fillStyle = g; ctx.fill();
 
-    // 车道线
     const seg = (xm, dashed, color, glow, widthK) => {
       const period = 9, dash = 4.8, phase = (t * 30) % period;
       ctx.lineCap = 'round';
@@ -706,7 +1235,6 @@ input[type=range]:focus-visible{outline:2px solid var(--c-state-focus-ring);outl
     ctx.roundRect(cx1, topY, cx2 - cx1, cy1 - topY, 6);
     ctx.fillStyle = 'rgba(12,15,20,.92)'; ctx.fill();
     ctx.strokeStyle = 'rgba(160,185,215,.18)'; ctx.lineWidth = 1; ctx.stroke();
-    // 尾灯
     const lampY = cy1 - (cy1 - topY) * .34;
     const lw = Math.max(3, (cx2 - cx1) * .16);
     ctx.shadowColor = 'rgba(255,60,60,.9)'; ctx.shadowBlur = 16;
@@ -715,7 +1243,6 @@ input[type=range]:focus-visible{outline:2px solid var(--c-state-focus-ring);outl
     ctx.fillRect(cx2 - (cx2 - cx1) * .12 - lw, lampY, lw, lw * .55);
     ctx.shadowBlur = 0;
 
-    // 地面反光
     g = ctx.createLinearGradient(0, HORIZON, 0, H);
     g.addColorStop(0, 'rgba(255,255,255,0)');
     g.addColorStop(1, 'rgba(255,255,255,0.025)');
@@ -744,73 +1271,67 @@ input[type=range]:focus-visible{outline:2px solid var(--c-state-focus-ring);outl
     requestAnimationFrame(loop);
   }
 
-  /* ---------- 配对二维码（示意图，不可扫描） ---------- */
-  (function drawQR() {
-    const el = document.getElementById('qr');
-    if (!el) return;
-    const N = 25, MOD = 3, PAD = 2, S = MOD * (N + PAD * 2);
-    el.width = el.height = S;
-    const c = el.getContext('2d');
-    c.fillStyle = '#f2f4f7'; c.fillRect(0, 0, S, S);
-    c.fillStyle = '#0b0d10';
-    let seed = 20211211;
-    const rnd = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
-    const inFinder = (x, y) => (x < 7 && y < 7) || (x > N - 8 && y < 7) || (x < 7 && y > N - 8);
-    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
-      if (inFinder(x, y)) continue;
-      if (rnd() > 0.52) c.fillRect((x + PAD) * MOD, (y + PAD) * MOD, MOD, MOD);
-    }
-    const finder = (ox, oy) => {
-      c.fillStyle = '#0b0d10'; c.fillRect((ox + PAD) * MOD, (oy + PAD) * MOD, 7 * MOD, 7 * MOD);
-      c.fillStyle = '#f2f4f7'; c.fillRect((ox + 1 + PAD) * MOD, (oy + 1 + PAD) * MOD, 5 * MOD, 5 * MOD);
-      c.fillStyle = '#0b0d10'; c.fillRect((ox + 2 + PAD) * MOD, (oy + 2 + PAD) * MOD, 3 * MOD, 3 * MOD);
-    };
-    finder(0, 0); finder(N - 7, 0); finder(0, N - 7);
-  })();
-
-  /* ---------- 交互自检（?selftest=1，供无头浏览器验证） ---------- */
+  /* ---------- 交互自检（?selftest=1） ---------- */
   if (location.search.includes('selftest')) {
     const res = {};
-    const sw = document.querySelector('.switch');
+    res.assistRows = document.querySelectorAll('#panel-assist .row').length === 32;
+    res.qr = document.querySelectorAll('#qrBox i').length === 441;
+    const sw = $('#panel-assist .switch');
     const before = sw.getAttribute('aria-checked');
     sw.click();
     res.switchFlip = before !== sw.getAttribute('aria-checked');
+    sw.click();
 
-    const seg = document.querySelector('[data-seg]');
+    const seg = $('#panel-assist .seg');
     const pick = seg.querySelectorAll('button')[2];
     pick.click();
     res.segPress = pick.getAttribute('aria-pressed') === 'true';
 
-    document.querySelector('.rail button[data-sec="sec-net"]').click();
-    res.railActive = document.querySelector('.rail button.on').dataset.sec === 'sec-net';
+    document.querySelector('.rail button[data-panel="visuals"]').click();
+    res.railSwitch = document.querySelector('.panel.active').id === 'panel-visuals';
 
-    document.getElementById('pairBtn').click();
-    res.sheetOpen = document.getElementById('sheet').classList.contains('open');
-    document.getElementById('closeSheet').click();
-    res.sheetClosed = !document.getElementById('sheet').classList.contains('open');
+    setScenario('standstill');
+    res.scenario = scOn.dataset.scenario === 'standstill' && getComputedStyle($('.lead-start')).display !== 'none';
+    setScenario('default');
 
-    const qr = document.getElementById('qr');
-    const px = qr.getContext('2d').getImageData(0, 0, qr.width, qr.height).data;
-    let dark = 0;
-    for (let i = 0; i < px.length; i += 4) if (px[i] < 60) dark++;
-    res.qrPainted = dark > 400;
+    document.querySelector('.rail button[data-panel="assist"]').click();
+    document.getElementById('openTorque').click();
+    res.torqueOpen = document.getElementById('torqueOverlay').classList.contains('open');
+    document.getElementById('torqueBack').click();
+    res.torqueClose = !document.getElementById('torqueOverlay').classList.contains('open');
 
-    const g0 = cssVar('--glass-fill');
-    const ga = document.getElementById('glassAlpha');
-    ga.value = 85;
-    ga.dispatchEvent(new Event('input'));
-    res.glassAlpha = cssVar('--glass-fill') !== g0 && document.getElementById('glassAlphaVal').textContent === '85%';
-    const blurSeg = document.querySelector('[data-blur]');
-    blurSeg.querySelectorAll('button')[2].click();
-    res.blurStep = cssVar('--glass-blur-k') === '1.4';
-    ga.value = 35;
-    ga.dispatchEvent(new Event('input'));
-    const onFill = getComputedStyle(document.getElementById('sc-onroad')).getPropertyValue('--glass-fill').trim();
-    res.onroadFloor = /0\.6\d*\)/.test(onFill);
-    setGlassAlpha(55);
+    document.querySelector('.rail button[data-panel="developer"]').click();
+    document.getElementById('openCrash').click();
+    res.crashOpen = document.getElementById('crashOverlay').classList.contains('open');
+    document.getElementById('crashClose').click();
+    res.crashClose = !document.getElementById('crashOverlay').classList.contains('open');
+
+    const adv = document.getElementById('showAdvanced');
+    adv.click();
+    res.advancedHide = document.getElementById('advancedCard').hidden === true;
+    adv.click();
+    res.advancedShow = document.getElementById('advancedCard').hidden === false;
+
+    // 外部存储：已挂载 → 未插盘 → 需格式化 → 确认格式化后回到已挂载
+    document.getElementById('storageBtn').click();
+    res.storeNoDrive = document.getElementById('storageBtn').textContent === '查看';
+    document.getElementById('storageBtn').click();
+    res.storeNeedsFormat = document.getElementById('storageBtn').textContent === '格式化';
+    document.getElementById('storageBtn').click();
+    res.formatDialog = document.getElementById('formatOverlay').classList.contains('open');
+    document.getElementById('formatConfirm').click();
+    res.storeMounted = document.getElementById('storageBtn').textContent === '卸载';
+
+    document.querySelector('.rail button[data-panel="assist"]').click();
+    const plus = document.querySelector('#panel-assist [data-key="laneOffset"][data-step="1"]');
+    const minus = document.querySelector('#panel-assist [data-key="laneOffset"][data-step="-1"]');
+    plus.click();
+    res.stepper = document.querySelector('[data-value="laneOffset"]').textContent === '+5 cm';
+    minus.click();
+    res.stepperReset = document.querySelector('[data-value="laneOffset"]').textContent === '0 cm';
 
     res.tokens = getComputedStyle(document.documentElement).getPropertyValue('--c-glass-sheet').trim();
-    res.pass = Object.entries(res).every(([k, v]) => (k === 'tokens' ? !!v : v === true));
+    res.pass = Object.entries(res).every(([k, val]) => (k === 'tokens' ? !!val : val === true));
     document.title = 'SELFTEST ' + JSON.stringify(res);
     const pre = document.createElement('pre');
     pre.id = 'selftest';
@@ -819,53 +1340,22 @@ input[type=range]:focus-visible{outline:2px solid var(--c-state-focus-ring);outl
     document.body.appendChild(pre);
   }
 
-  /* ---------- 角标演示：把四种状态轮流演一遍 ---------- */
-  const CHIP_SEQ = [
-    ['lat'],
-    ['lat', 'chg'],
-    ['wait'],
-    ['bsm'],
-    [],
-  ];
-  let chipStep = 0;
-  const chipEls = {};
-  document.querySelectorAll('#chips .chip').forEach(el => { chipEls[el.dataset.k] = el; });
-  const showChips = (keys) => {
-    const want = new Set(keys);
-    Object.entries(chipEls).forEach(([k, el]) => { el.hidden = !want.has(k); });
-  };
-  const forceChips = new URLSearchParams(location.search).get('chips');
-  if (forceChips !== null) {
-    showChips(forceChips ? forceChips.split(',') : []);
-  } else {
-    setInterval(() => {
-      showChips(CHIP_SEQ[chipStep % CHIP_SEQ.length]);
-      chipStep++;
-    }, 3200);
-  }
-
   /* ---------- 启动 ---------- */
-  resize(); fit();
+  resize(); fit(); showPanel('assist'); setScenario('default');
   addEventListener('resize', resize);
   requestAnimationFrame(loop);
+
   const hash = location.hash.replace('#', '');
-  if (hash.startsWith('settings')) { goto('settings'); if (hash.includes('pair')) openSheet(); }
-  const jump = ['display', 'car', 'net', 'sys'].find(k => hash.includes(k));
-  if (jump) {
-    const t = document.getElementById('sec-' + jump);
-    if (t) {
-      content.scrollTo({ top: t.offsetTop - 10 });
-      $$('.rail button').forEach(b => b.classList.toggle('on', b.dataset.sec === 'sec-' + jump));
-    }
+  const panelKey = (hash.match(/^settings-?(.*)$/) || [])[1];
+  if (hash.startsWith('settings')) {
+    goto('settings');
+    if (panelKey) showPanel(panelKey);
   }
+  const scenKey = (hash.match(/^onroad-?(.*)$/) || [])[1];
+  if (scenKey) setScenario(scenKey);
   const q = new URLSearchParams(location.search);
-  if (q.has('glass')) setGlassAlpha(Math.max(30, Math.min(90, +q.get('glass'))));
-  if (q.has('blur')) rootStyle.setProperty('--glass-blur-k', q.get('blur'));
-  setTimeout(() => {
-    const a = $('#alert');
-    a.classList.add('show');
-    setTimeout(() => a.classList.remove('show'), 5200);
-  }, 1400);
+  if (q.has('panel')) { goto('settings'); showPanel(q.get('panel')); }
+  if (q.has('scenario')) { goto('onroad'); setScenario(q.get('scenario')); }
 })();
 </script>
 </body>
