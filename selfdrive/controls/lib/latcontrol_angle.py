@@ -12,6 +12,14 @@ class LatControlAngle(LatControl):
     super().__init__(CP, CI, dt)
     self.sat_check_min_speed = 5.
     self.use_steer_limited_by_safety = CP.brand == "tesla"
+    # EPL P2-6：BYD 角度控制器偏移（仅角度控制车型生效；扭矩车型不会走这里）
+    self.epl_byd_vehicle = None
+    if CP.brand == "byd":
+      try:
+        from opendbc.car.byd.byd_vehicle_settings import BydVehicleParamReader
+        self.epl_byd_vehicle = BydVehicleParamReader()
+      except Exception:
+        self.epl_byd_vehicle = None
 
   def update(self, active, CS, VM, params, steer_limited_by_safety, desired_curvature, curvature_limited, lat_delay):
     angle_log = log.ControlsState.LateralAngleState.new_message()
@@ -23,6 +31,8 @@ class LatControlAngle(LatControl):
       angle_log.active = True
       angle_steers_des = math.degrees(VM.get_steer_from_curvature(-desired_curvature, CS.vEgo, params.roll))
       angle_steers_des += params.angleOffsetDeg
+      if self.epl_byd_vehicle is not None:
+        angle_steers_des += self.epl_byd_vehicle.get().angle_offset_deg
 
     if self.use_steer_limited_by_safety:
       # these cars' carcontrollers calculate max lateral accel and jerk, so we can rely on carOutput for saturation

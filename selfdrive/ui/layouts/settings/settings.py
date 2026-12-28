@@ -12,6 +12,7 @@ from collections.abc import Callable
 from openpilot.common.git import get_short_branch
 from openpilot.selfdrive.ui.layouts.settings.developer import DeveloperLayout
 from openpilot.selfdrive.ui.layouts.settings.assist import AssistLayout
+from openpilot.selfdrive.ui.layouts.settings.vehicle import VehicleLayout
 from openpilot.selfdrive.ui.layouts.settings.models import ModelsLayout
 from openpilot.selfdrive.ui.layouts.settings.visuals import VisualsLayout
 from openpilot.selfdrive.ui.layouts.settings.device import DeviceLayout
@@ -29,14 +30,14 @@ from openpilot.system.ui.widgets.network import NetworkUI
 SIDEBAR_WIDTH = 500
 CLOSE_BTN_SIZE = 200
 CLOSE_ICON_SIZE = 70
-NAV_BTN_HEIGHT = 68
+NAV_BTN_HEIGHT = 62
 PANEL_MARGIN = 50
 LOGO_SIZE = 84
 BRAND_NAME = "EasyPilot"
 BRAND_SUB = "BYD TANG DM-i"
 
-NAV_ICON_SIZE = 40
-NAV_TEXT_SIZE = 50
+NAV_ICON_SIZE = 36
+NAV_TEXT_SIZE = 46
 NAV_ICON_FILES = {
   "DEVICE": "icons/epl_nav_device.png",
   "NETWORK": "icons/epl_nav_network.png",
@@ -45,6 +46,7 @@ NAV_ICON_FILES = {
   "MODELS": "icons/epl_nav_models.png",
   "VISUALS": "icons/epl_nav_visuals.png",
   "SOFTWARE": "icons/epl_nav_software.png",
+  "VEHICLE": "icons/epl_nav_vehicle.png",
   "FIREHOSE": "icons/epl_nav_firehose.png",
   "DEVELOPER": "icons/epl_nav_developer.png",
 }
@@ -91,8 +93,9 @@ class PanelType(IntEnum):
   MODELS = 4
   VISUALS = 5
   SOFTWARE = 6
-  FIREHOSE = 7
-  DEVELOPER = 8
+  VEHICLE = 7
+  FIREHOSE = 8
+  DEVELOPER = 9
 
 
 @dataclass
@@ -119,6 +122,7 @@ class SettingsLayout(Widget):
       PanelType.MODELS: PanelInfo(tr_noop("Models"), ModelsLayout()),
       PanelType.VISUALS: PanelInfo(tr_noop("Visuals"), VisualsLayout()),
       PanelType.SOFTWARE: PanelInfo(tr_noop("Software"), SoftwareLayout()),
+      PanelType.VEHICLE: PanelInfo(tr_noop("车辆设定"), VehicleLayout()),
       PanelType.FIREHOSE: PanelInfo(tr_noop("Firehose"), FirehoseLayout()),
       PanelType.DEVELOPER: PanelInfo(tr_noop("Developer"), DeveloperLayout()),
     }
@@ -194,7 +198,7 @@ class SettingsLayout(Widget):
     # Store close button rect for click detection
     self._close_btn_rect = close_btn_rect
 
-    # Navigation buttons（9 项，从 344 开始、行高 68：344 + 9*68 = 956 < 底部版本信息 991）
+    # Navigation buttons（10 项，从 344 开始、行高 62：344 + 10*62 = 964 < 底部版本信息 991）
     y = rect.y + 344
     for panel_type, panel_info in self._panels.items():
       button_rect = rl.Rectangle(rect.x + 50, y, rect.width - 150, NAV_BTN_HEIGHT)
