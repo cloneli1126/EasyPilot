@@ -85,6 +85,7 @@ def main() -> int:
         ([py, os.path.join("src", "byd-port", "tests", "test_speed_limit.py")], "限速解析"),
         ([py, os.path.join("src", "byd-port", "tests", "test_vehicle_settings.py")], "BYD 车辆设定逻辑"),
         ([py, os.path.join("src", "byd-port", "tests", "test_torque_lateral.py")], "强制扭矩横向逻辑"),
+        ([py, os.path.join("src", "features", "external_storage", "test_external_storage.py")], "外部存储逻辑"),
         ([py, os.path.join("src", "features", "mads", "test_mads.py")], "MADS 状态机"),
         ([py, os.path.join("src", "features", "mads", "test_bridge.py")], "MADS 映射层"),
         ([py, os.path.join("src", "features", "auto_lane_change", "test_auto_lane_change.py")], "打灯变道"),

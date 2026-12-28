@@ -230,12 +230,13 @@ def run(tree: str) -> int:
   overlay_state = _install_extra_stubs()
   _load("openpilot.selfdrive.ui.epl_visual_settings", os.path.join(ui_root, "epl_visual_settings.py"))
   _load("openpilot.selfdrive.ui.crash_logs", os.path.join(ui_root, "crash_logs.py"))
+  ext_mod = _load("openpilot.selfdrive.ui.external_storage", os.path.join(ui_root, "external_storage.py"))
   mod = _load("developer_under_test", panel)
   layout = mod.DeveloperLayout()
   failures = []
 
-  if len(layout._scroller.items) != 13:
-    failures.append(f"开发页应有 13 项，实际 {len(layout._scroller.items)}")
+  if len(layout._scroller.items) != 14:
+    failures.append(f"开发页应有 14 项，实际 {len(layout._scroller.items)}")
 
   gated = (layout._tuning_mode, layout._steer_toggle, layout._steer_rounds, layout._steer_report)
   if any(item.visible for item in gated):
@@ -284,6 +285,18 @@ def run(tree: str) -> int:
     failures.append("错误日志弹窗应只有「关闭」按钮")
   if "暂无日志" not in layout._crash_logs_desc() and "已有" not in layout._crash_logs_desc():
     failures.append("错误日志行描述异常")
+
+  # 外部存储：默认无驱动器显示「查看」；需格式化时点击弹出 rich 确认框（不执行格式命令）
+  if layout._external_storage.button_text() != "查看":
+    failures.append(f"外部存储默认按钮应为「查看」，实际 {layout._external_storage.button_text()}")
+  layout._external_storage.state = ext_mod.STATE_NEEDS_FORMAT
+  if layout._external_storage.button_text() != "格式化":
+    failures.append("外部存储需格式化时按钮应为「格式化」")
+  layout._on_external_storage()
+  ext_dlg = overlay_state["overlay"]
+  if ext_dlg is None or not getattr(ext_dlg, "rich", False) or ext_dlg.confirm_text != "格式化":
+    failures.append("外部存储格式化未弹出 rich 确认框")
+  layout._external_storage.state = ext_mod.STATE_NO_DRIVE
 
   # 索引越界夹紧
   layout._on_tuning_mode(99)

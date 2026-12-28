@@ -1244,6 +1244,277 @@ def patch_loggerd_hq(path: str, check_only: bool = False) -> str:
     return "patched"
 
 
+def patch_external_storage_backend(tree: str, check_only: bool = False) -> list[tuple[str, str]]:
+    """P2-8 外部存储后端：把 sunnypilot 的外部日志根目录/旧分段搬移/athena 读取接进 0.10.3。
+
+    只有 /mnt/external_realdata 真的是挂载点时 deleter 才会搬移旧分段；没有插 U 盘时
+    行为与官方完全一致。
+    """
+    results: list[tuple[str, str]] = []
+
+    # 1) system/hardware/hw.py: Paths.log_root_external()
+    p = tpath(tree, "system", "hardware", "hw.py")
+    src = read(p)
+    if "def log_root_external" not in src:
+        old = (
+            "    else:\n"
+            "      return '/data/media/0/realdata/'\n"
+            "\n"
+            "  @staticmethod\n"
+            "  def swaglog_root() -> str:\n"
+        )
+        new = (
+            "    else:\n"
+            "      return '/data/media/0/realdata/'\n"
+            "\n"
+            "  @staticmethod\n"
+            "  def log_root_external() -> str:\n"
+            "    return '/mnt/external_realdata/'\n"
+            "\n"
+            "  @staticmethod\n"
+            "  def swaglog_root() -> str:\n"
+        )
+        if old not in src:
+            raise SystemExit("hw.py: Paths.log_root anchor not found")
+        src = src.replace(old, new, 1)
+        if not check_only:
+            write(p, src)
+        results.append(("system/hardware/hw.py (external storage)", "patched"))
+    else:
+        results.append(("system/hardware/hw.py (external storage)", "already wired"))
+
+    # 2) system/loggerd/config.py: PATH_DICT + path_type
+    p = tpath(tree, "system", "loggerd", "config.py")
+    src = read(p)
+    if "PATH_DICT" not in src:
+        old = (
+            "def get_available_percent(default: float) -> float:\n"
+            "  try:\n"
+            "    statvfs = os.statvfs(Paths.log_root())\n"
+            "    available_percent = 100.0 * statvfs.f_bavail / statvfs.f_blocks\n"
+            "  except OSError:\n"
+            "    available_percent = default\n"
+            "\n"
+            "  return available_percent\n"
+            "\n"
+            "\n"
+            "def get_available_bytes(default: int) -> int:\n"
+            "  try:\n"
+            "    statvfs = os.statvfs(Paths.log_root())\n"
+            "    available_bytes = statvfs.f_bavail * statvfs.f_frsize\n"
+            "  except OSError:\n"
+            "    available_bytes = default\n"
+            "\n"
+            "  return available_bytes\n"
+        )
+        new = (
+            "PATH_DICT = {\n"
+            "  \"internal\": Paths.log_root(),\n"
+            "  \"external\": Paths.log_root_external()\n"
+            "}\n"
+            "\n"
+            "def get_available_percent(default: float, path_type=\"internal\") -> float:\n"
+            "  try:\n"
+            "    statvfs = os.statvfs(PATH_DICT[path_type])\n"
+            "    available_percent = 100.0 * statvfs.f_bavail / statvfs.f_blocks\n"
+            "  except (OSError, KeyError):\n"
+            "    available_percent = default\n"
+            "\n"
+            "  return available_percent\n"
+            "\n"
+            "\n"
+            "def get_available_bytes(default: int, path_type=\"internal\") -> int:\n"
+            "  try:\n"
+            "    statvfs = os.statvfs(PATH_DICT[path_type])\n"
+            "    available_bytes = statvfs.f_bavail * statvfs.f_frsize\n"
+            "  except (OSError, KeyError):\n"
+            "    available_bytes = default\n"
+            "\n"
+            "  return available_bytes\n"
+        )
+        if old not in src:
+            raise SystemExit("loggerd/config.py: get_available anchor not found")
+        src = src.replace(old, new, 1)
+        if not check_only:
+            write(p, src)
+        results.append(("system/loggerd/config.py (external storage)", "patched"))
+    else:
+        results.append(("system/loggerd/config.py (external storage)", "already wired"))
+
+    # 3) system/loggerd/deleter.py: 空间不足时把旧分段搬到外部挂载点
+    p = tpath(tree, "system", "loggerd", "deleter.py")
+    src = read(p)
+    if "log_root_external" not in src:
+        old_imports = "import os\nimport shutil\nimport threading\n"
+        new_imports = "import os\nimport time\nimport shutil\nimport threading\nfrom pathlib import Path\n"
+        if old_imports not in src:
+            raise SystemExit("loggerd/deleter.py: imports anchor not found")
+        src = src.replace(old_imports, new_imports, 1)
+        old = (
+            "      # remove the earliest directory we can\n"
+            "      for delete_dir in sorted(dirs, key=lambda d: (d in DELETE_LAST, d in preserved_dirs)):\n"
+            "        delete_path = os.path.join(Paths.log_root(), delete_dir)\n"
+            "\n"
+            "        if any(name.endswith(\".lock\") for name in os.listdir(delete_path)):\n"
+            "          continue\n"
+            "\n"
+            "        try:\n"
+            "          cloudlog.info(f\"deleting {delete_path}\")\n"
+            "          shutil.rmtree(delete_path)\n"
+            "          break\n"
+            "        except OSError:\n"
+            "          cloudlog.exception(f\"issue deleting {delete_path}\")\n"
+            "      exit_event.wait(.1)\n"
+        )
+        new = (
+            "      # remove the earliest directory we can\n"
+            "      for delete_dir in sorted(dirs, key=lambda d: (d in DELETE_LAST, d in preserved_dirs)):\n"
+            "        delete_path = os.path.join(Paths.log_root(), delete_dir)\n"
+            "\n"
+            "        if any(name.endswith(\".lock\") for name in os.listdir(delete_path)):\n"
+            "          continue\n"
+            "\n"
+            "        if Path(Paths.log_root_external()).is_mount():\n"
+            "          out_of_bytes_external = get_available_bytes(default=MIN_BYTES + 1, path_type=\"external\") < MIN_BYTES\n"
+            "          out_of_percent_external = get_available_percent(default=MIN_PERCENT + 1, path_type=\"external\") < MIN_PERCENT\n"
+            "\n"
+            "          if out_of_percent_external or out_of_bytes_external:\n"
+            "            dirs_external = listdir_by_creation(Paths.log_root_external())\n"
+            "\n"
+            "            # remove the earliest external directory we can\n"
+            "            for delete_dir_external in sorted(dirs_external):\n"
+            "              delete_path_external = os.path.join(Paths.log_root_external(), delete_dir_external)\n"
+            "              try:\n"
+            "                cloudlog.warning(f\"deleting {delete_path_external}\")\n"
+            "                shutil.rmtree(delete_path_external)\n"
+            "                break\n"
+            "              except OSError:\n"
+            "                cloudlog.exception(f\"issue deleting {delete_path_external}\")\n"
+            "\n"
+            "          # move directory from internal to external\n"
+            "          path_external = os.path.join(Paths.log_root_external(), delete_dir)\n"
+            "          try:\n"
+            "            cloudlog.warning(f\"moving {delete_path} to {path_external}\")\n"
+            "            start = time.monotonic()\n"
+            "            shutil.move(delete_path, path_external)\n"
+            "            cloudlog.warning(f\"moved {delete_path} to {path_external} in {time.monotonic() - start:.2f}s\")\n"
+            "            break\n"
+            "          except Exception:\n"
+            "            cloudlog.error(f\"issue moving {delete_path} to {path_external}\")\n"
+            "            try:\n"
+            "              cloudlog.warning(f\"deleting {delete_path}\")\n"
+            "              shutil.rmtree(delete_path)\n"
+            "              break\n"
+            "            except OSError:\n"
+            "              cloudlog.exception(f\"issue deleting {delete_path}\")\n"
+            "          continue\n"
+            "\n"
+            "        try:\n"
+            "          cloudlog.info(f\"deleting {delete_path}\")\n"
+            "          shutil.rmtree(delete_path)\n"
+            "          break\n"
+            "        except OSError:\n"
+            "          cloudlog.exception(f\"issue deleting {delete_path}\")\n"
+            "      exit_event.wait(.1)\n"
+        )
+        if old not in src:
+            raise SystemExit("loggerd/deleter.py: deleter loop anchor not found")
+        src = src.replace(old, new, 1)
+        if not check_only:
+            write(p, src)
+        results.append(("system/loggerd/deleter.py (external storage)", "patched"))
+    else:
+        results.append(("system/loggerd/deleter.py (external storage)", "already wired"))
+
+    # 4) system/athena/athenad.py: 列表/下载同时查外部挂载点
+    p = tpath(tree, "system", "athena", "athenad.py")
+    src = read(p)
+    if "log_root_external" not in src:
+        old_scan = (
+            "def scan_dir(path: str, prefix: str) -> list[str]:\n"
+            "  files = []\n"
+            "  # only walk directories that match the prefix\n"
+            "  # (glob and friends traverse entire dir tree)\n"
+            "  with os.scandir(path) as i:\n"
+            "    for e in i:\n"
+            "      rel_path = os.path.relpath(e.path, Paths.log_root())\n"
+            "      if e.is_dir(follow_symlinks=False):\n"
+            "        # add trailing slash\n"
+            "        rel_path = os.path.join(rel_path, '')\n"
+            "        # if prefix is a partial dir name, current dir will start with prefix\n"
+            "        # if prefix is a partial file name, prefix with start with dir name\n"
+            "        if rel_path.startswith(prefix) or prefix.startswith(rel_path):\n"
+            "          files.extend(scan_dir(e.path, prefix))\n"
+            "      else:\n"
+            "        if rel_path.startswith(prefix):\n"
+            "          files.append(rel_path)\n"
+            "  return files\n"
+            "\n"
+            "@dispatcher.add_method\n"
+            "def listDataDirectory(prefix='') -> list[str]:\n"
+            "  return scan_dir(Paths.log_root(), prefix)\n"
+        )
+        new_scan = (
+            "def scan_dir(path: str, prefix: str, base: str) -> list[str]:\n"
+            "  files = []\n"
+            "  # only walk directories that match the prefix\n"
+            "  # (glob and friends traverse entire dir tree)\n"
+            "  with os.scandir(path) as i:\n"
+            "    for e in i:\n"
+            "      rel_path = os.path.relpath(e.path, base)\n"
+            "      if e.is_dir(follow_symlinks=False):\n"
+            "        # add trailing slash\n"
+            "        rel_path = os.path.join(rel_path, '')\n"
+            "        # if prefix is a partial dir name, current dir will start with prefix\n"
+            "        # if prefix is a partial file name, prefix with start with dir name\n"
+            "        if rel_path.startswith(prefix) or prefix.startswith(rel_path):\n"
+            "          files.extend(scan_dir(e.path, prefix, base))\n"
+            "      else:\n"
+            "        if rel_path.startswith(prefix):\n"
+            "          files.append(rel_path)\n"
+            "  return files\n"
+            "\n"
+            "@dispatcher.add_method\n"
+            "def listDataDirectory(prefix='') -> list[str]:\n"
+            "  internal_files = scan_dir(Paths.log_root(), prefix, Paths.log_root())\n"
+            "  try:\n"
+            "    external_files = scan_dir(Paths.log_root_external(), prefix, Paths.log_root_external())\n"
+            "  except FileNotFoundError:\n"
+            "    external_files = []\n"
+            "  return sorted(set(internal_files + external_files))\n"
+        )
+        if old_scan not in src:
+            raise SystemExit("athenad.py: scan_dir/listDataDirectory anchor not found")
+        src = src.replace(old_scan, new_scan, 1)
+        old_upload = (
+            "    path = os.path.join(Paths.log_root(), file.fn)\n"
+            "    if not os.path.exists(path) and not os.path.exists(strip_zst_extension(path)):\n"
+            "      failed.append(file.fn)\n"
+            "      continue\n"
+        )
+        new_upload = (
+            "    path_internal = os.path.join(Paths.log_root(), file.fn)\n"
+            "    path_external = os.path.join(Paths.log_root_external(), file.fn)\n"
+            "    if os.path.exists(path_internal) or os.path.exists(strip_zst_extension(path_internal)):\n"
+            "      path = path_internal\n"
+            "    elif os.path.exists(path_external) or os.path.exists(strip_zst_extension(path_external)):\n"
+            "      path = path_external\n"
+            "    else:\n"
+            "      failed.append(file.fn)\n"
+            "      continue\n"
+        )
+        if old_upload not in src:
+            raise SystemExit("athenad.py: uploadFilesToUrls path anchor not found")
+        src = src.replace(old_upload, new_upload, 1)
+        if not check_only:
+            write(p, src)
+        results.append(("system/athena/athenad.py (external storage)", "patched"))
+    else:
+        results.append(("system/athena/athenad.py (external storage)", "already wired"))
+
+    return results
+
+
 UI_SRC = os.path.join(REPO, "src", "features", "ui")
 ASSETS_SRC = os.path.join(REPO, "design")
 
@@ -1268,6 +1539,7 @@ def copy_ui(tree: str, check_only: bool = False) -> list[str]:
         pairs += [
             ("models.py", os.path.join("selfdrive", "ui", "layouts", "settings", "models.py")),
             ("developer.py", os.path.join("selfdrive", "ui", "layouts", "settings", "developer.py")),
+            ("external_storage.py", os.path.join("selfdrive", "ui", "external_storage.py")),
             ("vehicle.py", os.path.join("selfdrive", "ui", "layouts", "settings", "vehicle.py")),
             ("tuning_curve.py", os.path.join("selfdrive", "ui", "tuning_curve.py")),
             ("steer_limit_test.py", os.path.join("selfdrive", "ui", "steer_limit_test.py")),
@@ -2270,7 +2542,8 @@ def main() -> int:
       + patch_latcontrol_curve_centering(tree, args.check) \
       + patch_longitudinal_planner_curve(tree, args.check) \
       + patch_longitudinal_planner_dec(tree, args.check) \
-      + patch_byd_vehicle_port(tree, args.check)
+      + patch_byd_vehicle_port(tree, args.check) \
+      + patch_external_storage_backend(tree, args.check)
     copies = (copy_mads(tree, args.check) + copy_telemetry(tree, args.check)
               + copy_collector(tree, args.check) + copy_calib(tree, args.check)
               + copy_p1(tree, args.check) + copy_p2(tree, args.check))
