@@ -115,6 +115,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"EplSteerLimitReport", {PERSISTENT, STRING}},
     {"EplDynamicExperimentalControl", {PERSISTENT, BOOL}},
     {"EplBydRadarDistance", {PERSISTENT, BOOL}},
+    {"EnforceTorqueControl", {PERSISTENT, BOOL}},
     {"EplBydAngleOffsetDeg", {PERSISTENT, INT}},
     {"EplBydLowTorque", {PERSISTENT, BOOL}},
     {"EplBydForceTorqueCorrection", {PERSISTENT, BOOL}},
