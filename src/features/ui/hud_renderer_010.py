@@ -24,8 +24,13 @@ from openpilot.selfdrive.ui.onroad.epl_chip import EplChipRenderer
 from openpilot.selfdrive.ui.speed_ring import SpeedRing, SpeedLimitBadge, hud_ring_geometry
 from openpilot.selfdrive.ui.epl_visual_settings import (
   DEFAULT_VISUAL_SETTINGS, DEV_UI_RIGHT, DEV_UI_RIGHT_BOTTOM, LeadStartAlert,
+  PARAM_STEER_LIMIT_REPORT, PARAM_STEER_LIMIT_TEST, PARAM_TUNING_CURVE_MODE,
   blindspot_warning_side, calibration_overlay_text, standstill_text,
 )
+from openpilot.selfdrive.ui.tuning_curve import (
+  TUNING_CURVE_CURVATURE, TUNING_CURVE_LAT_ACCEL, TUNING_CURVE_OFF, TuningCurve, mode_label,
+)
+from openpilot.selfdrive.ui.steer_limit_test import STANDSTILL_MPS, SteerLimitTest
 
 # Constants
 SET_SPEED_NA = 255
@@ -100,6 +105,13 @@ class HudRenderer(Widget):
     self.lead_start_active: bool = False
     self._dev_lines: list[str] = []
     self._frame_dt: float = 1.0 / 60.0
+    # P2-7 调试增强：调参曲线 + 转向极限测试（只读记录）
+    self._tuning_curve: TuningCurve = TuningCurve()
+    self._tuning_mode: int = TUNING_CURVE_OFF
+    self._steer_test: SteerLimitTest = SteerLimitTest()
+    self._steer_test_active: bool = False
+    self._steer_test_wait_disable: bool = False
+    self._steer_test_status: str = ""
 
     self._font_semi_bold: rl.Font = gui_app.font(FontWeight.SEMI_BOLD)
     self._font_bold: rl.Font = gui_app.font(FontWeight.BOLD)
@@ -210,6 +222,73 @@ class HudRenderer(Widget):
       self.cal_status, self.cal_perc = 1, 100
 
     self._dev_lines = self._build_dev_lines()
+    self._update_tuning_curve(visual, controls_state)
+    self._update_steer_limit_test(visual, car_state)
+
+  def _update_tuning_curve(self, visual, controls_state) -> None:
+    """C3-D11：按模式缓存期望/实际两条曲线；关闭时不采样。"""
+    mode = int(getattr(visual, "tuning_curve_mode", TUNING_CURVE_OFF) or TUNING_CURVE_OFF)
+    if mode != self._tuning_mode:
+      self._tuning_mode = mode
+      self._tuning_curve.reset(mode)
+    if mode == TUNING_CURVE_OFF:
+      return
+    desired = actual = 0.0
+    try:
+      if mode == TUNING_CURVE_LAT_ACCEL:
+        lateral = getattr(controls_state, "lateralControlState", None)
+        torque = getattr(lateral, "torqueState", None) if lateral is not None else None
+        if torque is not None:
+          desired = float(getattr(torque, "desiredLateralAccel", 0.0) or 0.0)
+          actual = float(getattr(torque, "actualLateralAccel", 0.0) or 0.0)
+      elif mode == TUNING_CURVE_CURVATURE:
+        desired = float(getattr(controls_state, "desiredCurvature", 0.0) or 0.0)
+        actual = float(getattr(controls_state, "curvature", 0.0) or 0.0)
+    except Exception:
+      desired, actual = 0.0, 0.0
+    self._tuning_curve.push(desired, actual)
+
+  def _epl_param_put(self, key: str, value, is_bool: bool = False) -> None:
+    try:
+      params = getattr(ui_state, "params", None)
+      if params is None:
+        return
+      if is_bool:
+        params.put_bool(key, bool(value))
+      else:
+        params.put(key, value)
+    except Exception:
+      pass
+
+  def _update_steer_limit_test(self, visual, car_state) -> None:
+    """C3-D12：车辆静止时只读记录人工左右打方向的极限与速率。"""
+    active = bool(getattr(visual, "steer_limit_test", False))
+    rounds = int(getattr(visual, "steer_limit_rounds", self._steer_test.rounds_target) or
+                 self._steer_test.rounds_target)
+    if not active:
+      self._steer_test_active = False
+      self._steer_test_wait_disable = False
+      self._steer_test_status = ""
+      self._steer_test.reset(rounds)
+      return
+    # 报告写完后等参数刷新（ui_state 0.2s 一次）把开关拉回 False，期间不要重开一轮
+    if self._steer_test_wait_disable:
+      return
+    if not self._steer_test_active or rounds != self._steer_test.rounds_target:
+      self._steer_test_active = True
+      self._steer_test.reset(rounds)
+    self._steer_test_status = (f"转向极限测试 {self._steer_test.progress_text()} · 静止人工左右打方向"
+                               if self.v_ego_raw < STANDSTILL_MPS else
+                               f"转向极限测试 {self._steer_test.progress_text()} · 请停车后操作")
+    if self.v_ego_raw >= STANDSTILL_MPS:
+      return
+    angle = float(getattr(car_state, "steeringAngleDeg", 0.0) or 0.0)
+    if self._steer_test.update(angle, self._frame_dt):
+      self._epl_param_put(PARAM_STEER_LIMIT_REPORT, self._steer_test.report())
+      self._epl_param_put(PARAM_STEER_LIMIT_TEST, False, is_bool=True)
+      self._steer_test_active = False
+      self._steer_test_wait_disable = True
+      self._steer_test_status = ""
 
   def _build_dev_lines(self) -> list[str]:
     fps = int(round(1.0 / max(self._frame_dt, 1e-3)))
@@ -253,6 +332,8 @@ class HudRenderer(Widget):
     if self.lead_start_active and visual.lead_start_alert:
       self._draw_lead_start_alert(rect)
     self._draw_calibration_overlay(rect)
+    self._draw_tuning_curve(rect)
+    self._draw_steer_limit_status(rect)
     if visual.dev_ui_pos in (DEV_UI_RIGHT, DEV_UI_RIGHT_BOTTOM):
       self._draw_dev_ui(rect, visual.dev_ui_pos)
 
@@ -400,6 +481,42 @@ class HudRenderer(Widget):
     rl.draw_rectangle_rounded(pill, 0.8, 12, COLORS.OVERLAY_BG)
     rl.draw_rectangle_rounded_lines_ex(pill, 0.8, 12, 2, COLORS.WARNING)
     rl.draw_text_ex(self._font_semi_bold, text, rl.Vector2(x + pad_x, y + pad_y), 32, 0, COLORS.WHITE)
+
+  def _draw_tuning_curve(self, rect: rl.Rectangle) -> None:
+    """调参曲线小面板：橙=期望，绿=实际；关闭或样本不足时不画。"""
+    mode = self._tuning_mode
+    if mode == TUNING_CURVE_OFF or len(self._tuning_curve) < 2:
+      return
+    w, h = 440, 250
+    x = rect.x + 40
+    y = rect.y + rect.height - h - 40
+    pad = 14
+    rl.draw_rectangle_rounded(rl.Rectangle(x, y, w, h), 0.12, 12, COLORS.OVERLAY_BG)
+    rl.draw_text_ex(self._font_medium, tr("调参曲线") + " · " + tr(mode_label(mode)),
+                    rl.Vector2(x + pad, y + 12), 24, 0, COLORS.WHITE)
+    rl.draw_text_ex(self._font_medium, tr("期望"), rl.Vector2(x + w - 132, y + 12), 22, 0, COLORS.WARNING)
+    rl.draw_text_ex(self._font_medium, tr("实际"), rl.Vector2(x + w - 72, y + 12), 22, 0, COLORS.ENGAGED)
+    gx, gy = x + pad, y + 52
+    gw, gh = w - pad * 2, h - 52 - 16
+    rl.draw_line(rl.Vector2(gx, gy + gh / 2), rl.Vector2(gx + gw, gy + gh / 2), COLORS.DARK_GREY)
+
+    def _pt(p: tuple[float, float]) -> rl.Vector2:
+      return rl.Vector2(gx + p[0] * gw, gy + p[1] * gh)
+
+    for pts, color in zip(self._tuning_curve.normalized(), (COLORS.WARNING, COLORS.ENGAGED)):
+      for i in range(1, len(pts)):
+        rl.draw_line(_pt(pts[i - 1]), _pt(pts[i]), color)
+
+  def _draw_steer_limit_status(self, rect: rl.Rectangle) -> None:
+    if not self._steer_test_active or not self._steer_test_status:
+      return
+    font_size = 26
+    tw = measure_text_cached(self._font_medium, self._steer_test_status, font_size).x
+    x = rect.x + 60
+    y = rect.y + 56
+    rl.draw_rectangle_rounded(rl.Rectangle(x, y, tw + 32, 56), 0.3, 10, COLORS.OVERLAY_BG)
+    rl.draw_text_ex(self._font_medium, self._steer_test_status,
+                    rl.Vector2(x + 16, y + (56 - font_size) / 2 - 2), font_size, 0, COLORS.WHITE)
 
   def _draw_dev_ui(self, rect: rl.Rectangle, pos: int) -> None:
     """开发人员 UI：右侧 / 右侧+下方的小状态块。"""

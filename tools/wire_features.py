@@ -1267,6 +1267,10 @@ def copy_ui(tree: str, check_only: bool = False) -> list[str]:
     else:
         pairs += [
             ("models.py", os.path.join("selfdrive", "ui", "layouts", "settings", "models.py")),
+            ("developer.py", os.path.join("selfdrive", "ui", "layouts", "settings", "developer.py")),
+            ("tuning_curve.py", os.path.join("selfdrive", "ui", "tuning_curve.py")),
+            ("steer_limit_test.py", os.path.join("selfdrive", "ui", "steer_limit_test.py")),
+            ("crash_logs.py", os.path.join("selfdrive", "ui", "crash_logs.py")),
             ("hud_renderer_010.py", os.path.join("selfdrive", "ui", "onroad", "hud_renderer.py")),
             ("settings_010.py", os.path.join("selfdrive", "ui", "layouts", "settings", "settings.py")),
             ("scroller_tici_010.py", os.path.join("system", "ui", "widgets", "scroller_tici.py")),
@@ -1611,6 +1615,31 @@ def patch_params_keys_p2(path: str, check_only: bool = False) -> str:
         if f'{{"{key}"' in src:
             continue
         line = f'    {{"{key}", {{PERSISTENT, {typ}}}}},'
+        src = src.replace(anchor, anchor + "\n" + line, 1)
+    if src == original:
+        return "already wired"
+    if not check_only:
+        write(path, src)
+    return "patched"
+
+
+def patch_params_keys_p2_debug(path: str, check_only: bool = False) -> str:
+    """注册 P2-7 调试增强参数键（高级控制显示 / 调参曲线 / 转向极限测试）。"""
+    src = read(path)
+    original = src
+    anchor = '    {"EplCurveSpeedFactor", {PERSISTENT, INT}},'
+    if anchor not in src:
+        raise SystemExit("params_keys.h: EplCurveSpeedFactor anchor not found")
+    for key, spec in (
+        ("EplShowAdvancedControls", "PERSISTENT, BOOL"),
+        ("EplTuningCurveMode", "PERSISTENT, INT"),
+        ("EplSteerLimitTest", "PERSISTENT, BOOL"),
+        ("EplSteerLimitRounds", "PERSISTENT, INT"),
+        ("EplSteerLimitReport", "PERSISTENT, STRING"),
+    ):
+        if f'{{"{key}"' in src:
+            continue
+        line = f'    {{"{key}", {{{spec}}}}},'
         src = src.replace(anchor, anchor + "\n" + line, 1)
     if src == original:
         return "already wired"
@@ -1987,6 +2016,7 @@ def main() -> int:
         ((SUB + "/" if SUB else "") + "common/params_keys.h (visuals)", patch_params_keys_visuals(targets["params_keys.h"], args.check)),
         ((SUB + "/" if SUB else "") + "common/params_keys.h (p1)", patch_params_keys_p1(targets["params_keys.h"], args.check)),
         ((SUB + "/" if SUB else "") + "common/params_keys.h (p2)", patch_params_keys_p2(targets["params_keys.h"], args.check)),
+        ((SUB + "/" if SUB else "") + "common/params_keys.h (p2 debug)", patch_params_keys_p2_debug(targets["params_keys.h"], args.check)),
     ] + ui_results + model_results + patch_modeld_alc_edges(tree, args.check) \
       + patch_cruise_acc_step(tree, args.check) + patch_modeld_lane_offset(tree, args.check) \
       + patch_card_speed_limit_cruise(tree, args.check) \

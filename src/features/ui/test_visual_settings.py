@@ -243,6 +243,25 @@ def test_read_speed_limit_settings():
   assert VS.speed_limit_offset_index(-999) == 0
 
 
+def test_read_p2_debug_settings():
+  p = _Params({
+    VS.PARAM_TUNING_CURVE_MODE: "2",
+    VS.PARAM_STEER_LIMIT_TEST: "1",
+    VS.PARAM_STEER_LIMIT_ROUNDS: "15",
+  })
+  s = VS.read_visual_settings(p)
+  assert s.tuning_curve_mode == 2
+  assert s.steer_limit_test is True
+  assert s.steer_limit_rounds == 15
+  d = VS.DEFAULT_VISUAL_SETTINGS
+  assert d.tuning_curve_mode == 0 and d.steer_limit_test is False
+  assert d.steer_limit_rounds == VS.STEER_LIMIT_ROUNDS_DEFAULT
+  p2 = _Params({VS.PARAM_TUNING_CURVE_MODE: "99", VS.PARAM_STEER_LIMIT_ROUNDS: "-5"})
+  s2 = VS.read_visual_settings(p2)
+  assert s2.tuning_curve_mode == VS.TUNING_CURVE_MAX
+  assert s2.steer_limit_rounds == VS.STEER_LIMIT_ROUNDS_MIN
+
+
 def main():
   tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
   failed = 0

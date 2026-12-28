@@ -26,7 +26,7 @@ DEFAULT_TREE = r"H:\Openpilot\official\openpilot-1.0"
 DRAW_FUNCS = (
     "draw_ring", "draw_rectangle_rounded", "draw_rectangle_rounded_lines_ex",
     "draw_circle_v", "draw_circle", "draw_text_ex", "draw_rectangle",
-    "draw_rectangle_gradient_v", "draw_triangle_fan",
+    "draw_rectangle_gradient_v", "draw_triangle_fan", "draw_line",
 )
 
 
@@ -165,7 +165,22 @@ def _install_openpilot_stubs():
     car_state = types.SimpleNamespace(
         vCruiseCluster=100.0, vEgoCluster=18.0, vEgo=18.0,
         leftBlinker=False, rightBlinker=False, leftBlindspot=False, rightBlindspot=False,
+        steeringAngleDeg=0.0, steeringRateDeg=0.0,
     )
+
+    class _FakeParams:
+        def __init__(self):
+            self.data = {}
+
+        def put(self, key, value):
+            self.data[key] = value
+
+        def put_bool(self, key, value):
+            self.data[key] = bool(value)
+
+        def get(self, key):
+            return self.data.get(key)
+
     controls_state = types.SimpleNamespace(vCruiseDEPRECATED=100.0)
     ui_state_mod.UIStatus = UIStatus
     ui_state_mod.ui_state = types.SimpleNamespace(
@@ -173,6 +188,7 @@ def _install_openpilot_stubs():
         is_metric=True,
         status=UIStatus.DISENGAGED,
         received_since_started=lambda key: True,
+        params=_FakeParams(),
     )
     sys.modules["openpilot.selfdrive.ui.ui_state"] = ui_state_mod
 
@@ -226,6 +242,8 @@ def run(tree: str) -> int:
     speed_ring = _load("openpilot.selfdrive.ui.speed_ring", os.path.join(root, "speed_ring.py"))
     _load("openpilot.selfdrive.ui.glass_panel", os.path.join(root, "glass_panel.py"))
     segmented = _load("openpilot.selfdrive.ui.segmented", os.path.join(root, "segmented.py"))
+    _load("openpilot.selfdrive.ui.tuning_curve", os.path.join(root, "tuning_curve.py"))
+    _load("openpilot.selfdrive.ui.steer_limit_test", os.path.join(root, "steer_limit_test.py"))
     hud_mod = _load("openpilot.selfdrive.ui.onroad.hud_renderer",
                     os.path.join(root, "onroad", "hud_renderer.py"))
 
@@ -342,6 +360,42 @@ def run(tree: str) -> int:
         failures.append("关闭视觉开关后仍画了提醒/开发人员 UI")
     if names3.count("draw_triangle_fan") != 0:
         failures.append("关闭视觉开关后仍画了转向灯")
+
+    # ---- P2-7：调参曲线（模式 1：横向加速度期望/实际）----
+    state.sm["controlsState"] = types.SimpleNamespace(
+        vCruiseDEPRECATED=100.0,
+        lateralControlState=types.SimpleNamespace(
+            torqueState=types.SimpleNamespace(desiredLateralAccel=1.0, actualLateralAccel=0.5)),
+    )
+    state.epl_visual = vs.VisualSettings(tuning_curve_mode=1)
+    before4 = len(rec.calls)
+    hud.render(rect)
+    hud.render(rect)
+    names4 = [c[0] for c in rec.calls[before4:]]
+    texts4 = [str(c[1][1]) for c in rec.calls[before4:] if c[0] == "draw_text_ex" and len(c[1]) > 1]
+    if not any("调参曲线" in t for t in texts4):
+        failures.append("调参曲线面板没画出来")
+    if names4.count("draw_line") < 2:
+        failures.append("调参曲线没有画出期望/实际曲线")
+
+    # ---- P2-7：转向极限测试（静止人工左右打方向，只读记录）----
+    state.sm["controlsState"] = types.SimpleNamespace(vCruiseDEPRECATED=100.0)
+    car.vEgo = 0.0
+    state.epl_visual = vs.VisualSettings(steer_limit_test=True, steer_limit_rounds=1)
+    before5 = len(rec.calls)
+    hud.render(rect)                      # 启动测试
+    texts5 = [str(c[1][1]) for c in rec.calls[before5:] if c[0] == "draw_text_ex" and len(c[1]) > 1]
+    if not any("转向极限测试" in t for t in texts5):
+        failures.append("转向极限测试状态条没画出来")
+    car.steeringAngleDeg = -200.0
+    hud.render(rect)
+    car.steeringAngleDeg = 200.0
+    hud.render(rect)
+    report = state.params.data.get("EplSteerLimitReport", "")
+    if "完成 1/1 轮" not in str(report):
+        failures.append(f"转向极限测试报告未写入或内容不对: {report!r}")
+    if state.params.data.get("EplSteerLimitTest") is not False:
+        failures.append("转向极限测试完成后未把开关置回 False")
 
     if failures:
         print("FAIL")
