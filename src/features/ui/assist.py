@@ -97,6 +97,9 @@ DESC = {
                  "按模型轨迹预测的减速/停车需求、前车置信度与车速，在 ACC（平稳跟车）与 "
                  "Experimental（端到端纵向）之间自动切换，带 10 帧最短保持与滞回防抖。"
                  "关闭时完全保持官方行为。"),
+  "EnforceTorque": tr_noop("强制扭矩横向控制：开启后让默认 PID 横向的 BYD 车型改用扭矩横向"
+                           "（使用该车型已有的扭矩标定数据）。唐 DM-i 本身就是扭矩横向，开关对其无增量。"
+                           "默认关闭；缺少扭矩标定的车型会保持原 PID。修改后需重启 card / 车机生效。"),
 }
 
 
@@ -284,6 +287,10 @@ class AssistLayout(Widget):
       lambda: tr("动态实验模式 (DEC)"), lambda: tr(DESC["Dec"]),
       self._params.get_bool("EplDynamicExperimentalControl"),
       callback=self._on_dec, icon="experimental_white.png")
+    self._enforce_torque = toggle_item(
+      lambda: tr("强制扭矩横向控制"), lambda: tr(DESC["EnforceTorque"]),
+      self._params.get_bool("EnforceTorqueControl"),
+      callback=self._on_enforce_torque, icon="chffr_wheel.png")
 
     self._log = toggle_item(lambda: tr("功能日志"), lambda: tr(DESC["Log"]),
                             self._params.get_bool("EplLogEnabled"),
@@ -317,6 +324,7 @@ class AssistLayout(Widget):
                                self._acc_step, self._acc_short, self._acc_long,
                                self._start_accel, self._stop_accel,
                                self._curve_center, self._curve_speed, self._dec,
+                               self._enforce_torque,
                                self._log, self._upload, self._status,
                                self._collector, self._collector_url, self._collector_size,
                                self._collector_qr,
@@ -414,6 +422,7 @@ class AssistLayout(Widget):
     self._curve_speed.action_item.set_selected_button(
       self._acc_preset_index(self._int_param("EplCurveSpeedFactor", 0), CURVE_SPEED_OPTIONS))
     self._dec.action_item.set_state(self._params.get_bool("EplDynamicExperimentalControl"))
+    self._enforce_torque.action_item.set_state(self._params.get_bool("EnforceTorqueControl"))
     self._upload.action_item.set_enabled(log)
 
     self._brake.action_item.set_selected_button(self._int_param("MadsSteeringModeOnBrake") % 3)
@@ -588,6 +597,10 @@ class AssistLayout(Widget):
 
   def _on_dec(self, state: bool) -> None:
     self._params.put_bool("EplDynamicExperimentalControl", state)
+    self._refresh()
+
+  def _on_enforce_torque(self, state: bool) -> None:
+    self._params.put_bool("EnforceTorqueControl", state)
     self._refresh()
 
   def _on_log(self, state: bool) -> None:

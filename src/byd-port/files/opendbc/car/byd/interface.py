@@ -97,11 +97,27 @@ class CarInterface(CarInterfaceBase):
     if candidate in MPC_ACC_CAR:
       ret.networkLocation = NetworkLocation.fwdCamera
 
-    use_torque_lat = candidate in TORQUE_LAT_CAR
+    # EPL P2-5：强制扭矩横向控制。默认关闭；开启后把默认 PID 的 BYD 车型
+    # 切到扭矩横向（需该车型有扭矩标定数据）。唐 DM-i 本来就在 TORQUE_LAT_CAR，
+    # 开关对其无增量。参数只在 card 初始化时读取，修改后需重启 card / 车机。
+    enforce_torque = False
+    try:
+      from opendbc.car.byd.byd_lateral_control import (
+        read_enforce_torque_control_enabled, use_torque_lateral,
+      )
+      enforce_torque = read_enforce_torque_control_enabled()
+      use_torque_lat = use_torque_lateral(candidate, TORQUE_LAT_CAR, enforce_torque)
+    except Exception:
+      use_torque_lat = candidate in TORQUE_LAT_CAR
 
     if use_torque_lat:
-      CarInterfaceBase.configure_torque_tune(candidate, ret.lateralTuning)
-    else:
+      try:
+        CarInterfaceBase.configure_torque_tune(candidate, ret.lateralTuning)
+      except (KeyError, NotImplementedError):
+        # 缺少扭矩标定的车型不强行切，退回原有 PID 横向。
+        use_torque_lat = False
+
+    if not use_torque_lat:
       ret.lateralTuning.init('pid')
       ret.lateralTuning.pid.kpBP, ret.lateralTuning.pid.kiBP = [[8.3, 27.8], [8.3, 27.8]]
       ret.lateralTuning.pid.kpV, ret.lateralTuning.pid.kiV = [[0.6, 0.3], [0.2, 0.1]]

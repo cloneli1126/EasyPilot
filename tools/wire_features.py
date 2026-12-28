@@ -1692,6 +1692,23 @@ def patch_params_keys_p2_byd(path: str, check_only: bool = False) -> str:
     return "patched"
 
 
+def patch_params_keys_p2_torque(path: str, check_only: bool = False) -> str:
+    """注册 P2-5 强制扭矩横向控制参数键（EnforceTorqueControl，默认关闭）。"""
+    src = read(path)
+    if '{"EnforceTorqueControl"' in src:
+        return "already wired"
+    anchor = '    {"EplBydRadarDistance", {PERSISTENT, BOOL}},'
+    if anchor not in src:
+        anchor = '    {"EplDynamicExperimentalControl", {PERSISTENT, BOOL}},'
+    if anchor not in src:
+        raise SystemExit("params_keys.h: EnforceTorqueControl anchor not found")
+    line = '    {"EnforceTorqueControl", {PERSISTENT, BOOL}},'
+    src = src.replace(anchor, anchor + "\n" + line, 1)
+    if not check_only:
+        write(path, src)
+    return "patched"
+
+
 def patch_byd_vehicle_port(tree: str, check_only: bool = False) -> list[tuple[str, str]]:
     """P2-6：给 0.10.x 的 BYD 端口接上车辆设定项（默认关闭时行为不变）。"""
     name = "opendbc/car/byd (P2-6 vehicle settings)"
@@ -1836,6 +1853,10 @@ def copy_p2(tree: str, check_only: bool = False) -> list[str]:
         pairs.append((
             ("src", "byd-port", "files", "opendbc", "car", "byd", "byd_vehicle_settings.py"),
             ("opendbc_repo", "opendbc", "car", "byd", "byd_vehicle_settings.py"),
+        ))
+        pairs.append((
+            ("src", "byd-port", "files", "opendbc", "car", "byd", "byd_lateral_control.py"),
+            ("opendbc_repo", "opendbc", "car", "byd", "byd_lateral_control.py"),
         ))
     for src_rel, dst_rel in pairs:
         src = os.path.join(REPO, *src_rel)
@@ -2241,6 +2262,7 @@ def main() -> int:
         ((SUB + "/" if SUB else "") + "common/params_keys.h (p2 debug)", patch_params_keys_p2_debug(targets["params_keys.h"], args.check)),
         ((SUB + "/" if SUB else "") + "common/params_keys.h (p2 dec)", patch_params_keys_p2_dec(targets["params_keys.h"], args.check)),
         ((SUB + "/" if SUB else "") + "common/params_keys.h (p2 byd)", patch_params_keys_p2_byd(targets["params_keys.h"], args.check)),
+        ((SUB + "/" if SUB else "") + "common/params_keys.h (p2 torque)", patch_params_keys_p2_torque(targets["params_keys.h"], args.check)),
     ] + ui_results + model_results + patch_modeld_alc_edges(tree, args.check) \
       + patch_cruise_acc_step(tree, args.check) + patch_modeld_lane_offset(tree, args.check) \
       + patch_card_speed_limit_cruise(tree, args.check) \
