@@ -41,6 +41,8 @@ BLINDSPOT_WAIT_LABELS = ("0", "0.5s", "1s", "2s")
 ACC_SHORT_PRESETS = (1, 2, 5, 10)
 ACC_LONG_PRESETS = (5, 10, 20, 30)
 PROFILE_LABELS = ("关", "标准", "强")
+CURVE_SPEED_LABELS = ("关", "50%", "75%", "100%", "125%")
+CURVE_SPEED_OPTIONS = (0, 50, 75, 100, 125)
 LANE_OFFSET_MIN = -20
 LANE_OFFSET_MAX = 20
 LANE_OFFSET_STEP = 5
@@ -85,6 +87,12 @@ DESC = {
   "StopAccel": tr_noop("拟人停车：跟停最后阶段的减速度档位（关 / 标准 / 强，对应原标定的"
                        " 1.0 / 0.8 / 0.6 倍，越强越柔和）。只在 openpilot 纵向接管时生效；"
                        "关闭时与官方一致。档位为起点值，以实车舒适性为准。"),
+  "CurveCenter": tr_noop("弯道居中增强：弯道里加大横向控制反馈权重（关 / 标准 / 强，"
+                         "反馈项 ×1.0 / 1.25 / 1.5，按曲率从 R500m 起渐变到 R100m 满增益）。"
+                         "直道与关闭时完全不变；只改 openpilot 横向输出，不写 CAN。"),
+  "CurveSpeed": tr_noop("弯道减速倍数：按参考横向加速度 2.5 m/s² 计算弯道限速，再乘以倍数"
+                        "（关 / 50% / 75% / 100% / 125%），巡航设定速度取「设定值 与 弯道限速」"
+                        "的较小值。关闭时不限制；直道曲率很小时不触发。"),
 }
 
 
@@ -260,6 +268,14 @@ class AssistLayout(Widget):
       lambda: tr("拟人停车"), lambda: tr(DESC["StopAccel"]),
       buttons=[lambda s=s: tr(s) for s in PROFILE_LABELS], button_width=110,
       callback=self._on_stop_accel, selected_index=0, icon="speed_limit.png")
+    self._curve_center = multiple_button_item(
+      lambda: tr("弯道居中增强"), lambda: tr(DESC["CurveCenter"]),
+      buttons=[lambda s=s: tr(s) for s in PROFILE_LABELS], button_width=110,
+      callback=self._on_curve_center, selected_index=0, icon="speed_limit.png")
+    self._curve_speed = multiple_button_item(
+      lambda: tr("弯道减速倍数"), lambda: tr(DESC["CurveSpeed"]),
+      buttons=[lambda s=s: tr(s) for s in CURVE_SPEED_LABELS], button_width=110,
+      callback=self._on_curve_speed, selected_index=0, icon="speed_limit.png")
 
     self._log = toggle_item(lambda: tr("功能日志"), lambda: tr(DESC["Log"]),
                             self._params.get_bool("EplLogEnabled"),
@@ -292,6 +308,7 @@ class AssistLayout(Widget):
                                self._pause_lat, self._lane_offset,
                                self._acc_step, self._acc_short, self._acc_long,
                                self._start_accel, self._stop_accel,
+                               self._curve_center, self._curve_speed,
                                self._log, self._upload, self._status,
                                self._collector, self._collector_url, self._collector_size,
                                self._collector_qr,
@@ -385,6 +402,9 @@ class AssistLayout(Widget):
     self._acc_long.action_item.set_selected_button(self._acc_long_index())
     self._start_accel.action_item.set_selected_button(self._profile_index("EplStartAccelMode"))
     self._stop_accel.action_item.set_selected_button(self._profile_index("EplStopAccelMode"))
+    self._curve_center.action_item.set_selected_button(self._profile_index("EplCurveCenteringMode"))
+    self._curve_speed.action_item.set_selected_button(
+      self._acc_preset_index(self._int_param("EplCurveSpeedFactor", 0), CURVE_SPEED_OPTIONS))
     self._upload.action_item.set_enabled(log)
 
     self._brake.action_item.set_selected_button(self._int_param("MadsSteeringModeOnBrake") % 3)
@@ -546,6 +566,15 @@ class AssistLayout(Widget):
 
   def _on_stop_accel(self, index: int) -> None:
     self._params.put("EplStopAccelMode", max(0, min(index, len(PROFILE_LABELS) - 1)))
+    self._refresh()
+
+  def _on_curve_center(self, index: int) -> None:
+    self._params.put("EplCurveCenteringMode", max(0, min(index, len(PROFILE_LABELS) - 1)))
+    self._refresh()
+
+  def _on_curve_speed(self, index: int) -> None:
+    self._params.put("EplCurveSpeedFactor",
+                     CURVE_SPEED_OPTIONS[max(0, min(index, len(CURVE_SPEED_OPTIONS) - 1))])
     self._refresh()
 
   def _on_log(self, state: bool) -> None:

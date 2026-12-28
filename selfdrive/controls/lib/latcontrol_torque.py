@@ -8,6 +8,7 @@ from openpilot.common.constants import ACCELERATION_DUE_TO_GRAVITY
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.selfdrive.controls.lib.latcontrol import LatControl
 from openpilot.common.pid import PIDController
+from openpilot.selfdrive.controls.lib.epl_curve_control import epl_curve_centering_gain, boost_feedback as epl_boost_feedback  # EPL curve control
 
 # At higher speeds (25+mph) we can assume:
 # Lateral acceleration achieved by a specific car correlates to
@@ -90,6 +91,11 @@ class LatControlTorque(LatControl):
 
       freeze_integrator = steer_limited_by_safety or CS.steeringPressed or CS.vEgo < 5
       output_lataccel = self.pid.update(pid_log.error, speed=CS.vEgo, feedforward=ff, freeze_integrator=freeze_integrator)
+      # EPL curve centering: 弯道里放大反馈项（默认关闭时增益 1.0，不改变输出）
+      epl_gain = epl_curve_centering_gain(self, desired_curvature)
+      if epl_gain != 1.0:
+        output_lataccel = epl_boost_feedback(output_lataccel, self.pid.f, epl_gain,
+                                             self.pid.pos_limit, self.pid.neg_limit)
       output_torque = self.torque_from_lateral_accel(output_lataccel, self.torque_params)
 
       pid_log.active = True

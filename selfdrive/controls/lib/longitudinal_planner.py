@@ -13,6 +13,7 @@ from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import Longi
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import T_IDXS as T_IDXS_MPC
 from openpilot.selfdrive.controls.lib.drive_helpers import CONTROL_N, get_accel_from_plan
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
+from openpilot.selfdrive.controls.lib.epl_curve_control import epl_curve_speed_cap_kph  # EPL curve control
 from openpilot.common.swaglog import cloudlog
 
 LON_MPC_STEP = 0.2  # first step is 0.2s
@@ -112,6 +113,11 @@ class LongitudinalPlanner:
 
     # No change cost when user is controlling the speed, or when standstill
     prev_accel_constraint = not (reset_state or sm['carState'].standstill)
+    # EPL curve speed: 弯道减速倍数（默认关闭时 cap=0，不改 v_cruise）
+    if not reset_state:
+      epl_cap_kph = epl_curve_speed_cap_kph(self, sm['modelV2'].action.desiredCurvature)
+      if epl_cap_kph > 0:
+        v_cruise = min(v_cruise, epl_cap_kph * CV.KPH_TO_MS)
 
     if mode == 'acc':
       accel_clip = [ACCEL_MIN, get_max_accel(v_ego)]

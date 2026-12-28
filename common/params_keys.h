@@ -111,6 +111,8 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"EplLaneOffsetCm", {PERSISTENT, INT}},
     {"EplSpeedLimitOffset", {PERSISTENT, INT}},
     {"EplSpeedLimitAlert", {PERSISTENT, BOOL}},
+    {"EplCurveSpeedFactor", {PERSISTENT, INT}},
+    {"EplCurveCenteringMode", {PERSISTENT, INT}},
     {"EplSpeedLimitCruise", {PERSISTENT, BOOL}},
     {"EplStartAccelMode", {PERSISTENT, INT}},
     {"EplStopAccelMode", {PERSISTENT, INT}},
