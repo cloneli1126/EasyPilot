@@ -1,0 +1,27 @@
+# EasyPilot deployment tree
+# 与上游 commaai/openpilot 的差别：不使用 git-lfs。
+# 原因：设备 installer 直接 git clone 本仓库，不能依赖 LFS 客户端与
+#       commaai 的 GitLab LFS 服务（无权限且国内不可达）。
+# 所有原本走 LFS 的模型 / 预编译库，均以普通二进制文件直接入库。
+# 因此这里必须显式声明它们为 binary，防止 text=auto 做换行转换而损坏。
+* text=auto eol=lf
+
+*.onnx   binary
+*.so     binary
+*.so.*   binary
+*.a      binary
+*.dylib  binary
+*.ttf    binary
+*.otf    binary
+*.png    binary
+*.jpg    binary
+*.jpeg   binary
+*.gif    binary
+*.wav    binary
+*.zip    binary
+*.gz     binary
+*.bin    binary
+
+# 设备端脚本必须保持 LF，否则 bash 会因 CR 报错
+*.sh  text eol=lf
+*.py  text eol=lf
