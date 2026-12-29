@@ -1,0 +1,4 @@
+{
+ "base_commit": "6ebe92c36f398a61f928b344a917f1c6b389f39b",
+ "note": "EasyPilot 在线补丁更新首次完整部署基线；后续 make_update_patch.py 默认对比此 commit"
+}
