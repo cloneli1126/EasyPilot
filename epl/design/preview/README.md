@@ -28,7 +28,7 @@
 开发人员 UI、转向灯箭头、限速圆标（偏移 +5 / 超速红底呼吸）、调参曲线双曲线、导航卡。
 
 **设置 10 面板**：
-- 设备：车型 / 存储 / 电源 / 扭矩横向 / 盲区总线状态（示意）
+- 设备：车型 / 存储 / 电源 / 强制下线·上线（Always Offroad，含确认模态）/ 扭矩横向 / 盲区总线状态（示意）
 - 网络：Wi-Fi、数据采集器地址（示意）
 - 开关：实验模式、纵向控制、踩油门取消、驾驶风格等官方开关（示意）
 - 辅助（32 项）：MADS 5 项、ALC 5 项、车道与 ACC 4 项、起步/停车/弯道/DEC 5 项、
@@ -45,6 +45,7 @@
 - 辅助 → 自定义参数（C3-R10，6 行，含 Self-Tune / 实时调参联动与系数步进）
 - 开发 → 错误日志（只读文件列表 + 12 行摘要预览）
 - 开发 → 外部存储（点击按钮循环演示：已挂载 → 未检测到 → 需格式化 → 格式化二次确认）
+- 设备 → 强制下线 / 上线（确认框 → 已强制下线 → 确认框 → 强制上线）
 
 ## 后续怎么补新功能
 
@@ -81,7 +82,8 @@ design/preview/tokens.css   ← 自动生成，不要手改
   `settings-visuals.png`、`settings-visuals-part2.png`（限速与巡航）、
   `settings-vehicle.png`、`settings-models.png`、
   `settings-developer.png`、`settings-developer-part2.png`（外部存储/高级控制/错误日志）、
-  `settings-device.png`、`settings-toggles.png`
+  `settings-device.png`、`settings-toggles.png`、`settings-force-offline-confirm.png`、
+  `settings-force-offline-active.png`
 - 弹层：`settings-torque-modal.png`、`settings-crash-modal.png`、`settings-storage-format.png`
 
 `shots/legacy/` 是 2026-12-24 旧版（配对码/玻璃透明度那版）截图，仅保留对照，不再维护。

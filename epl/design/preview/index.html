@@ -500,6 +500,7 @@ kbd{font-family:var(--font-mono),monospace;font-size:10.5px;padding:1px 5px;bord
           <div class="sec-title">当前运行 <span class="hint">EasyPilot 唯一发布路径：0.10.3 树</span></div>
           <div class="card glass">
             <div class="row"><div class="txt"><b>驾驶状态</b><span>停车 · P 挡 · 可以调整全部设置</span></div><div class="ctrl"><span class="tag ok">offroad</span></div></div>
+            <div class="row"><div class="txt"><b>强制下线 / 上线</b><span id="offroadDesc">当前：随点火自动上下线。开启后设备保持离线（Always Offroad），即使车辆点火也不启动行车进程；联网与模型下载仍可用；重启自动退出。</span></div><div class="ctrl"><span class="tag ok" id="offroadTag">自动</span><button class="btn" id="offroadBtn">强制下线</button></div></div>
             <div class="row"><div class="txt"><b>横向控制</b><span>扭矩横向（唐 DM-i 原厂标定数据）</span></div><div class="ctrl"><span class="tag info">torque</span></div></div>
             <div class="row"><div class="txt"><b>盲区监测</b><span>ESC + MPC 双总线订阅 · 0x418</span></div><div class="ctrl"><span class="tag ok">已接入</span></div></div>
           </div>
@@ -847,6 +848,21 @@ kbd{font-family:var(--font-mono),monospace;font-size:10.5px;padding:1px 5px;bord
         </div>
       </div>
 
+      <!-- ===== 模态：强制下线 / 上线确认 ===== -->
+      <div class="overlay" id="offroadOverlay" aria-hidden="true">
+        <div class="modal" style="width:min(520px,92%)" role="dialog" aria-label="强制下线 / 上线">
+          <div class="modal-head">
+            <h3 id="offroadTitle">强制下线</h3>
+            <span class="tag warn">Always Offroad</span>
+          </div>
+          <p class="sub" id="offroadModalDesc">开启后即使车辆点火也会保持离线（Always Offroad），不启动行车进程。</p>
+          <div class="modal-actions">
+            <button class="btn" id="offroadCancel">取消</button>
+            <button class="btn danger" id="offroadConfirm">强制下线</button>
+          </div>
+        </div>
+      </div>
+
       <div class="toast" id="toast"></div>
     </section>
   </div>
@@ -1095,7 +1111,38 @@ kbd{font-family:var(--font-mono),monospace;font-size:10.5px;padding:1px 5px;bord
     }
     if (e.target.closest('#checkUpdate')) { toast('已是最新版本'); return; }
     if (e.target.closest('#rebootBtn')) { toast('预览不执行重启'); return; }
+    if (e.target.closest('#offroadBtn')) {
+      const title = forceOffline ? '强制上线' : '强制下线';
+      $('#offroadTitle').textContent = title;
+      $('#offroadModalDesc').textContent = forceOffline
+        ? '退出 Always Offroad 后将恢复随点火自动上线。'
+        : '开启后即使车辆点火也会保持离线（Always Offroad），不启动行车进程。';
+      $('#offroadConfirm').textContent = title;
+      openOverlay('offroadOverlay');
+      return;
+    }
+    if (e.target.closest('#offroadCancel')) { closeOverlay('offroadOverlay'); toast('已取消'); return; }
+    if (e.target.closest('#offroadConfirm')) {
+      forceOffline = !forceOffline;
+      renderForceOffline();
+      closeOverlay('offroadOverlay');
+      toast(forceOffline ? '已强制下线（Always Offroad）' : '已强制上线，恢复随点火自动上下线');
+      return;
+    }
   });
+
+  /* ---------- 强制下线 / 上线演示 ---------- */
+  let forceOffline = false;
+  function renderForceOffline() {
+    const btn = $('#offroadBtn'), tag = $('#offroadTag'), desc = $('#offroadDesc');
+    if (!btn) return;
+    btn.textContent = forceOffline ? '强制上线' : '强制下线';
+    tag.textContent = forceOffline ? '已强制下线' : '自动';
+    tag.className = 'tag ' + (forceOffline ? 'warn' : 'ok');
+    desc.textContent = forceOffline
+      ? '当前：已强制下线（Always Offroad）。即使车辆点火也保持离线，不启动行车进程；联网与模型下载仍可用。点「强制上线」恢复随点火自动上下线。'
+      : '当前：随点火自动上下线。开启后设备保持离线（Always Offroad），即使车辆点火也不启动行车进程；联网与模型下载仍可用；重启自动退出。';
+  }
 
   /* ---------- 外部存储状态演示 ---------- */
   const storageStates = {
@@ -1321,6 +1368,20 @@ kbd{font-family:var(--font-mono),monospace;font-size:10.5px;padding:1px 5px;bord
     res.formatDialog = document.getElementById('formatOverlay').classList.contains('open');
     document.getElementById('formatConfirm').click();
     res.storeMounted = document.getElementById('storageBtn').textContent === '卸载';
+
+    // 强制下线/上线：确认框 → 强制下线 → 确认框 → 强制上线
+    document.querySelector('.rail button[data-panel="device"]').click();
+    document.getElementById('offroadBtn').click();
+    res.offroadDialog = document.getElementById('offroadOverlay').classList.contains('open');
+    document.getElementById('offroadConfirm').click();
+    res.offroadOn = document.getElementById('offroadBtn').textContent === '强制上线' &&
+      document.getElementById('offroadTag').textContent === '已强制下线';
+    document.getElementById('offroadBtn').click();
+    res.offroadDialogOff = document.getElementById('offroadOverlay').classList.contains('open') &&
+      document.getElementById('offroadConfirm').textContent === '强制上线';
+    document.getElementById('offroadConfirm').click();
+    res.offroadOff = document.getElementById('offroadBtn').textContent === '强制下线' &&
+      document.getElementById('offroadTag').textContent === '自动';
 
     document.querySelector('.rail button[data-panel="assist"]').click();
     const plus = document.querySelector('#panel-assist [data-key="laneOffset"][data-step="1"]');

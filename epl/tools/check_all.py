@@ -83,6 +83,7 @@ def main() -> int:
         ([py, os.path.join("src", "features", "ui", "test_tuning_curve.py")], "调参曲线逻辑"),
         ([py, os.path.join("src", "features", "ui", "test_steer_limit_test.py")], "转向极限测试逻辑"),
         ([py, os.path.join("src", "features", "ui", "test_crash_logs.py")], "错误日志读取"),
+        ([py, os.path.join("src", "features", "ui", "test_force_offroad.py")], "强制下线/上线接线"),
         ([py, os.path.join("src", "byd-port", "tests", "test_speed_limit.py")], "限速解析"),
         ([py, os.path.join("src", "byd-port", "tests", "test_vehicle_settings.py")], "BYD 车辆设定逻辑"),
         ([py, os.path.join("src", "byd-port", "tests", "test_torque_lateral.py")], "强制扭矩横向逻辑"),
@@ -127,6 +128,7 @@ def main() -> int:
                 checks.append(([py, os.path.join("tools", "assist_ui_smoke.py"), "--tree", args.tree], "辅助面板冒烟"))
                 checks.append(([py, os.path.join("tools", "models_ui_smoke.py"), "--tree", args.tree], "模型面板冒烟"))
                 checks.append(([py, os.path.join("tools", "developer_ui_smoke.py"), "--tree", args.tree], "开发面板冒烟"))
+                checks.append(([py, os.path.join("tools", "device_ui_smoke.py"), "--tree", args.tree], "设备面板冒烟"))
                 checks.append(([py, os.path.join("tools", "vehicle_ui_smoke.py"), "--tree", args.tree], "车辆设定面板冒烟"))
                 checks.append(([py, os.path.join("tools", "torque_tuning_ui_smoke.py"), "--tree", args.tree], "自定义参数面板冒烟"))
             elif kind == "1.0":

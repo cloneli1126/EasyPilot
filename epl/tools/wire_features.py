@@ -1515,6 +1515,97 @@ def patch_external_storage_backend(tree: str, check_only: bool = False) -> list[
     return results
 
 
+def patch_force_offroad_backend(tree: str, check_only: bool = False) -> list[tuple[str, str]]:
+    """强制下线/上线（Always Offroad / OffroadMode）后端接线。
+
+    - params_keys.h 增加 CLEAR_ON_MANAGER_START 的 OffroadMode，manager 重启自动退出，避免卡在离线。
+    - hardwared 把 OffroadMode 并入上下线条件：开启后无论点火与否都保持 offroad。
+    - pandad 直接读取 OffroadMode，不等 hardwared 写 IsOnroad，立即切回 offroad 安全模式。
+    """
+    results: list[tuple[str, str]] = []
+
+    # 1) common/params_keys.h
+    p = tpath(tree, "common", "params_keys.h")
+    src = read(p)
+    if '"OffroadMode"' not in src:
+        old = '    {"IsOnroad", {PERSISTENT, BOOL}},\n'
+        new = old + '    {"OffroadMode", {CLEAR_ON_MANAGER_START, BOOL}},\n'
+        if old not in src:
+            raise SystemExit("params_keys.h: IsOnroad anchor not found")
+        src = src.replace(old, new, 1)
+        if not check_only:
+            write(p, src)
+        results.append(("common/params_keys.h (force offroad)", "patched"))
+    else:
+        results.append(("common/params_keys.h (force offroad)", "already wired"))
+
+    # 2) system/hardware/hardwared.py
+    p = tpath(tree, "system", "hardware", "hardwared.py")
+    src = read(p)
+    if "not_always_offroad" not in src:
+        old_init = (
+            "  onroad_conditions: dict[str, bool] = {\n"
+            "    \"ignition\": False,\n"
+            "    \"not_onroad_cycle\": True,\n"
+            "    \"device_temp_good\": True,\n"
+            "  }\n"
+        )
+        new_init = (
+            "  onroad_conditions: dict[str, bool] = {\n"
+            "    \"ignition\": False,\n"
+            "    \"not_onroad_cycle\": True,\n"
+            "    \"device_temp_good\": True,\n"
+            "    \"not_always_offroad\": True,\n"
+            "  }\n"
+        )
+        old_loop = (
+            "  while not end_event.is_set():\n"
+            "    sm.update(PANDA_STATES_TIMEOUT)\n"
+            "\n"
+            "    pandaStates = sm['pandaStates']\n"
+        )
+        new_loop = (
+            "  while not end_event.is_set():\n"
+            "    sm.update(PANDA_STATES_TIMEOUT)\n"
+            "\n"
+            "    offroad_mode = params.get_bool(\"OffroadMode\")\n"
+            "    onroad_conditions[\"not_always_offroad\"] = not offroad_mode\n"
+            "\n"
+            "    pandaStates = sm['pandaStates']\n"
+        )
+        old_startup = '    startup_conditions["not_uninstalling"] = not params.get_bool("DoUninstall")\n'
+        new_startup = old_startup + '    startup_conditions["not_always_offroad"] = not offroad_mode\n'
+        for anchor, old in (("onroad_conditions init", old_init), ("loop anchor", old_loop),
+                            ("startup_conditions", old_startup)):
+            if old not in src:
+                raise SystemExit(f"hardwared.py: {anchor} not found")
+        src = src.replace(old_init, new_init, 1)
+        src = src.replace(old_loop, new_loop, 1)
+        src = src.replace(old_startup, new_startup, 1)
+        if not check_only:
+            write(p, src)
+        results.append(("system/hardware/hardwared.py (force offroad)", "patched"))
+    else:
+        results.append(("system/hardware/hardwared.py (force offroad)", "already wired"))
+
+    # 3) selfdrive/pandad/pandad.cc
+    p = tpath(tree, "selfdrive", "pandad", "pandad.cc")
+    src = read(p)
+    if '!params.getBool("OffroadMode")' not in src:
+        old = '      is_onroad = params.getBool("IsOnroad");\n'
+        new = '      is_onroad = params.getBool("IsOnroad") && !params.getBool("OffroadMode");\n'
+        if old not in src:
+            raise SystemExit("pandad.cc: is_onroad anchor not found")
+        src = src.replace(old, new, 1)
+        if not check_only:
+            write(p, src)
+        results.append(("selfdrive/pandad/pandad.cc (force offroad)", "patched"))
+    else:
+        results.append(("selfdrive/pandad/pandad.cc (force offroad)", "already wired"))
+
+    return results
+
+
 UI_SRC = os.path.join(REPO, "src", "features", "ui")
 ASSETS_SRC = os.path.join(REPO, "design")
 
@@ -1539,6 +1630,7 @@ def copy_ui(tree: str, check_only: bool = False) -> list[str]:
         pairs += [
             ("models.py", os.path.join("selfdrive", "ui", "layouts", "settings", "models.py")),
             ("developer.py", os.path.join("selfdrive", "ui", "layouts", "settings", "developer.py")),
+            ("device.py", os.path.join("selfdrive", "ui", "layouts", "settings", "device.py")),
             ("external_storage.py", os.path.join("selfdrive", "ui", "external_storage.py")),
             ("vehicle.py", os.path.join("selfdrive", "ui", "layouts", "settings", "vehicle.py")),
             ("torque_tuning.py", os.path.join("selfdrive", "ui", "layouts", "settings", "torque_tuning.py")),
@@ -2836,7 +2928,8 @@ def main() -> int:
       + patch_longitudinal_planner_curve(tree, args.check) \
       + patch_longitudinal_planner_dec(tree, args.check) \
       + patch_byd_vehicle_port(tree, args.check) \
-      + patch_external_storage_backend(tree, args.check)
+      + patch_external_storage_backend(tree, args.check) \
+      + patch_force_offroad_backend(tree, args.check)
     copies = (copy_mads(tree, args.check) + copy_telemetry(tree, args.check)
               + copy_collector(tree, args.check) + copy_calib(tree, args.check)
               + copy_p1(tree, args.check) + copy_p2(tree, args.check))

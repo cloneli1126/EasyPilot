@@ -25,6 +25,9 @@ DESCRIPTIONS = {
   'driver_camera': tr_noop("Preview the driver facing camera to ensure that driver monitoring has good visibility. (vehicle must be off)"),
   'reset_calibration': tr_noop("openpilot requires the device to be mounted within 4° left or right and within 5° up or 9° down."),
   'review_guide': tr_noop("Review the rules, features, and limitations of openpilot"),
+  'force_offroad': tr_noop(
+    "开启后设备保持离线（Always Offroad），即使车辆点火也不启动行车进程；联网与模型下载仍可用。"
+    "关闭后恢复随点火自动上线。设备重启/manager 重启后会退出强制下线，避免忘在离线状态。"),
 }
 
 
@@ -33,6 +36,7 @@ class DeviceLayout(Widget):
     super().__init__()
 
     self._params = Params()
+    self._offroad_mode = self._params.get_bool("OffroadMode")
     self._select_language_dialog: MultiOptionDialog | None = None
     self._driver_camera: DriverCameraDialog | None = None
     self._pair_device_dialog: PairingDialog | None = None
@@ -52,6 +56,13 @@ class DeviceLayout(Widget):
                                         callback=self._reset_calibration_prompt)
     self._reset_calib_btn.set_description_opened_callback(self._update_calib_description)
 
+    self._force_offroad_btn = button_item(
+      lambda: tr("强制下线 / 上线"),
+      self._force_offroad_button_text,
+      self._force_offroad_description,
+      callback=self._force_offroad_prompt,
+    )
+
     self._power_off_btn = dual_button_item(lambda: tr("Reboot"), lambda: tr("Power Off"),
                                            left_callback=self._reboot_prompt, right_callback=self._power_off_prompt)
 
@@ -66,16 +77,55 @@ class DeviceLayout(Widget):
                   self._on_review_training_guide, enabled=ui_state.is_offroad),
       regulatory_btn := button_item(lambda: tr("Regulatory"), lambda: tr("VIEW"), callback=self._on_regulatory, enabled=ui_state.is_offroad),
       button_item(lambda: tr("Change Language"), lambda: tr("CHANGE"), callback=self._show_language_dialog),
+      self._force_offroad_btn,
       self._power_off_btn,
     ]
     regulatory_btn.set_visible(TICI)
     return items
 
   def _offroad_transition(self):
+    self._refresh_force_offroad()
     self._power_off_btn.action_item.right_button.set_visible(ui_state.is_offroad())
 
   def show_event(self):
+    self._refresh_force_offroad()
     self._scroller.show_event()
+
+  def _refresh_force_offroad(self):
+    self._offroad_mode = self._params.get_bool("OffroadMode")
+
+  def _force_offroad_button_text(self):
+    return tr("强制上线") if self._offroad_mode else tr("强制下线")
+
+  def _force_offroad_description(self):
+    state = tr("当前：已强制下线（Always Offroad）") if self._offroad_mode else tr("当前：随点火自动上下线")
+    return f"{state}。{tr(DESCRIPTIONS['force_offroad'])}"
+
+  def _force_offroad_prompt(self):
+    self._refresh_force_offroad()
+    enable = not self._offroad_mode
+    if enable and ui_state.engaged:
+      gui_app.set_modal_overlay(alert_dialog(tr("请先退出辅助驾驶再强制下线")))
+      return
+
+    if enable:
+      text = tr("确定强制下线吗？开启后即使车辆点火也会保持离线（Always Offroad）。")
+      confirm = tr("强制下线")
+    else:
+      text = tr("确定强制上线吗？退出后将恢复随点火自动上线。")
+      confirm = tr("强制上线")
+
+    dialog = ConfirmDialog(text, confirm)
+    gui_app.set_modal_overlay(dialog, callback=lambda result: self._perform_force_offroad(enable, result))
+
+  def _perform_force_offroad(self, enable: bool, result: int):
+    if result != DialogResult.CONFIRM:
+      return
+    if enable and ui_state.engaged:
+      gui_app.set_modal_overlay(alert_dialog(tr("请先退出辅助驾驶再强制下线")))
+      return
+    self._params.put_bool_nonblocking("OffroadMode", enable)
+    self._offroad_mode = enable
 
   def _render(self, rect):
     self._scroller.render(rect)

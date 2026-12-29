@@ -107,6 +107,15 @@ def main() -> int:
         scroll_section("显示调参曲线")
         shot("settings-developer-part2.png", 250)
 
+        # force offline/online: confirm dialog + active state
+        pg.click(".rail button[data-panel=device]")
+        pg.click("#offroadBtn")
+        shot("settings-force-offline-confirm.png", 250)
+        pg.click("#offroadConfirm")
+        shot("settings-force-offline-active.png", 250)
+        pg.click("#offroadBtn")
+        pg.click("#offroadConfirm")
+
         # 4) overlays
         pg.click(".rail button[data-panel=assist]")
         pg.click("#openTorque")
