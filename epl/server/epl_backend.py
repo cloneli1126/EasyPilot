@@ -32,6 +32,11 @@
     GET  /<prefix>/models.json            模型列表（<models_dir>/models.json）
     GET  /<prefix>/models/<id>/<file>     模型文件，支持单段 Range 断点续传
 
+    更新发布（公开只读，设备在线更新不需要 token；见 docs/42）：
+
+    GET  /<prefix>/updates/latest.json    最新补丁清单（<updates_dir>/latest.json）
+    GET  /<prefix>/updates/files/<version>/<path>  补丁文件，支持单段 Range 续传
+
 存储：
 
     <dir>/<device>/<name>            正式文件
@@ -40,6 +45,8 @@
     <dir>/<device>/_quota.json       用量缓存（可选，缺了会重算）
     <models_dir>/models.json         模型列表（默认 <dir>/_models）
     <models_dir>/models/<id>/<file>  模型文件
+    <updates_dir>/latest.json        最新补丁清单（默认 <dir>/_updates）
+    <updates_dir>/files/<version>/... 补丁文件
 
 配额/保留：--quota-mb 每设备上限（默认 4096），--retention-days 保留天数（默认 30）。
 超配额按 mtime 从旧到新删；启动和每次写完都会跑一遍。
@@ -81,9 +88,14 @@ CONFIG = {
   # 模型发布目录：<models_dir>/models.json + <models_dir>/models/<id>/<file>。
   # 留空 = <dir>/_models（下划线开头，不会被当成设备目录）。
   "models_dir": "",
+  # 补丁发布目录：<updates_dir>/latest.json + <updates_dir>/files/<version>/<path>。
+  # 留空 = <dir>/_updates（下划线开头，不会被当成设备目录）。
+  "updates_dir": "",
 }
 
 MODEL_PART_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$")
+UPDATE_VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+UPDATE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9_@+-][A-Za-z0-9._@+-]{0,127}$")
 
 
 # ---------------------------------------------------------------- 小工具
@@ -102,6 +114,10 @@ def models_root() -> str:
   return CONFIG["models_dir"] or os.path.join(CONFIG["dir"], "_models")
 
 
+def updates_root() -> str:
+  return CONFIG["updates_dir"] or os.path.join(CONFIG["dir"], "_updates")
+
+
 def model_file_path(rel: str) -> str | None:
   """把 `models/<id>/<file>` 映射到磁盘路径；任何不合法形状/越界都返回 None。
 
@@ -113,6 +129,27 @@ def model_file_path(rel: str) -> str | None:
     return None
   base = os.path.realpath(os.path.join(models_root(), "models"))
   path = os.path.realpath(os.path.join(base, parts[0], parts[1]))
+  try:
+    if os.path.commonpath([base, path]) != base or path == base:
+      return None
+  except ValueError:
+    return None
+  return path
+
+
+def update_file_path(rel: str) -> str | None:
+  """把 `files/<version>/<path...>` 映射到补丁目录；越界/隐藏/非法段都返回 None。"""
+  parts = rel.strip("/").split("/")
+  if len(parts) < 3 or parts[0] != "files":
+    return None
+  version = parts[1]
+  paths = parts[2:]
+  if not UPDATE_VERSION_RE.match(version):
+    return None
+  if any((not p) or p.startswith(".") or (not UPDATE_SEGMENT_RE.match(p)) for p in paths):
+    return None
+  base = os.path.realpath(os.path.join(updates_root(), "files", version))
+  path = os.path.realpath(os.path.join(base, *paths))
   try:
     if os.path.commonpath([base, path]) != base or path == base:
       return None
@@ -496,6 +533,11 @@ class Handler(BaseHTTPRequestHandler):
       return self._serve_models_catalog()
     if rel.startswith("models/"):
       return self._serve_model_file(rel[len("models/"):])
+    # 更新补丁同样公开只读：设备拉清单/下载补丁不带 token
+    if rel == "updates/latest.json":
+      return self._serve_updates_manifest()
+    if rel.startswith("updates/files/"):
+      return self._serve_update_file(rel[len("updates/"):])
     return self._not_found()
 
   # -------------------------------------------------------------- 实现
@@ -653,6 +695,20 @@ class Handler(BaseHTTPRequestHandler):
       return self._not_found("no such model file")
     if not os.path.isfile(path):
       return self._not_found("no such model file")
+    self._serve_file(path, "application/octet-stream", allow_range=True)
+
+  # -------------------------------------------------------------- 更新补丁
+
+  def _serve_updates_manifest(self) -> None:
+    path = os.path.join(updates_root(), "latest.json")
+    if not os.path.isfile(path):
+      return self._not_found("no update manifest")
+    self._serve_file(path, "application/json; charset=utf-8", allow_range=False)
+
+  def _serve_update_file(self, rel: str) -> None:
+    path = update_file_path(rel)
+    if path is None or not os.path.isfile(path):
+      return self._not_found("no such update file")
     self._serve_file(path, "application/octet-stream", allow_range=True)
 
   def _serve_file(self, path: str, ctype: str, allow_range: bool = True) -> None:
@@ -1110,6 +1166,8 @@ def main() -> None:
   ap.add_argument("--max-body-mb", type=int, default=512, help="单次请求体上限（MB）")
   ap.add_argument("--models-dir", default="",
                   help="模型发布目录（models.json + models/<id>/*.pkl）；留空=<dir>/_models")
+  ap.add_argument("--updates-dir", default="",
+                  help="更新补丁目录（latest.json + files/<version>/...）；留空=<dir>/_updates")
   args = ap.parse_args()
 
   CONFIG.update({
@@ -1121,6 +1179,7 @@ def main() -> None:
     "retention_days": args.retention_days,
     "max_body": args.max_body_mb * 1024 * 1024,
     "models_dir": args.models_dir,
+    "updates_dir": args.updates_dir,
   })
   os.makedirs(os.path.join(CONFIG["dir"], STATE_DIR), exist_ok=True)
   ensure_auth()
@@ -1134,6 +1193,8 @@ def main() -> None:
         f"保留 {args.retention_days} 天, 后台账号 {admin}]")
   print(f"models: {os.path.abspath(models_root())} "
         f"({'有' if os.path.isfile(os.path.join(models_root(), 'models.json')) else '无'} models.json)")
+  print(f"updates: {os.path.abspath(updates_root())} "
+        f"({'有' if os.path.isfile(os.path.join(updates_root(), 'latest.json')) else '无'} latest.json)")
   try:
     srv.serve_forever()
   except KeyboardInterrupt:

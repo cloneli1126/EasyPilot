@@ -93,6 +93,7 @@ procs = [
   PythonProcess("deleter", "system.loggerd.deleter", always_run),
   PythonProcess("epl_collectord", "selfdrive.controls.lib.epl_collectord", always_run),
   PythonProcess("epl_model_managerd", "selfdrive.controls.lib.epl_model_managerd", always_run),
+  PythonProcess("epl_updaterd", "selfdrive.controls.lib.epl_updaterd", always_run),
   PythonProcess("epl_calibd", "selfdrive.controls.lib.epl_calibd", always_run),
   PythonProcess("dmonitoringd", "selfdrive.monitoring.dmonitoringd", driverview, enabled=(WEBCAM or not PC)),
   PythonProcess("qcomgpsd", "system.qcomgpsd.qcomgpsd", qcomgps, enabled=TICI),
@@ -106,7 +107,8 @@ procs = [
   PythonProcess("radard", "selfdrive.controls.radard", only_onroad),
   PythonProcess("hardwared", "system.hardware.hardwared", always_run),
   PythonProcess("tombstoned", "system.tombstoned", always_run, enabled=not PC),
-  PythonProcess("updated", "system.updated.updated", only_offroad, enabled=not PC),
+  # EPL: stock updater disabled (online patch updates via epl_updaterd)
+  # PythonProcess("updated", "system.updated.updated", only_offroad, enabled=not PC),
   PythonProcess("uploader", "system.loggerd.uploader", always_run),
   PythonProcess("statsd", "system.statsd", always_run),
   PythonProcess("feedbackd", "selfdrive.ui.feedback.feedbackd", only_onroad),

@@ -109,6 +109,8 @@ def main() -> int:
         ([py, os.path.join("src", "features", "models", "test_model_manager.py")], "模型管理器"),
         ([py, os.path.join("src", "features", "models", "test_model_managerd.py")], "模型管理守护"),
         ([py, os.path.join("server", "test_models.py")], "模型发布/路由"),
+        ([py, os.path.join("src", "features", "update", "test_updater.py")], "在线更新核心/守护"),
+        ([py, os.path.join("server", "test_updates.py")], "更新补丁发布/路由"),
         ([py, os.path.join("server", "test_e2e.py")], "日志上传端到端"),
     ]
 
@@ -127,6 +129,7 @@ def main() -> int:
                 checks.append(([py, os.path.join("tools", "visuals_ui_smoke.py"), "--tree", args.tree], "视觉面板冒烟"))
                 checks.append(([py, os.path.join("tools", "assist_ui_smoke.py"), "--tree", args.tree], "辅助面板冒烟"))
                 checks.append(([py, os.path.join("tools", "models_ui_smoke.py"), "--tree", args.tree], "模型面板冒烟"))
+                checks.append(([py, os.path.join("tools", "software_ui_smoke.py"), "--tree", args.tree], "在线更新面板冒烟"))
                 checks.append(([py, os.path.join("tools", "developer_ui_smoke.py"), "--tree", args.tree], "开发面板冒烟"))
                 checks.append(([py, os.path.join("tools", "device_ui_smoke.py"), "--tree", args.tree], "设备面板冒烟"))
                 checks.append(([py, os.path.join("tools", "vehicle_ui_smoke.py"), "--tree", args.tree], "车辆设定面板冒烟"))

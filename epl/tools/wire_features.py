@@ -659,6 +659,7 @@ def patch_process_config(path: str, check_only: bool = False) -> str:
 
 MODELS_SRC = os.path.join(REPO, "src", "features", "models")
 MODELS_SKIP = "skipped"
+UPDATE_SRC = os.path.join(REPO, "src", "features", "update")
 
 
 CALIB_SRC = os.path.join(REPO, "src", "features", "calibration")
@@ -813,6 +814,89 @@ def patch_process_config_models(path: str, check_only: bool = False) -> str:
     module = (SUB + "." if SUB else "") + "selfdrive.controls.lib.epl_model_managerd"
     line = f'{m.group(1)}PythonProcess("epl_model_managerd", "{module}", always_run),\n'
     out = src[:m.end()] + line + src[m.end():]
+    if not check_only:
+        write(path, out)
+    return "patched"
+
+
+def copy_update(tree: str, check_only: bool = False) -> list[str]:
+    """把在线补丁更新核心 / 守护进程 / 自签 CA 拷进 0.10.3 树。"""
+    out = []
+    for name in ("epl_updater.py", "epl_updaterd.py"):
+        src = os.path.join(UPDATE_SRC, name)
+        dst = os.path.join(tree, SUB, "selfdrive", "controls", "lib", name)
+        if os.path.exists(dst) and read(dst) == read(src):
+            out.append(f"up to date   selfdrive/controls/lib/{name}")
+            continue
+        if not check_only:
+            shutil.copyfile(src, dst)
+        out.append(f"copied       selfdrive/controls/lib/{name}")
+    ca_src = os.path.join(REPO, "src", "features", "telemetry", "ca", "root.crt")
+    if os.path.isfile(ca_src):
+        ca_dst = os.path.join(tree, SUB, "selfdrive", "controls", "lib", "ca", "root.crt")
+        if os.path.exists(ca_dst):
+            with io.open(ca_src, "rb") as fa, io.open(ca_dst, "rb") as fb:
+                same = fa.read() == fb.read()
+            if same:
+                out.append("up to date   selfdrive/controls/lib/ca/root.crt")
+                return out
+        if not check_only:
+            os.makedirs(os.path.dirname(ca_dst), exist_ok=True)
+            shutil.copyfile(ca_src, ca_dst)
+        out.append("copied       selfdrive/controls/lib/ca/root.crt")
+    return out
+
+
+def patch_params_keys_update(path: str, check_only: bool = False) -> str:
+    """在线补丁更新的 Params 键（EplUpdate*）。"""
+    src = read(path)
+    keys = (
+        '{"EplUpdateUrl", {PERSISTENT, STRING}},',
+        '{"EplUpdateRefresh", {PERSISTENT, INT}},',
+        '{"EplUpdateRequest", {PERSISTENT, INT}},',
+        '{"EplUpdateRollback", {PERSISTENT, INT}},',
+        '{"EplUpdateStatus", {PERSISTENT, STRING}},',
+    )
+    missing = [key for key in keys if key not in src]
+    if not missing:
+        return "already wired"
+    anchor = '    {"EplModelClearCache", {PERSISTENT, INT}},'
+    if anchor not in src:
+        anchor = '    {"EplCollectorPort", {PERSISTENT, INT}},'
+    if anchor not in src:
+        anchor = '    {"BootCount", {PERSISTENT, INT}},'
+    if anchor not in src:
+        raise SystemExit("params_keys.h: EplUpdate / BootCount anchor not found")
+    block = "\n".join("    " + key for key in missing)
+    out = src.replace(anchor, anchor + "\n" + block, 1)
+    if not check_only:
+        write(path, out)
+    return "patched"
+
+
+def patch_process_config_update(path: str, check_only: bool = False) -> str:
+    """关闭 stock git updater，挂上 epl_updaterd（在线补丁更新）。"""
+    src = read(path)
+    if '"epl_updaterd"' in src:
+        return "already wired"
+    out = src
+    stock = re.search(r'^(\s*)PythonProcess\("updated", "system\.updated\.updated",[^\n]*\n', out, re.M)
+    if stock is not None:
+        indent = stock.group(1)
+        out = (out[:stock.start()]
+               + f"{indent}# EPL: stock updater disabled (online patch updates via epl_updaterd)\n"
+               + f"{indent}# {stock.group(0).strip()}\n"
+               + out[stock.end():])
+    m = re.search(r'^(\s*)PythonProcess\("epl_model_managerd",[^\n]*\n', out, re.M)
+    if m is None:
+        m = re.search(r'^(\s*)PythonProcess\("epl_collectord",[^\n]*\n', out, re.M)
+    if m is None:
+        m = re.search(r'^(\s*)PythonProcess\("deleter",[^\n]*\n', out, re.M)
+    if m is None:
+        raise SystemExit("process_config.py: epl_model_managerd/epl_collectord/deleter anchor not found")
+    module = (SUB + "." if SUB else "") + "selfdrive.controls.lib.epl_updaterd"
+    line = f'{m.group(1)}PythonProcess("epl_updaterd", "{module}", always_run),\n'
+    out = out[:m.end()] + line + out[m.end():]
     if not check_only:
         write(path, out)
     return "patched"
@@ -1629,6 +1713,7 @@ def copy_ui(tree: str, check_only: bool = False) -> list[str]:
     else:
         pairs += [
             ("models.py", os.path.join("selfdrive", "ui", "layouts", "settings", "models.py")),
+            ("software.py", os.path.join("selfdrive", "ui", "layouts", "settings", "software.py")),
             ("developer.py", os.path.join("selfdrive", "ui", "layouts", "settings", "developer.py")),
             ("device.py", os.path.join("selfdrive", "ui", "layouts", "settings", "device.py")),
             ("external_storage.py", os.path.join("selfdrive", "ui", "external_storage.py")),
@@ -2896,6 +2981,15 @@ def main() -> int:
     else:
         model_results = [("model selector (0.10.x pipeline only)", MODELS_SKIP)]
 
+    update_results = []
+    if not SUB:
+        update_results = [
+            ("common/params_keys.h (update)", patch_params_keys_update(targets["params_keys.h"], args.check)),
+            ("system/manager/process_config.py (update)", patch_process_config_update(targets["process_config.py"], args.check)),
+        ]
+    else:
+        update_results = [("online patch updater (0.10.x only)", MODELS_SKIP)]
+
     results = [
         ((SUB + "/" if SUB else "") + "selfdrive/controls/lib/auto_lane_change.py", copy_module(tree, args.check)),
         ((SUB + "/" if SUB else "") + "selfdrive/controls/lib/desire_helper.py", patch_desire_helper(targets["desire_helper.py"], args.check)),
@@ -2919,7 +3013,7 @@ def main() -> int:
         ((SUB + "/" if SUB else "") + "common/params_keys.h (p2 byd)", patch_params_keys_p2_byd(targets["params_keys.h"], args.check)),
         ((SUB + "/" if SUB else "") + "common/params_keys.h (p2 torque)", patch_params_keys_p2_torque(targets["params_keys.h"], args.check)),
         ((SUB + "/" if SUB else "") + "common/params_keys.h (p2 custom)", patch_params_keys_p2_custom(targets["params_keys.h"], args.check)),
-    ] + ui_results + model_results + patch_modeld_alc_edges(tree, args.check) \
+    ] + ui_results + model_results + update_results + patch_modeld_alc_edges(tree, args.check) \
       + patch_cruise_acc_step(tree, args.check) + patch_modeld_lane_offset(tree, args.check) \
       + patch_card_speed_limit_cruise(tree, args.check) \
       + patch_longcontrol_accel_profile(tree, args.check) \
@@ -2935,6 +3029,7 @@ def main() -> int:
               + copy_p1(tree, args.check) + copy_p2(tree, args.check))
     if not SUB:
         copies += copy_models(tree, args.check)
+        copies += copy_update(tree, args.check)
     if not args.skip_ui:
         copies += copy_ui(tree, args.check)
     for line in copies:

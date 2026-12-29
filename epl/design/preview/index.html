@@ -697,15 +697,22 @@ kbd{font-family:var(--font-mono),monospace;font-size:10.5px;padding:1px 5px;bord
         <div class="panel" id="panel-software">
           <div class="h1row">
             <h1>软件</h1>
-            <div class="status"><i></i>官方更新页</div>
+            <div class="status"><i></i>在线补丁更新</div>
           </div>
-          <p class="sub">当前运行 0.10.3 树 + EasyPilot 功能集（官方面板，保留）</p>
-          <div class="sec-title">版本与更新</div>
+          <p class="sub">EasyPilot 自建增量补丁更新 · epl_updaterd 后台下载/校验/备份/回滚 · 停车操作，重启生效</p>
+          <div class="sec-title">版本与补丁</div>
           <div class="card glass">
-            <div class="row"><div class="txt"><b>版本</b><span>openpilot 0.10.3 · EasyPilot 功能集</span></div><div class="ctrl"><span class="tag info">0.10.3</span></div></div>
-            <div class="row"><div class="txt"><b>分支</b><span>main · Gitee 部署仓库 elp-deploy</span></div><div class="ctrl"><span class="val">main</span></div></div>
-            <div class="row"><div class="txt"><b>检查更新</b><span>联网后检查软件更新</span></div><div class="ctrl"><button class="btn" id="checkUpdate">检查</button></div></div>
-            <div class="row"><div class="txt"><b>重启设备</b><span>重启后生效（修改 Params 键后需先重编 params_pyx）</span></div><div class="ctrl"><button class="btn danger" id="rebootBtn">重启</button></div></div>
+            <div class="row"><div class="txt"><b>当前版本</b><span>设备上已应用的最后一个补丁版本</span></div><div class="ctrl"><span class="tag ok" id="updateInstalled">20261229.1</span></div></div>
+            <div class="row"><div class="txt"><b>服务器版本</b><span>latest.json 里的最新版本（默认 119.29.232.132:8787/epl/updates/latest.json）</span></div><div class="ctrl"><span class="val" id="updateLatest">20261229.2 · 修复示例</span></div></div>
+            <div class="row"><div class="txt"><b>更新状态</b><span id="updateState">发现新版本 20261229.2，3 个文件 / 12.0 KB</span></div><div class="ctrl"><span class="tag info" id="updateTag">可用</span></div></div>
+            <div class="row"><div class="txt"><b>更新内容</b><span>修复示例：改了两处逻辑，新增一个辅助文件</span></div><div class="ctrl"><span class="val">3 文件</span></div></div>
+            <div class="row"><div class="txt"><b>检查更新</b><span>只拉取清单比对版本，不下载不改文件</span></div><div class="ctrl"><button class="btn" id="updateCheck">检查</button></div></div>
+            <div class="row"><div class="txt"><b>安装补丁</b><span id="updateInstallDesc">只下载有变化的文件，逐个校验 SHA256 后备份并原子替换；完成后重启生效</span></div><div class="ctrl"><button class="btn" id="updateInstall">安装</button></div></div>
+            <div class="row"><div class="txt"><b>回滚上一版本</b><span>用最近一次更新备份恢复旧文件（含被删除的文件），完成后重启</span></div><div class="ctrl"><button class="btn" id="updateRollback">回滚</button></div></div>
+            <div class="row"><div class="txt"><b>更新源</b><span>内置服务器；参数 EplUpdateUrl 可覆盖自定义地址</span></div><div class="ctrl"><span class="val">内置服务器</span></div></div>
+          </div>
+          <div class="card glass">
+            <div class="note"><b>安全边界：</b>仅停车时可安装；只接受清单同源文件和树内相对路径；全部下载校验通过后才动树；应用失败自动回滚；行车中按钮禁用。含 C/C++ 或 params_keys 改动的补丁会在 UI 提示需重新编译。</div>
           </div>
         </div>
 
@@ -1109,8 +1116,28 @@ kbd{font-family:var(--font-mono),monospace;font-size:10.5px;padding:1px 5px;bord
       toast('已切回官方内置模型（已下载文件保留）');
       return;
     }
-    if (e.target.closest('#checkUpdate')) { toast('已是最新版本'); return; }
-    if (e.target.closest('#rebootBtn')) { toast('预览不执行重启'); return; }
+    if (e.target.closest('#updateCheck')) {
+      document.getElementById('updateState').textContent = '已是最新版本（20261229.2）';
+      document.getElementById('updateTag').textContent = '最新';
+      toast('已检查更新：发现 20261229.2（示例）');
+      return;
+    }
+    if (e.target.closest('#updateInstall')) {
+      document.getElementById('updateState').textContent = '更新完成，重启设备后生效';
+      document.getElementById('updateTag').textContent = '已安装';
+      document.getElementById('updateInstalled').textContent = '20261229.2';
+      document.getElementById('updateInstall').textContent = '已安装';
+      toast('补丁已校验并应用，重启后生效（示例）');
+      return;
+    }
+    if (e.target.closest('#updateRollback')) {
+      document.getElementById('updateState').textContent = '已回滚到 20261229.1，重启设备后生效';
+      document.getElementById('updateTag').textContent = '已回滚';
+      document.getElementById('updateInstalled').textContent = '20261229.1';
+      document.getElementById('updateInstall').textContent = '安装';
+      toast('正在用最近一次备份回滚（示例）');
+      return;
+    }
     if (e.target.closest('#offroadBtn')) {
       const title = forceOffline ? '强制上线' : '强制下线';
       $('#offroadTitle').textContent = title;
@@ -1368,6 +1395,15 @@ kbd{font-family:var(--font-mono),monospace;font-size:10.5px;padding:1px 5px;bord
     res.formatDialog = document.getElementById('formatOverlay').classList.contains('open');
     document.getElementById('formatConfirm').click();
     res.storeMounted = document.getElementById('storageBtn').textContent === '卸载';
+
+    // 在线补丁更新：检查 → 安装 → 回滚
+    document.querySelector('.rail button[data-panel="software"]').click();
+    document.getElementById('updateCheck').click();
+    res.updateCheck = document.getElementById('updateState').textContent.includes('最新');
+    document.getElementById('updateInstall').click();
+    res.updateInstall = document.getElementById('updateInstalled').textContent === '20261229.2';
+    document.getElementById('updateRollback').click();
+    res.updateRollback = document.getElementById('updateInstalled').textContent === '20261229.1';
 
     // 强制下线/上线：确认框 → 强制下线 → 确认框 → 强制上线
     document.querySelector('.rail button[data-panel="device"]').click();
