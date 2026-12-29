@@ -63,6 +63,21 @@ ERR_REFRESH = "列表刷新失败"
 ERR_SAVE_CATALOG = "保存模型列表失败"
 ERR_DOWNLOAD = "下载失败"
 
+# 公共模型列表里的文件都在 huggingface.co；国内直连失败时按原设备策略回退 hf-mirror。
+URL_MIRRORS = (
+    ("https://huggingface.co/", "https://hf-mirror.com/"),
+)
+
+
+def candidate_urls(url: str) -> list[str]:
+    out = [url]
+    for src, dst in URL_MIRRORS:
+        if url.startswith(src):
+            alt = dst + url[len(src):]
+            if alt not in out:
+                out.append(alt)
+    return out
+
 
 class DownloadCancelled(Exception):
     """用户换了别的模型 / 又点了恢复内置。"""
@@ -182,59 +197,138 @@ def fetch_catalog(url: str, ca: str = "", timeout: float = DOWNLOAD_TIMEOUT_S) -
     return obj
 
 
-def download_to_part(url: str, part_path: str, expected_sha: str, expected_size: int,
+def _content_range_total(value: str) -> int:
+    try:
+        total = value.rsplit("/", 1)[1].strip()
+        return int(total) if total.isdigit() else 0
+    except (IndexError, ValueError):
+        return 0
+
+
+def probe_size(urls, ca: str = "", timeout: float = DOWNLOAD_TIMEOUT_S) -> tuple[str, int]:
+    """用 Range: bytes=0-0 探测模型文件总大小；依次尝试 url / hf-mirror。
+
+    公共 v25 列表不提供 size，所以下载前先探测一次，既拿到进度分母，也能
+    在建连阶段就完成主站→镜像的切换。返回 (可用 URL, 总字节)；总字节未知
+    时返回 0，仍允许继续流式下载并最终靠 SHA256 校验。
+    """
+    candidates = [urls] if isinstance(urls, str) else list(urls)
+    last_exc: BaseException | None = None
+    for url in candidates:
+        try:
+            with open_url(url, timeout=timeout, ca=ca, headers={"Range": "bytes=0-0"}) as resp:
+                status = getattr(resp, "status", None) or getattr(resp, "code", 200) or 200
+                if status == 206:
+                    total = _content_range_total(resp.headers.get("Content-Range", ""))
+                    if total > 0:
+                        return url, total
+                elif status == 200:
+                    cl = resp.headers.get("Content-Length", "")
+                    if cl.isdigit() and int(cl) > 0:
+                        return url, int(cl)
+                return url, 0
+        except Exception as exc:  # noqa: BLE001 - 逐个镜像尝试，最后保留最后错误
+            last_exc = exc
+    if last_exc is not None:
+        raise last_exc
+    return (candidates[0] if candidates else ""), 0
+
+
+def download_to_part(url, part_path: str, expected_sha: str, expected_size: int,
                      ca: str = "", timeout: float = DOWNLOAD_TIMEOUT_S,
                      chunk_size: int = DEFAULT_CHUNK, progress_cb=None, cancel_check=None) -> str:
-    """把 url 下载到 part_path（已存在则尝试 Range 续传），校验大小和 sha256。
+    """把 url（或候选 URL 列表）下载到 part_path，已存在则 Range 续传。
 
+    expected_size=0 表示未知（公共 v25 列表不带 size）：会尝试从响应头
+    Content-Length / Content-Range 补出总大小；仍未知时只靠 sha256 校验。
+    主站连接失败会依次尝试 hf-mirror，半截 .part 保留用于下一候选续传。
     成功返回 part_path；失败抛 DownloadError / DownloadCancelled / 底层异常。
     """
-    expected_size = int(expected_size)
+    expected_size = int(expected_size or 0)
+    candidates = [url] if isinstance(url, str) else list(url)
+    if not candidates:
+        raise DownloadError("没有可用的下载地址")
     os.makedirs(os.path.dirname(part_path) or ".", exist_ok=True)
 
     have = os.path.getsize(part_path) if os.path.isfile(part_path) else 0
-    if have > expected_size:
+    if expected_size > 0 and have > expected_size:
         os.remove(part_path)
         have = 0
     if cancel_check and cancel_check():
         raise DownloadCancelled()
 
-    headers = {"Range": f"bytes={have}-"} if have > 0 else None
-    with open_url(url, timeout=timeout, ca=ca, headers=headers) as resp:
-        status = getattr(resp, "status", None) or getattr(resp, "code", 200) or 200
-        if have > 0 and status == 206:
-            mode = "ab"
-        else:
-            # 服务器不支持 Range（返回 200）就从头来
-            have = 0
-            mode = "wb"
-        last_cancel = 0.0
-        with open(part_path, mode) as f:
-            while True:
-                block = resp.read(chunk_size)
-                if not block:
-                    break
-                f.write(block)
-                have += len(block)
-                if have > expected_size:
-                    f.close()
-                    try:
-                        os.remove(part_path)
-                    except OSError:
-                        pass
-                    raise DownloadError("服务器返回的数据比预期大")
-                if progress_cb:
-                    progress_cb(have)
-                if cancel_check:
-                    now = time.monotonic()
-                    if now - last_cancel >= CANCEL_CHECK_INTERVAL_S or last_cancel == 0.0:
-                        last_cancel = now
-                        if cancel_check():
-                            raise DownloadCancelled()
+    last_exc: BaseException | None = None
+    for idx, cur_url in enumerate(candidates):
+        if idx > 0:
+            if expected_size <= 0:
+                try:
+                    probed_url, probed = probe_size(cur_url, ca=ca, timeout=timeout)
+                    if probed > 0:
+                        expected_size = probed
+                    cur_url = probed_url
+                except Exception:
+                    pass
+            if cancel_check and cancel_check():
+                raise DownloadCancelled()
+        try:
+            headers = {"Range": f"bytes={have}-"} if have > 0 else None
+            with open_url(cur_url, timeout=timeout, ca=ca, headers=headers) as resp:
+                status = getattr(resp, "status", None) or getattr(resp, "code", 200) or 200
+                if expected_size <= 0:
+                    if status == 206:
+                        total = _content_range_total(resp.headers.get("Content-Range", ""))
+                        if total > 0:
+                            expected_size = total
+                    elif status == 200:
+                        cl = resp.headers.get("Content-Length", "")
+                        if cl.isdigit() and int(cl) > 0:
+                            expected_size = int(cl)
+                if have > 0 and status == 206:
+                    mode = "ab"
+                else:
+                    # 服务器不支持 Range（返回 200）就从头来
+                    have = 0
+                    mode = "wb"
+                last_cancel = 0.0
+                with open(part_path, mode) as f:
+                    while True:
+                        block = resp.read(chunk_size)
+                        if not block:
+                            break
+                        f.write(block)
+                        have += len(block)
+                        if expected_size > 0 and have > expected_size:
+                            f.close()
+                            try:
+                                os.remove(part_path)
+                            except OSError:
+                                pass
+                            raise DownloadError("服务器返回的数据比预期大")
+                        if progress_cb:
+                            progress_cb(have)
+                        if cancel_check:
+                            now = time.monotonic()
+                            if now - last_cancel >= CANCEL_CHECK_INTERVAL_S or last_cancel == 0.0:
+                                last_cancel = now
+                                if cancel_check():
+                                    raise DownloadCancelled()
+            last_exc = None
+            break
+        except DownloadCancelled:
+            raise
+        except DownloadError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - 当前地址失败，换镜像 / 交给上层重试
+            last_exc = exc
+
+    if last_exc is not None:
+        raise last_exc
 
     actual = os.path.getsize(part_path) if os.path.isfile(part_path) else 0
-    if actual != expected_size:
+    if expected_size > 0 and actual != expected_size:
         raise DownloadError(f"文件大小不符：{actual}/{expected_size}")
+    if actual <= 0:
+        raise DownloadError("下载结果为空")
     if sha256_file(part_path).lower() != expected_sha.lower():
         # 坏文件不留着续传，否则下次会把坏前缀接着用
         try:
@@ -358,12 +452,31 @@ class ModelManager:
         work = cache_dir(self.root, entry.id)
         os.makedirs(work, exist_ok=True)
         expected_names = {f.name for f in entry.files}
-        total = max(1, entry.total_size)
+        sizes: dict[str, int] = {}
+        source_urls: dict[str, list[str]] = {}
+        for f in entry.files:
+            urls = candidate_urls(f.url)
+            size = f.size
+            if size <= 0:
+                # 公共 v25 列表不带 size：先探测真实大小，顺便确定主站/镜像哪个通。
+                try:
+                    best_url, probed = probe_size(urls, ca=self._ca(), timeout=self.timeout)
+                    if probed > 0:
+                        size = probed
+                    urls = [best_url] + [u for u in urls if u != best_url]
+                except Exception:
+                    pass
+            sizes[f.name] = size
+            source_urls[f.name] = urls
+        total_known = sum(sizes.values())
+        total = max(1, total_known)
         done_before = [0]
         last_progress = [-1]
         last_write = [0.0]
 
         def on_progress(have: int) -> None:
+            if total_known <= 0:
+                return  # 大小未知时保持 0，UI 显示不确定进度
             done = done_before[0] + have
             pct = min(99, int(done * 100 / total))
             now = time.monotonic()
@@ -374,10 +487,11 @@ class ModelManager:
 
         try:
             for f in entry.files:
+                fsize = sizes.get(f.name, 0)
                 part = os.path.join(work, f.name + ".part")
                 ready = os.path.join(work, f.name)
-                if os.path.isfile(ready) and verify_file(ready, f.sha256, f.size):
-                    done_before[0] += f.size
+                if os.path.isfile(ready) and verify_file(ready, f.sha256, fsize):
+                    done_before[0] += fsize or (os.path.getsize(ready) if os.path.isfile(ready) else 0)
                     on_progress(0)
                     continue
 
@@ -385,7 +499,7 @@ class ModelManager:
                 for attempt in range(DOWNLOAD_ATTEMPTS):
                     try:
                         download_to_part(
-                            f.url, part, f.sha256, f.size, ca=self._ca(),
+                            source_urls.get(f.name, [f.url]), part, f.sha256, fsize, ca=self._ca(),
                             timeout=self.timeout, chunk_size=self.chunk_size,
                             progress_cb=on_progress, cancel_check=cancel_check,
                         )
@@ -401,7 +515,7 @@ class ModelManager:
                 if last_exc is not None:
                     raise DownloadError(friendly_error(last_exc))
 
-                done_before[0] += f.size
+                done_before[0] += fsize or (os.path.getsize(ready) if os.path.isfile(ready) else 0)
                 on_progress(0)
 
             # 清掉缓存目录里不属于当前列表的多余文件（例如上次版本多出来的 pkl）

@@ -719,7 +719,7 @@ def patch_process_config_calib(path: str, check_only: bool = False) -> str:
 
 
 def copy_models(tree: str, check_only: bool = False) -> list[str]:
-    """把模型选择器三件套 + 侧栏图标拷进 0.10.3 树（实车分体模型管线）。"""
+    """把模型选择器三件套 + nv12_info + 侧栏图标拷进 0.10.3 树（公共 v25 modeld_v2 管线）。"""
     out = []
     for name in ("epl_models.py", "epl_model_manager.py", "epl_model_managerd.py"):
         src = os.path.join(MODELS_SRC, name)
@@ -730,6 +730,14 @@ def copy_models(tree: str, check_only: bool = False) -> list[str]:
         if not check_only:
             shutil.copyfile(src, dst)
         out.append(f"copied       selfdrive/controls/lib/{name}")
+    nv_src = os.path.join(MODELS_SRC, "nv12_info.py")
+    nv_dst = os.path.join(tree, SUB, "system", "camerad", "cameras", "nv12_info.py")
+    if os.path.exists(nv_dst) and read(nv_dst) == read(nv_src):
+        out.append("up to date   system/camerad/cameras/nv12_info.py")
+    else:
+        if not check_only:
+            shutil.copyfile(nv_src, nv_dst)
+        out.append("copied       system/camerad/cameras/nv12_info.py")
     icon_src = os.path.join(REPO, "design", "icons", "epl_nav_models.png")
     icon_dst = os.path.join(tree, SUB, "selfdrive", "assets", "icons", "epl_nav_models.png")
     if os.path.exists(icon_dst):
@@ -802,21 +810,68 @@ def patch_params_keys_speed_limit(path: str, check_only: bool = False) -> str:
 
 
 def patch_process_config_models(path: str, check_only: bool = False) -> str:
-    """在 manager 进程表里挂上 epl_model_managerd（always_run，空闲时每秒只读几个参数）。"""
+    """挂上 epl_model_managerd，并按 EplModelActive 在 stock modeld 与 modeld_v2 间二选一。
+
+    stock modeld 继续加载官方内置模型；公共 v25 chunked pkl 由 selfdrive/modeld_v2
+    加载。路由在 offroad 时锁存，行车中不切换进程。
+    """
     src = read(path)
-    if '"epl_model_managerd"' in src:
-        return "already wired"
-    m = re.search(r'^(\s*)PythonProcess\("epl_collectord",[^\n]*\n', src, re.M)
-    if m is None:
-        m = re.search(r'^(\s*)PythonProcess\("deleter",[^\n]*\n', src, re.M)
-    if m is None:
-        raise SystemExit("process_config.py: deleter/epl_collectord Process anchor not found")
-    module = (SUB + "." if SUB else "") + "selfdrive.controls.lib.epl_model_managerd"
-    line = f'{m.group(1)}PythonProcess("epl_model_managerd", "{module}", always_run),\n'
-    out = src[:m.end()] + line + src[m.end():]
-    if not check_only:
+    out = src
+    changed = False
+    if '"epl_model_managerd"' not in out:
+        m = re.search(r'^(\s*)PythonProcess\("epl_collectord",[^\n]*\n', out, re.M)
+        if m is None:
+            m = re.search(r'^(\s*)PythonProcess\("deleter",[^\n]*\n', out, re.M)
+        if m is None:
+            raise SystemExit("process_config.py: deleter/epl_collectord Process anchor not found")
+        module = (SUB + "." if SUB else "") + "selfdrive.controls.lib.epl_model_managerd"
+        line = f'{m.group(1)}PythonProcess("epl_model_managerd", "{module}", always_run),\n'
+        out = out[:m.end()] + line + out[m.end():]
+        changed = True
+
+    if "_EPL_MODELD_V2_ROUTE" not in out:
+        anchor = "def or_(*fns):"
+        if anchor not in out:
+            raise SystemExit("process_config.py: or_ anchor not found")
+        helper = (
+            "# EPL: modeld 二选一（官方内置 vs 公共 v25 modeld_v2）。在离线时锁存，行车中\n"
+            "# 即使 EplModelActive 被外部改写也不会切换模型进程；manager 重启时首次读取当前值。\n"
+            "_EPL_MODELD_V2_ROUTE = None\n"
+            "\n"
+            "def _epl_modeld_v2_route(started: bool, params: Params) -> bool:\n"
+            "  global _EPL_MODELD_V2_ROUTE\n"
+            "  if not started or _EPL_MODELD_V2_ROUTE is None:\n"
+            "    try:\n"
+            "      from openpilot.selfdrive.controls.lib.epl_models import active_is_chunked\n"
+            "      _EPL_MODELD_V2_ROUTE = bool(active_is_chunked(params.get(\"EplModelActive\")))\n"
+            "    except Exception:\n"
+            "      _EPL_MODELD_V2_ROUTE = False\n"
+            "  return bool(_EPL_MODELD_V2_ROUTE)\n"
+            "\n"
+            "def epl_modeld_v2(started: bool, params: Params, CP: car.CarParams) -> bool:\n"
+            "  return _epl_modeld_v2_route(started, params)\n"
+            "\n"
+            "def epl_stock_modeld(started: bool, params: Params, CP: car.CarParams) -> bool:\n"
+            "  return not _epl_modeld_v2_route(started, params)\n"
+            "\n"
+        )
+        out = out.replace(anchor, helper + anchor, 1)
+        changed = True
+
+    old_modeld = '  PythonProcess("modeld", "selfdrive.modeld.modeld", only_onroad),\n'
+    new_modeld = (
+        '  PythonProcess("modeld", "selfdrive.modeld.modeld", and_(only_onroad, epl_stock_modeld)),\n'
+        '  NativeProcess("modeld_tinygrad", "selfdrive/modeld_v2", ["./modeld"], and_(only_onroad, epl_modeld_v2)),\n'
+    )
+    if old_modeld in out:
+        out = out.replace(old_modeld, new_modeld, 1)
+        changed = True
+    elif 'NativeProcess("modeld_tinygrad"' not in out:
+        raise SystemExit("process_config.py: stock modeld Process anchor not found")
+
+    if changed and not check_only:
         write(path, out)
-    return "patched"
+    return "patched" if changed else "already wired"
 
 
 def copy_update(tree: str, check_only: bool = False) -> list[str]:
@@ -902,64 +957,16 @@ def patch_process_config_update(path: str, check_only: bool = False) -> str:
     return "patched"
 
 
-def patch_modeld_models(tree: str, check_only: bool = False) -> list[str]:
-    """0.10.3 modeld：按 EplModelActive 优先加载自定义模型目录里的 vision/policy 四件套。
-
-    实车 0.10.x modeld 在构造函数里同时打开 vision/policy 的 pkl 与 metadata；
-    这里只把四处打开路径换成从 epl_models.resolve_model_paths() 取到的自定义路径，
-    参数异常 / 四件套不全一律回落树里自带的官方模型，保证 modeld 一定能启动。
-    """
-    results = []
-    modeld = tpath(tree, "selfdrive", "modeld", "modeld.py")
-    msrc = read(modeld)
-    marker = "EPL custom model (0.10.x split)"
-    if marker in msrc:
-        return [("selfdrive/modeld/modeld.py", "already wired")]
-
-    anchor = "POLICY_METADATA_PATH = Path(__file__).parent / 'models/driving_policy_metadata.pkl'\n"
-    if anchor not in msrc:
-        raise SystemExit("modeld.py: metadata path constants anchor not found")
-    helper = (
-        "\n\ndef _epl_model_paths():\n"
-        "  # EPL custom model (0.10.x split): EplModelActive 指向已安装模型时优先用它；\n"
-        "  # 参数缺失 / 四件套不全 / 任何异常都返回 None，由调用方回落官方模型。\n"
-        "  try:\n"
-        "    from openpilot.common.params import Params\n"
-        "    from openpilot.selfdrive.controls.lib.epl_models import resolve_model_paths\n"
-        "    return resolve_model_paths(Params().get(\"EplModelActive\"))\n"
-        "  except Exception:\n"
-        "    return None\n"
-    )
-    out = msrc.replace(anchor, anchor + helper, 1)
-
-    init_anchor = "  def __init__(self, context: CLContext):\n    with open(VISION_METADATA_PATH, 'rb') as f:"
-    if init_anchor not in out:
-        raise SystemExit("modeld.py: ModelState init anchor not found")
-    out = out.replace(
-        init_anchor,
-        "  def __init__(self, context: CLContext):\n"
-        "    epl_paths = _epl_model_paths() or {}\n"
-        "    with open(epl_paths.get('vision_metadata', VISION_METADATA_PATH), 'rb') as f:",
-        1,
-    )
-
-    replacements = [
-        ("with open(POLICY_METADATA_PATH, 'rb') as f:",
-         "with open(epl_paths.get('policy_metadata', POLICY_METADATA_PATH), 'rb') as f:"),
-        ('with open(VISION_PKL_PATH, "rb") as f:',
-         'with open(epl_paths.get("vision_pkl", VISION_PKL_PATH), "rb") as f:'),
-        ('with open(POLICY_PKL_PATH, "rb") as f:',
-         'with open(epl_paths.get("policy_pkl", POLICY_PKL_PATH), "rb") as f:'),
-    ]
-    for old, new in replacements:
-        if old not in out:
-            raise SystemExit(f"modeld.py: open anchor not found: {old}")
-        out = out.replace(old, new, 1)
-
-    if not check_only:
-        write(modeld, out)
-    results.append(("selfdrive/modeld/modeld.py", "patched"))
-    return results
+def check_modeld_v2(tree: str, check_only: bool = False) -> list[tuple[str, str]]:
+    """确认 modeld_v2 移植目录完整（不修改文件；release_deploy 会整目录同步）。"""
+    base = tpath(tree, "selfdrive", "modeld_v2")
+    required = ("modeld", "modeld.py", "model_bundle.py", "model_adapters.py",
+                "helpers.py", "meta_helper.py", "fill_model_msg.py", "control_helpers.py",
+                "tg/tinygrad/tensor.py")
+    missing = [rel for rel in required if not os.path.exists(os.path.join(base, *rel.split("/")))]
+    if missing:
+        raise SystemExit("selfdrive/modeld_v2 incomplete: missing " + ", ".join(missing))
+    return [("selfdrive/modeld_v2", "up to date")]
 
 
 def patch_settings_models_panel(path: str, check_only: bool = False) -> str:
@@ -2977,7 +2984,7 @@ def main() -> int:
         model_results = [
             ("common/params_keys.h (models)", patch_params_keys_models(targets["params_keys.h"], args.check)),
             ("system/manager/process_config.py (models)", patch_process_config_models(targets["process_config.py"], args.check)),
-        ] + patch_modeld_models(tree, args.check)
+        ] + check_modeld_v2(tree, args.check)
     else:
         model_results = [("model selector (0.10.x pipeline only)", MODELS_SKIP)]
 

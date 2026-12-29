@@ -55,6 +55,26 @@ def only_onroad(started: bool, params: Params, CP: car.CarParams) -> bool:
 def only_offroad(started: bool, params: Params, CP: car.CarParams) -> bool:
   return not started
 
+# EPL: modeld 二选一（官方内置 vs 公共 v25 modeld_v2）。在离线时锁存，行车中
+# 即使 EplModelActive 被外部改写也不会切换模型进程；manager 重启时首次读取当前值。
+_EPL_MODELD_V2_ROUTE = None
+
+def _epl_modeld_v2_route(started: bool, params: Params) -> bool:
+  global _EPL_MODELD_V2_ROUTE
+  if not started or _EPL_MODELD_V2_ROUTE is None:
+    try:
+      from openpilot.selfdrive.controls.lib.epl_models import active_is_chunked
+      _EPL_MODELD_V2_ROUTE = bool(active_is_chunked(params.get("EplModelActive")))
+    except Exception:
+      _EPL_MODELD_V2_ROUTE = False
+  return bool(_EPL_MODELD_V2_ROUTE)
+
+def epl_modeld_v2(started: bool, params: Params, CP: car.CarParams) -> bool:
+  return _epl_modeld_v2_route(started, params)
+
+def epl_stock_modeld(started: bool, params: Params, CP: car.CarParams) -> bool:
+  return not _epl_modeld_v2_route(started, params)
+
 def or_(*fns):
   return lambda *args: operator.or_(*(fn(*args) for fn in fns))
 
@@ -76,7 +96,8 @@ procs = [
   PythonProcess("micd", "system.micd", iscar),
   PythonProcess("timed", "system.timed", always_run, enabled=not PC),
 
-  PythonProcess("modeld", "selfdrive.modeld.modeld", only_onroad),
+  PythonProcess("modeld", "selfdrive.modeld.modeld", and_(only_onroad, epl_stock_modeld)),
+  NativeProcess("modeld_tinygrad", "selfdrive/modeld_v2", ["./modeld"], and_(only_onroad, epl_modeld_v2)),
   PythonProcess("dmonitoringmodeld", "selfdrive.modeld.dmonitoringmodeld", driverview, enabled=(WEBCAM or not PC)),
 
   PythonProcess("sensord", "system.sensord.sensord", only_onroad, enabled=not PC),

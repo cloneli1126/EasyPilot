@@ -1,9 +1,11 @@
 """EasyPilot 设置 →「Models」面板。
 
-模型列表来自服务器上的静态 JSON（默认大本营 /epl/models.json，可用 EplModelCatalogUrl 参数覆盖）；
-下载 / 校验 / 切换全在 epl_model_managerd 里做，界面只读写 Params 并展示状态。
+模型列表来自 sunnypilot 公共模型源 driving_models_v25.json（默认 raw.githubusercontent.com，
+可用 EplModelCatalogUrl 覆盖；下载文件走 HuggingFace，失败自动回退 hf-mirror.com）。
+公共模型由移植的 modeld_v2（tinygrad）加载；下载 / 校验 / 切换全在 epl_model_managerd
+里做，界面只读写 Params 并展示状态。
 
-选中的模型在 modeld 下一次进入行车状态时生效：modeld 是 only_onroad 进程，
+选中的模型在 modeld 下一次进入行车状态时生效：modeld/modeld_v2 都是 only_onroad 进程，
 行车中切换不会打断当前已加载的模型。
 """
 
@@ -32,14 +34,16 @@ MAX_ROWS = 12
 
 DESC = {
   "Models": tr_noop("选择模型后会在后台下载并校验 SHA256，完成后自动切换。"
-                    "模型在 modeld 下一次进入行车状态时加载；行车中切换不会打断当前模型。"),
-  "Refresh": tr_noop("从服务器重新拉取模型列表（默认 https://119.29.232.132:8787/epl/models.json，"
-                     "可用参数 EplModelCatalogUrl 覆盖）。"),
+                    "公共 v25 模型由移植的 modeld_v2 在进入行车状态时加载；"
+                    "官方内置模型仍由原 modeld 加载。"),
+  "Refresh": tr_noop("从 sunnypilot 公共源重新拉取 driving_models_v25.json（默认 "
+                     "raw.githubusercontent.com；可用参数 EplModelCatalogUrl 覆盖）。"
+                     "模型文件从 HuggingFace 下载，连接失败会自动尝试 hf-mirror.com。"),
   "Stock": tr_noop("切回 openpilot 自带的官方模型；已下载的模型文件会保留，方便再切回来。"),
   "ClearCache": tr_noop("删除未使用模型的目录和未完成的下载缓存（.cache），释放存储空间。"
                         "当前正在使用的模型不受影响；下载进行中时不可清理。"),
-  "Filter": tr_noop("全部：显示服务器列表；收藏：只显示星标收藏的模型；"
-                    "匹配本车：只显示服务器标注支持当前车型的模型。"
+  "Filter": tr_noop("全部：显示公共模型列表；收藏：只显示星标收藏的模型；"
+                    "20Hz：只显示 20Hz 模型。"
                     "筛选只影响显示，不会取消已下载的模型或改变当前选择。"),
   "Favorite": tr_noop("点模型左侧的星标收藏/取消收藏，收藏状态保存在本机。"),
 }
@@ -128,7 +132,9 @@ class ModelsLayout(Widget):
     self._frame = 0
     self._note = ""
     self._entries = []
+    self._filtered = []
     self._visible = []
+    self._page = 0
     self._favorites = ""
     self._filter_mode = 0
     self._car = ""
@@ -184,10 +190,16 @@ class ModelsLayout(Widget):
       row.set_visible(False)
       self._rows.append(row)
 
-    # 分组卡片：第一组 = 当前模型/状态/刷新/缓存；第二组 = 筛选/模型列表/官方内置
+    self._page_item = multiple_button_item(
+      lambda: tr("模型分页"),
+      lambda: tr("第 {p}/{n} 页").format(p=self._page + 1, n=max(1, self._total_pages())),
+      buttons=[lambda: tr("上一页"), lambda: tr("下一页")], button_width=180,
+      callback=self._on_page, selected_index=0, icon="settings.png")
+
+    # 分组卡片：第一组 = 当前模型/状态/刷新/缓存；第二组 = 筛选/模型列表/分页/官方内置
     self._scroller = Scroller(
       [self._current, self._status, self._refresh_btn, self._cache, self._clear_btn,
-       self._filter_item] + self._rows + [self._stock],
+       self._filter_item] + self._rows + [self._page_item, self._stock],
       line_separator=True, spacing=0,
       group_breaks=[self._clear_btn, self._stock],
     )
@@ -233,6 +245,7 @@ class ModelsLayout(Widget):
       self._entries = _epl_models().load_cached_catalog(self._root_path)
     except Exception:
       self._entries = []
+    self._page = 0
     self._recompute_visible()
     self._installed = {}
     self._installed_at = 0.0
@@ -265,9 +278,16 @@ class ModelsLayout(Widget):
     self._car = self._current_car_fingerprint()
     try:
       em = _epl_models()
-      self._visible = em.filter_entries(self._entries, self._filter_mode, self._favorites, self._car)
+      self._filtered = em.filter_entries(self._entries, self._filter_mode, self._favorites, self._car)
     except Exception:
-      self._visible = list(self._entries)
+      self._filtered = list(self._entries)
+    pages = max(1, int(math.ceil(len(self._filtered) / float(MAX_ROWS))))
+    self._page = max(0, min(self._page, pages - 1))
+    start = self._page * MAX_ROWS
+    self._visible = self._filtered[start:start + MAX_ROWS]
+
+  def _total_pages(self) -> int:
+    return max(1, int(math.ceil(len(self._filtered) / float(MAX_ROWS))))
 
   def _entry(self, i: int):
     if 0 <= i < len(self._visible) and i < MAX_ROWS:
@@ -298,8 +318,10 @@ class ModelsLayout(Widget):
       return self._error
     # 下载进度比「正在刷新列表…」的提示更新鲜，优先显示
     if self._downloading:
-      return tr("正在下载 {name}：{pct}").format(
-        name=self._name_of(self._downloading), pct=_pct(self._progress))
+      name = self._name_of(self._downloading)
+      if self._progress <= 0:
+        return tr("正在下载 {name}…").format(name=name)
+      return tr("正在下载 {name}：{pct}").format(name=name, pct=_pct(self._progress))
     if self._clearing:
       return tr("正在清理缓存…")
     if self._note:
@@ -314,9 +336,10 @@ class ModelsLayout(Widget):
     when = time.strftime("%m-%d %H:%M", time.localtime(fetched)) if fetched else ""
     text = tr("已获取 {n} 个模型（{t}）").format(n=len(self._entries), t=when)
     if self._filter_mode != 0:
-      text += tr("，筛选后 {n} 个").format(n=len(self._visible))
-    if len(self._visible) > MAX_ROWS:
-      text += tr("，仅显示前 {n} 个").format(n=MAX_ROWS)
+      text += tr("，筛选后 {n} 个").format(n=len(self._filtered))
+    pages = self._total_pages()
+    if pages > 1:
+      text += tr("，第 {p}/{n} 页").format(p=self._page + 1, n=pages)
     return text
 
   def _stock_button(self) -> str:
@@ -355,7 +378,7 @@ class ModelsLayout(Widget):
     if self._active == e.id:
       return tr("当前")
     if self._downloading == e.id:
-      return _pct(self._progress)
+      return _pct(self._progress) if self._progress > 0 else tr("下载中")
     if self._installed.get(e.id):
       return tr("切换")
     return tr("下载")
@@ -367,24 +390,17 @@ class ModelsLayout(Widget):
     parts = []
     if e.description:
       parts.append(e.description)
-    try:
-      size = _epl_models().human_size(e.total_size)
-    except Exception:
-      size = ""
-    if size:
-      parts.append(size)
+    if e.total_size > 0:
+      try:
+        parts.append(_epl_models().human_size(e.total_size))
+      except Exception:
+        pass
     try:
       updated = _epl_models().updated_text(e)
     except Exception:
       updated = ""
     if updated:
       parts.append(updated)
-    try:
-      match = _epl_models().car_match_label(e, self._car)
-    except Exception:
-      match = ""
-    if match == "不匹配":
-      parts.append(tr("不匹配本车"))
     return " · ".join(parts)
 
   def _row_enabled(self, i: int) -> bool:
@@ -432,6 +448,10 @@ class ModelsLayout(Widget):
 
     for i, row in enumerate(self._rows):
       row.set_visible(i < len(self._visible) and i < MAX_ROWS)
+    try:
+      self._page_item.set_visible(self._total_pages() > 1)
+    except Exception:
+      pass
 
   # ------------------------------------------------------------ 回调
 
@@ -441,6 +461,14 @@ class ModelsLayout(Widget):
       self._params.put("EplModelFilter", index)
     except Exception:
       pass
+    self._page = 0
+    self._refresh()
+
+  def _on_page(self, index: int) -> None:
+    if index == 0:
+      self._page = max(0, self._page - 1)
+    else:
+      self._page = min(self._total_pages() - 1, self._page + 1)
     self._refresh()
 
   def _on_fav(self, i: int) -> None:
@@ -537,7 +565,7 @@ def _model_filter_labels():
   try:
     return _epl_models().MODEL_FILTER_LABELS
   except Exception:
-    return ("全部", "收藏", "匹配本车")
+    return ("全部", "收藏", "20Hz")
 
 
 def _pct(pct) -> str:

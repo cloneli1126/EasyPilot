@@ -1,12 +1,12 @@
 """EasyPilot 模型选择器的纯逻辑层（只依赖标准库，不 import openpilot）。
 
-负责三件事：
-  1. 解析/校验服务器下发的模型列表（catalog.json）——schema 见 docs/25；
-  2. 校验本地安装：模型目录里的 manifest.json + 文件大小（sha256 在安装时已经算过）；
-  3. 给 modeld / 设置页提供路径与状态判断。
+模型列表来自 sunnypilot 公共仓库的 driving_models_v25.json（HuggingFace 分发）：
+每个 bundle 是一个 SPTGPLN1 chunked pkl，由移植的 modeld_v2（tinygrad）加载。
+本模块只负责解析/校验列表、校验本地安装（manifest + sha256）、给设置页和
+modeld_v2 提供当前模型信息。
 
-模型列表里的相对 URL 一律相对于 catalog.json 的位置解析，所以整个发布目录
-（models.json + models/<id>/*.pkl）可以整体搬到任何 URL 前缀下。
+列表里的相对 URL 一律相对于列表文件位置解析；旧的自建四件套 0.10.x 管线
+不再支持，由官方内置模型（stock）或 modeld_v2 二选一。
 """
 
 from __future__ import annotations
@@ -16,26 +16,21 @@ import json
 import os
 import re
 import shutil
+from collections import Counter
 from dataclasses import dataclass, field
 from urllib.parse import urljoin
 
-DEFAULT_CATALOG_URL = "https://119.29.232.132:8787/epl/models.json"
-PIPELINE = "openpilot-0.10"            # 实车 0.10.3 modeld 的 vision/policy 分体管线
+DEFAULT_CATALOG_URL = (
+    "https://raw.githubusercontent.com/sunnypilot/sunnypilot-models/"
+    "refs/heads/gh-pages/docs/driving_models_v25.json"
+)
+PIPELINE = "sunnypilot-2026"           # 移植的 modeld_v2（tinygrad + chunked pkl）管线
+SELECTOR_VERSION = 21                  # 对应 v25 列表的 minimum_selector_version=21
 STOCK_ID = "stock"                     # 官方内置模型的保留 id
-VISION_PKL = "driving_vision_tinygrad.pkl"
-POLICY_PKL = "driving_policy_tinygrad.pkl"
-VISION_METADATA = "driving_vision_metadata.pkl"
-POLICY_METADATA = "driving_policy_metadata.pkl"
-# 0.10.x modeld 启动时必须同时拿到四件套，缺任何一个都只能回落官方内置模型。
-REQUIRED_FILES = (VISION_PKL, POLICY_PKL, VISION_METADATA, POLICY_METADATA)
-# 供旧调用/展示用的主文件名（0.10.x 以 vision 为主入口）。
-MAIN_PKL = VISION_PKL
-# resolve_model_paths() 返回字典的键与文件顺序一一对应。
-MODEL_PATH_KEYS = ("vision_pkl", "policy_pkl", "vision_metadata", "policy_metadata")
+MAIN_PKL = "driving_model_tinygrad.pkl"  # 仅作展示/测试用的默认文件名
 
 SCHEMA = 1
-MAX_MODELS = 64
-MAX_FILES_PER_MODEL = 16
+MAX_MODELS = 256
 MAX_FILE_BYTES = 2 * 1024 ** 3         # 单文件 2 GB
 MAX_TOTAL_BYTES = 4 * 1024 ** 3        # 单个模型 4 GB
 MAX_NAME_LEN = 80
@@ -44,6 +39,7 @@ MAX_DESC_LEN = 500
 MAX_DATE_LEN = 40
 MAX_CAR_LEN = 64
 MAX_CARS = 32
+MAX_OVERRIDES = 16
 CATALOG_CACHE_NAME = "catalog.json"
 STATE_NAME = "state.json"
 CACHE_DIR_NAME = ".cache"
@@ -53,9 +49,10 @@ PARAM_FILTER = "EplModelFilter"
 
 MODEL_FILTER_ALL = 0
 MODEL_FILTER_FAVORITE = 1
-MODEL_FILTER_MATCH = 2
-MODEL_FILTER_MAX = MODEL_FILTER_MATCH
-MODEL_FILTER_LABELS = ("全部", "收藏", "匹配本车")
+MODEL_FILTER_20HZ = 2
+MODEL_FILTER_MATCH = MODEL_FILTER_20HZ      # 旧名保留，语义已改为 20Hz
+MODEL_FILTER_MAX = MODEL_FILTER_20HZ
+MODEL_FILTER_LABELS = ("全部", "收藏", "20Hz")
 
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$")
@@ -63,7 +60,7 @@ SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 
 
 class CatalogError(ValueError):
-  """模型列表格式不合法。"""
+  """模型列表格式不合法 / 没有任何可用条目。"""
 
 
 @dataclass(frozen=True)
@@ -71,7 +68,11 @@ class ModelFile:
     name: str
     url: str
     sha256: str
-    size: int
+    size: int = 0  # 公共列表不提供 size；0 表示未知，下载前用 Range 探测
+
+    @property
+    def size_known(self) -> bool:
+        return self.size > 0
 
 
 @dataclass(frozen=True)
@@ -83,10 +84,22 @@ class ModelEntry:
     files: tuple[ModelFile, ...] = field(default_factory=tuple)
     updated_at: str = ""
     cars: tuple[str, ...] = field(default_factory=tuple)
+    pipeline: str = PIPELINE
+    is_20hz: bool = False
+    generation: int = 0
+    overrides: tuple[tuple[str, str], ...] = field(default_factory=tuple)
 
     @property
     def total_size(self) -> int:
         return sum(f.size for f in self.files)
+
+    @property
+    def size_known(self) -> bool:
+        return all(f.size_known for f in self.files)
+
+    @property
+    def artifact(self) -> str:
+        return self.files[0].name if self.files else ""
 
 
 # --------------------------------------------------------------------------- 工具
@@ -140,124 +153,171 @@ def format_progress_pct(pct) -> str:
 
 # --------------------------------------------------------------------------- catalog
 
-def _parse_entry(raw, idx: int, base_url: str, seen_ids: set) -> ModelEntry:
+def _int_field(raw, key, default=0) -> int:
+    val = raw.get(key, default)
+    if isinstance(val, bool):
+        return default
+    if isinstance(val, (int, float)):
+        return int(val)
+    if isinstance(val, str):
+        try:
+            return int(float(val.strip()))
+        except (ValueError, OverflowError):
+            return default
+    return default
+
+
+def _slug_id(short_name: str) -> str:
+    base = re.sub(r"[^A-Za-z0-9._-]+", "-", decode_str(short_name)).strip("._-")
+    base = base[:48] or "model"
+    if base.lower() == STOCK_ID:
+        base = "model"
+    return base
+
+
+def _safe_model_id(short_name: str, sha: str, duplicated: bool) -> str:
+    base = _slug_id(short_name)
+    model_id = f"{base}-{sha[:6]}" if duplicated else base
+    if len(model_id) > 63:
+        model_id = model_id[:63].rstrip("._-")
+    return model_id
+
+
+def _parse_bundle(raw, idx: int, base_url: str, duplicated_names: set[str]) -> ModelEntry | None:
+    """解析单个公共 bundle；不兼容/缺字段的条目直接跳过（公共列表会持续演进）。"""
     if not isinstance(raw, dict):
-        raise CatalogError(f"models[{idx}] 必须是对象")
+        return None
+    if bool(raw.get("is_big")):
+        return None  # 需要外接 GPU 的大模型，C3/车机不显示
+    if _int_field(raw, "minimum_selector_version", 0) > SELECTOR_VERSION:
+        return None
 
-    model_id = decode_str(raw.get("id"))
-    if not ID_RE.match(model_id):
-        raise CatalogError(f"models[{idx}].id 不合法: {model_id!r}")
-    if model_id == STOCK_ID:
-        raise CatalogError(f"models[{idx}].id 不能使用保留名 {STOCK_ID}")
-    if model_id in seen_ids:
-        raise CatalogError(f"models[{idx}].id 重复: {model_id}")
-    seen_ids.add(model_id)
+    runner = decode_str(raw.get("runner")).lower()
+    if runner and runner != "tinygrad":
+        return None
 
-    name = decode_str(raw.get("name"))
+    short_name = decode_str(raw.get("short_name"))
+    name = decode_str(raw.get("display_name")) or short_name
     if not name or len(name) > MAX_NAME_LEN:
-        raise CatalogError(f"模型 {model_id} 的 name 为空或超过 {MAX_NAME_LEN} 字")
-    version = decode_str(raw.get("version"))
+        return None
+
+    raw_models = raw.get("models")
+    if not isinstance(raw_models, list) or len(raw_models) != 1 or not isinstance(raw_models[0], dict):
+        return None
+    model = raw_models[0]
+    mtype = decode_str(model.get("type")).lower()
+    if mtype and mtype != "chunked":
+        return None
+    artifact = model.get("artifact")
+    if not isinstance(artifact, dict):
+        return None
+    fname = decode_str(artifact.get("file_name"))
+    if not FILE_RE.match(fname):
+        return None
+    uri = artifact.get("download_uri")
+    if not isinstance(uri, dict):
+        return None
+    raw_url = decode_str(uri.get("url"))
+    if not raw_url:
+        return None
+    resolved = urljoin(base_url, raw_url)
+    if not resolved.lower().startswith(("http://", "https://")):
+        return None
+    sha = decode_str(uri.get("sha256")).lower()
+    if not SHA256_RE.match(sha):
+        return None
+
+    raw_size = uri.get("size")
+    if raw_size is None or raw_size == "":
+        size = 0
+    elif isinstance(raw_size, bool) or not isinstance(raw_size, (int, float)) or int(raw_size) <= 0:
+        size = 0
+    else:
+        size = int(raw_size)
+    if size > MAX_FILE_BYTES:
+        return None
+
+    generation = max(0, _int_field(raw, "generation", 0))
+    is_20hz = bool(raw.get("is_20hz"))
+
+    raw_overrides = raw.get("overrides")
+    overrides: list[tuple[str, str]] = []
+    folder = ""
+    if isinstance(raw_overrides, dict):
+        for key, value in list(raw_overrides.items())[:MAX_OVERRIDES]:
+            k = decode_str(key)
+            v = decode_str(value)
+            if k and v:
+                overrides.append((k, v))
+                if k == "folder" and not folder:
+                    folder = v
+    folder = folder[:MAX_DESC_LEN]
+    description = folder[:MAX_DESC_LEN]
+
+    version = f"g{generation}" if generation else ""
     if len(version) > MAX_VERSION_LEN:
-        raise CatalogError(f"模型 {model_id} 的 version 超过 {MAX_VERSION_LEN} 字")
-    description = raw.get("description", "")
-    if not isinstance(description, str):
-        raise CatalogError(f"模型 {model_id} 的 description 必须是字符串")
-    description = description.strip()
-    if len(description) > MAX_DESC_LEN:
-        raise CatalogError(f"模型 {model_id} 的 description 超过 {MAX_DESC_LEN} 字")
+        version = version[:MAX_VERSION_LEN]
 
-    # 可选元数据（向后兼容：老 catalog 没有这两个字段也能正常解析）
-    raw_date = raw.get("updated_at", raw.get("date", ""))
-    if raw_date is None:
-        raw_date = ""
-    if not isinstance(raw_date, str):
-        raise CatalogError(f"模型 {model_id} 的 updated_at 必须是字符串")
-    updated_at = raw_date.strip()
-    if len(updated_at) > MAX_DATE_LEN:
-        raise CatalogError(f"模型 {model_id} 的 updated_at 超过 {MAX_DATE_LEN} 字")
+    build_time = decode_str(raw.get("build_time"))
+    if len(build_time) > MAX_DATE_LEN:
+        build_time = build_time[:MAX_DATE_LEN]
 
-    raw_cars = raw.get("cars", [])
-    if raw_cars is None:
-        raw_cars = []
-    if not isinstance(raw_cars, list):
-        raise CatalogError(f"模型 {model_id} 的 cars 必须是数组")
-    if len(raw_cars) > MAX_CARS:
-        raise CatalogError(f"模型 {model_id} 的 cars 超过 {MAX_CARS} 个")
-    cars: list[str] = []
-    for cidx, rc in enumerate(raw_cars):
-        car = decode_str(rc)
-        if not car or len(car) > MAX_CAR_LEN:
-            raise CatalogError(f"模型 {model_id} 的 cars[{cidx}] 为空或超过 {MAX_CAR_LEN} 字")
-        car = car.upper()
-        if car not in cars:
-            cars.append(car)
-
-    raw_files = raw.get("files")
-    if not isinstance(raw_files, list) or not raw_files:
-        raise CatalogError(f"模型 {model_id} 没有 files")
-    if len(raw_files) > MAX_FILES_PER_MODEL:
-        raise CatalogError(f"模型 {model_id} 的文件超过 {MAX_FILES_PER_MODEL} 个")
-
-    files: list[ModelFile] = []
-    seen_files: set[str] = set()
-    total = 0
-    for fidx, rf in enumerate(raw_files):
-        if not isinstance(rf, dict):
-            raise CatalogError(f"模型 {model_id} 的 files[{fidx}] 必须是对象")
-        fname = decode_str(rf.get("name"))
-        if not FILE_RE.match(fname):
-            raise CatalogError(f"模型 {model_id} 的文件名不合法: {fname!r}")
-        if fname in seen_files:
-            raise CatalogError(f"模型 {model_id} 的文件名重复: {fname}")
-        seen_files.add(fname)
-
-        raw_url = decode_str(rf.get("url"))
-        if not raw_url:
-            raise CatalogError(f"模型 {model_id} 的文件 {fname} 缺少 url")
-        resolved = urljoin(base_url, raw_url)
-        if not resolved.lower().startswith(("http://", "https://")):
-            raise CatalogError(f"模型 {model_id} 的文件 {fname} 不是 http(s) URL: {raw_url!r}")
-
-        sha = decode_str(rf.get("sha256")).lower()
-        if not SHA256_RE.match(sha):
-            raise CatalogError(f"模型 {model_id} 的文件 {fname} 的 sha256 不合法")
-        size = rf.get("size")
-        if isinstance(size, bool) or not isinstance(size, int) or size <= 0:
-            raise CatalogError(f"模型 {model_id} 的文件 {fname} 的 size 必须是正整数")
-        if size > MAX_FILE_BYTES:
-            raise CatalogError(f"模型 {model_id} 的文件 {fname} 超过 {human_size(MAX_FILE_BYTES)}")
-        total += size
-        files.append(ModelFile(name=fname, url=resolved, sha256=sha, size=size))
-
-    if total > MAX_TOTAL_BYTES:
-        raise CatalogError(f"模型 {model_id} 总大小超过 {human_size(MAX_TOTAL_BYTES)}")
-    missing = [name for name in REQUIRED_FILES if name not in seen_files]
-    if missing:
-        raise CatalogError(f"模型 {model_id} 缺少 0.10.x 模型文件: {', '.join(missing)}")
-
-    return ModelEntry(id=model_id, name=name, description=description,
-                      version=version, files=tuple(files),
-                      updated_at=updated_at, cars=tuple(cars))
+    model_id = _safe_model_id(short_name or name, sha, (short_name or name) in duplicated_names)
+    if not ID_RE.match(model_id) or model_id == STOCK_ID:
+        return None
+    return ModelEntry(
+        id=model_id,
+        name=name,
+        description=description,
+        version=version,
+        files=(ModelFile(name=fname, url=resolved, sha256=sha, size=size),),
+        updated_at=build_time,
+        cars=(),
+        pipeline=PIPELINE,
+        is_20hz=is_20hz,
+        generation=generation,
+        overrides=tuple(overrides),
+    )
 
 
 def parse_catalog(data, base_url: str = DEFAULT_CATALOG_URL) -> list[ModelEntry]:
-    """解析 catalog JSON；任何不合法都抛 CatalogError（不让坏条目混进 UI）。"""
+    """解析公共 driving_models_v25.json；跳过不兼容条目，全部不可用时抛 CatalogError。"""
     if not isinstance(data, dict):
         raise CatalogError("模型列表顶层必须是对象")
-    schema = data.get("schema", SCHEMA)
-    if schema != SCHEMA:
-        raise CatalogError(f"不支持的模型列表版本: {schema!r}")
-    pipeline = data.get("pipeline", PIPELINE)
-    if pipeline != PIPELINE:
-        raise CatalogError(f"模型列表不是 {PIPELINE} 管线: {pipeline!r}")
-    raw_models = data.get("models")
-    if not isinstance(raw_models, list) or not raw_models:
-        raise CatalogError("models 必须是非空数组")
-    if len(raw_models) > MAX_MODELS:
-        raise CatalogError(f"models 条目超过 {MAX_MODELS} 个")
+    raw_bundles = data.get("bundles")
+    if not isinstance(raw_bundles, list) or not raw_bundles:
+        raise CatalogError("bundles 必须是非空数组")
+    if len(raw_bundles) > MAX_MODELS:
+        raise CatalogError(f"bundles 条目超过 {MAX_MODELS} 个")
 
-    seen: set[str] = set()
-    return [_parse_entry(raw, i, base_url, seen) for i, raw in enumerate(raw_models)]
+    short_names = [decode_str(b.get("short_name")) for b in raw_bundles if isinstance(b, dict)]
+    counts = Counter(name for name in short_names if name)
+    duplicated = {name for name, count in counts.items() if count > 1}
+
+    entries: list[ModelEntry] = []
+    seen_ids: set[str] = set()
+    total = 0
+    for idx, raw in enumerate(raw_bundles):
+        entry = _parse_bundle(raw, idx, base_url, duplicated)
+        if entry is None:
+            continue
+        model_id = entry.id
+        if model_id in seen_ids:
+            # 极小概率：short_name 重复且 sha 前缀相同，追加序号保证唯一。
+            suffix = 2
+            while f"{model_id}-{suffix}" in seen_ids or len(f"{model_id}-{suffix}") > 63:
+                suffix += 1
+            model_id = f"{model_id[:60]}-{suffix}"
+            entry = ModelEntry(**{**entry.__dict__, "id": model_id})
+        total += sum(f.size for f in entry.files)
+        if total > MAX_TOTAL_BYTES:
+            raise CatalogError(f"模型列表总大小超过 {human_size(MAX_TOTAL_BYTES)}")
+        seen_ids.add(model_id)
+        entries.append(entry)
+
+    if not entries:
+        raise CatalogError("bundles 中没有适用于本机的模型")
+    return entries
 
 
 def load_catalog_cache(root: str) -> dict | None:
@@ -338,15 +398,12 @@ def updated_text(entry: ModelEntry) -> str:
 
 
 def car_match_label(entry: ModelEntry, current_car) -> str:
-    """车型匹配标记：没有 cars 信息返回空串；当前车型未知也不乱标。"""
-    car = decode_str(current_car).upper()
-    if not entry.cars or not car:
-        return ""
-    return "匹配本车" if car in entry.cars else "不匹配"
+    """公共 v25 列表不含车型标签，保留接口供 UI 调用（返回空串）。"""
+    return ""
 
 
 def filter_entries(entries, mode, favorites_raw="", current_car=""):
-    """按 全部/收藏/匹配本车 过滤；非法 mode 当全部。返回新列表不修改输入。"""
+    """按 全部/收藏/20Hz 过滤；非法 mode 当全部。返回新列表不修改输入。"""
     try:
         mode = int(mode or 0)
     except (TypeError, ValueError):
@@ -359,10 +416,7 @@ def filter_entries(entries, mode, favorites_raw="", current_car=""):
     if mode == MODEL_FILTER_FAVORITE:
         favs = set(parse_favorites(favorites_raw))
         return [e for e in entries if e.id in favs]
-    car = decode_str(current_car).upper()
-    if not car:
-        return []
-    return [e for e in entries if car in e.cars]
+    return [e for e in entries if e.is_20hz]
 
 
 # --------------------------------------------------------------------------- 本地文件
@@ -415,9 +469,15 @@ def sha256_file(path: str, chunk: int = 1024 * 1024) -> str:
     return h.hexdigest()
 
 
-def verify_file(path: str, sha256: str, size: int) -> bool:
+def verify_file(path: str, sha256: str, size: int = 0) -> bool:
+    """校验文件存在、sha256 匹配；size>0 时同时校验大小（0 表示大小未知）。"""
     try:
-        if not os.path.isfile(path) or os.path.getsize(path) != int(size):
+        if not os.path.isfile(path):
+            return False
+        actual = os.path.getsize(path)
+        if size and size > 0 and actual != int(size):
+            return False
+        if actual <= 0:
             return False
         return sha256_file(path) == decode_str(sha256).lower()
     except OSError:
@@ -430,6 +490,11 @@ def build_manifest(entry: ModelEntry, installed_at: int) -> dict:
         "id": entry.id,
         "name": entry.name,
         "version": entry.version,
+        "pipeline": entry.pipeline,
+        "artifact": entry.artifact,
+        "is_20hz": bool(entry.is_20hz),
+        "generation": int(entry.generation),
+        "overrides": dict(entry.overrides),
         "installed_at": int(installed_at),
         "files": [{"name": f.name, "sha256": f.sha256, "size": f.size} for f in entry.files],
     }
@@ -444,13 +509,15 @@ def read_manifest(root: str, model_id: str) -> dict | None:
 
 
 def is_installed(root: str, entry: ModelEntry) -> bool:
-    """manifest 与列表条目一致（文件名/sha256/size 全对）且文件都在、大小对。
+    """manifest 与列表条目一致（管线/文件名/sha256/size）且文件都在。
 
-    sha256 在下载时校验过，这里不重复烧 CPU；如果文件被手动替换成同样大小，
-    下次重新点安装会因为 manifest 的 sha 对不上列表而重新下载校验。
+    sha256 在下载时校验过，这里不重复烧 CPU；如果文件被手动替换，下次重新
+    点安装会因为 manifest 的 sha 对不上列表而重新下载校验。
     """
     manifest = read_manifest(root, entry.id)
     if not manifest or manifest.get("id") != entry.id:
+        return False
+    if decode_str(manifest.get("pipeline")) != entry.pipeline:
         return False
     mfiles = manifest.get("files")
     if not isinstance(mfiles, list) or len(mfiles) != len(entry.files):
@@ -467,42 +534,89 @@ def is_installed(root: str, entry: ModelEntry) -> bool:
             return False
         if decode_str(mf.get("sha256")).lower() != f.sha256.lower():
             return False
-        if mf.get("size") != f.size:
+        try:
+            msize = int(mf.get("size", 0))
+        except (TypeError, ValueError):
+            return False
+        if f.size > 0 and msize != f.size:
+            return False
+        if f.size == 0 and msize != 0:
             return False
         path = os.path.join(directory, f.name)
         try:
-            if not os.path.isfile(path) or os.path.getsize(path) != f.size:
+            if not os.path.isfile(path):
+                return False
+            actual = os.path.getsize(path)
+            if actual <= 0 or (f.size > 0 and actual != f.size):
                 return False
         except OSError:
             return False
+    artifact = decode_str(manifest.get("artifact"))
+    if artifact and entry.files and artifact != entry.files[0].name:
+        return False
     return True
 
 
-def resolve_active_dir(active_id, root: str | None = None) -> str | None:
-    """EplModelActive → 自定义模型目录；内置/非法/目录缺失/四件套不全都返回 None。
+def active_bundle_info(active_id, root: str | None = None) -> dict | None:
+    """EplModelActive → 当前公共模型信息；内置/非法/文件缺失都返回 None。
 
-    0.10.x modeld 启动时必须同时有 vision/policy 的 pkl 与 metadata，少任何一个
-    都宁可回落官方内置模型，也不能让 modeld 半途起不来。
+    modeld_v2 与设置页共用；只有 manifest 标记为 sunnypilot-2026 且模型文件
+    存在的目录才会被启用，避免切到半残目录后 modeld_v2 起不来。
     """
     model_id = decode_str(active_id)
     if not model_id or model_id == STOCK_ID or not ID_RE.match(model_id):
         return None
     base = root or default_root()
-    d = os.path.join(base, model_id)
+    directory = os.path.join(base, model_id)
+    manifest = read_manifest(base, model_id)
+    if not manifest or manifest.get("id") != model_id:
+        return None
+    if decode_str(manifest.get("pipeline")) != PIPELINE:
+        return None
+    mfiles = manifest.get("files")
+    if not isinstance(mfiles, list) or not mfiles:
+        return None
+    artifact = decode_str(manifest.get("artifact"))
+    if not artifact:
+        artifact = decode_str(mfiles[0].get("name")) if isinstance(mfiles[0], dict) else ""
+    if not FILE_RE.match(artifact):
+        return None
+    path = os.path.join(directory, artifact)
     try:
-        if os.path.isdir(d) and all(os.path.isfile(os.path.join(d, name)) for name in REQUIRED_FILES):
-            return d
+        if not os.path.isfile(path) or os.path.getsize(path) <= 0:
+            return None
     except OSError:
         return None
-    return None
+    overrides_raw = manifest.get("overrides")
+    overrides = {}
+    if isinstance(overrides_raw, dict):
+        overrides = {decode_str(k): decode_str(v) for k, v in overrides_raw.items() if k and v}
+    try:
+        generation = int(manifest.get("generation", 0))
+    except (TypeError, ValueError):
+        generation = 0
+    return {
+        "id": model_id,
+        "name": decode_str(manifest.get("name")) or model_id,
+        "dir": directory,
+        "artifact": artifact,
+        "path": path,
+        "is_20hz": bool(manifest.get("is_20hz")),
+        "generation": generation,
+        "overrides": overrides,
+        "manifest": manifest,
+    }
 
 
-def resolve_model_paths(active_id, root: str | None = None) -> dict[str, str] | None:
-    """EplModelActive → 0.10.x modeld 四件套绝对路径；不可用时返回 None。"""
-    d = resolve_active_dir(active_id, root)
-    if d is None:
-        return None
-    return {key: os.path.join(d, name) for key, name in zip(MODEL_PATH_KEYS, REQUIRED_FILES)}
+def resolve_active_dir(active_id, root: str | None = None) -> str | None:
+    """EplModelActive → 可用的公共模型目录；不可用时返回 None（回落官方内置）。"""
+    info = active_bundle_info(active_id, root)
+    return info["dir"] if info else None
+
+
+def active_is_chunked(active_id, root: str | None = None) -> bool:
+    """当前选中的是否是 modeld_v2 加载的公共 chunked 模型。"""
+    return active_bundle_info(active_id, root) is not None
 
 
 # --------------------------------------------------------------------------- 清理缓存

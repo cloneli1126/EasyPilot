@@ -42,16 +42,6 @@ VISION_METADATA_PATH = Path(__file__).parent / 'models/driving_vision_metadata.p
 POLICY_METADATA_PATH = Path(__file__).parent / 'models/driving_policy_metadata.pkl'
 
 
-def _epl_model_paths():
-  # EPL custom model (0.10.x split): EplModelActive 指向已安装模型时优先用它；
-  # 参数缺失 / 四件套不全 / 任何异常都返回 None，由调用方回落官方模型。
-  try:
-    from openpilot.common.params import Params
-    from openpilot.selfdrive.controls.lib.epl_models import resolve_model_paths
-    return resolve_model_paths(Params().get("EplModelActive"))
-  except Exception:
-    return None
-
 LAT_SMOOTH_SECONDS = 0.1
 LONG_SMOOTH_SECONDS = 0.3
 MIN_LAT_CONTROL_SPEED = 0.3
@@ -156,15 +146,14 @@ class ModelState:
   prev_desire: np.ndarray  # for tracking the rising edge of the pulse
 
   def __init__(self, context: CLContext):
-    epl_paths = _epl_model_paths() or {}
-    with open(epl_paths.get('vision_metadata', VISION_METADATA_PATH), 'rb') as f:
+    with open(VISION_METADATA_PATH, 'rb') as f:
       vision_metadata = pickle.load(f)
       self.vision_input_shapes =  vision_metadata['input_shapes']
       self.vision_input_names = list(self.vision_input_shapes.keys())
       self.vision_output_slices = vision_metadata['output_slices']
       vision_output_size = vision_metadata['output_shapes']['outputs'][1]
 
-    with open(epl_paths.get('policy_metadata', POLICY_METADATA_PATH), 'rb') as f:
+    with open(POLICY_METADATA_PATH, 'rb') as f:
       policy_metadata = pickle.load(f)
       self.policy_input_shapes =  policy_metadata['input_shapes']
       self.policy_output_slices = policy_metadata['output_slices']
@@ -187,10 +176,10 @@ class ModelState:
     self.policy_output = np.zeros(policy_output_size, dtype=np.float32)
     self.parser = Parser()
 
-    with open(epl_paths.get("vision_pkl", VISION_PKL_PATH), "rb") as f:
+    with open(VISION_PKL_PATH, "rb") as f:
       self.vision_run = pickle.load(f)
 
-    with open(epl_paths.get("policy_pkl", POLICY_PKL_PATH), "rb") as f:
+    with open(POLICY_PKL_PATH, "rb") as f:
       self.policy_run = pickle.load(f)
 
   def slice_outputs(self, model_outputs: np.ndarray, output_slices: dict[str, slice]) -> dict[str, np.ndarray]:

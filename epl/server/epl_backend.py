@@ -27,10 +27,8 @@
     GET  /<prefix>/_raw/<device>/<name>   原始字节
     GET  /<prefix>/                        文件列表页
 
-模型发布（公开只读，设备下载模型不需要 token；见 docs/25）：
-
-    GET  /<prefix>/models.json            模型列表（<models_dir>/models.json）
-    GET  /<prefix>/models/<id>/<file>     模型文件，支持单段 Range 断点续传
+模型选择器已改为直连公共 v25 模型列表与 HuggingFace / hf-mirror（见 docs/25、
+docs/43），本后端不再提供模型列表/模型文件路由。
 
     更新发布（公开只读，设备在线更新不需要 token；见 docs/42）：
 
@@ -43,8 +41,6 @@
     <dir>/<device>/<name>.part       上传中的分块
     <dir>/_state/tokens.json         dongle_id -> token（原子写）
     <dir>/<device>/_quota.json       用量缓存（可选，缺了会重算）
-    <models_dir>/models.json         模型列表（默认 <dir>/_models）
-    <models_dir>/models/<id>/<file>  模型文件
     <updates_dir>/latest.json        最新补丁清单（默认 <dir>/_updates）
     <updates_dir>/files/<version>/... 补丁文件
 
@@ -85,15 +81,11 @@ CONFIG = {
   "quota_bytes": 4 * 1024 ** 3,
   "retention_days": 30,
   "max_body": 512 * 1024 * 1024,
-  # 模型发布目录：<models_dir>/models.json + <models_dir>/models/<id>/<file>。
-  # 留空 = <dir>/_models（下划线开头，不会被当成设备目录）。
-  "models_dir": "",
   # 补丁发布目录：<updates_dir>/latest.json + <updates_dir>/files/<version>/<path>。
   # 留空 = <dir>/_updates（下划线开头，不会被当成设备目录）。
   "updates_dir": "",
 }
 
-MODEL_PART_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$")
 UPDATE_VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 UPDATE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9_@+-][A-Za-z0-9._@+-]{0,127}$")
 
@@ -110,31 +102,8 @@ def store_path(rel_path: str) -> str:
   return os.path.join(CONFIG["dir"], *parts)
 
 
-def models_root() -> str:
-  return CONFIG["models_dir"] or os.path.join(CONFIG["dir"], "_models")
-
-
 def updates_root() -> str:
   return CONFIG["updates_dir"] or os.path.join(CONFIG["dir"], "_updates")
-
-
-def model_file_path(rel: str) -> str | None:
-  """把 `models/<id>/<file>` 映射到磁盘路径；任何不合法形状/越界都返回 None。
-
-  只接受恰好两段、每段都过 MODEL_PART_RE 的相对路径，所以 `..`、斜杠、空段
-  和隐藏文件（`.` 开头）都进不来；最后再用 realpath 兜一层符号链接。
-  """
-  parts = rel.strip("/").split("/")
-  if len(parts) != 2 or not all(MODEL_PART_RE.match(p) for p in parts):
-    return None
-  base = os.path.realpath(os.path.join(models_root(), "models"))
-  path = os.path.realpath(os.path.join(base, parts[0], parts[1]))
-  try:
-    if os.path.commonpath([base, path]) != base or path == base:
-      return None
-  except ValueError:
-    return None
-  return path
 
 
 def update_file_path(rel: str) -> str | None:
@@ -528,12 +497,7 @@ class Handler(BaseHTTPRequestHandler):
     if rel == "_me":
       dongle = self._device_of_token(self._bearer())
       return self._json(200 if dongle else 401, {"device": dongle} if dongle else {"error": "bad token"})
-    # 模型发布目录是公开只读的：设备下载模型不带 token
-    if rel == "models.json":
-      return self._serve_models_catalog()
-    if rel.startswith("models/"):
-      return self._serve_model_file(rel[len("models/"):])
-    # 更新补丁同样公开只读：设备拉清单/下载补丁不带 token
+    # 更新补丁公开只读：设备拉清单/下载补丁不带 token
     if rel == "updates/latest.json":
       return self._serve_updates_manifest()
     if rel.startswith("updates/files/"):
@@ -680,22 +644,6 @@ class Handler(BaseHTTPRequestHandler):
     return self._json(200, {"files": files, "device": want,
                             "quota_bytes": CONFIG["quota_bytes"],
                             "retention_days": CONFIG["retention_days"]})
-
-  # -------------------------------------------------------------- 模型发布
-
-  def _serve_models_catalog(self) -> None:
-    path = os.path.join(models_root(), "models.json")
-    if not os.path.isfile(path):
-      return self._not_found("no models catalog")
-    self._serve_file(path, "application/json; charset=utf-8", allow_range=False)
-
-  def _serve_model_file(self, rel: str) -> None:
-    path = model_file_path(rel)
-    if path is None:
-      return self._not_found("no such model file")
-    if not os.path.isfile(path):
-      return self._not_found("no such model file")
-    self._serve_file(path, "application/octet-stream", allow_range=True)
 
   # -------------------------------------------------------------- 更新补丁
 
@@ -1164,8 +1112,6 @@ def main() -> None:
   ap.add_argument("--quota-mb", type=int, default=4096, help="每设备配额（MB）")
   ap.add_argument("--retention-days", type=int, default=30, help="保留天数")
   ap.add_argument("--max-body-mb", type=int, default=512, help="单次请求体上限（MB）")
-  ap.add_argument("--models-dir", default="",
-                  help="模型发布目录（models.json + models/<id>/*.pkl）；留空=<dir>/_models")
   ap.add_argument("--updates-dir", default="",
                   help="更新补丁目录（latest.json + files/<version>/...）；留空=<dir>/_updates")
   args = ap.parse_args()
@@ -1178,7 +1124,6 @@ def main() -> None:
     "quota_bytes": args.quota_mb * 1024 * 1024,
     "retention_days": args.retention_days,
     "max_body": args.max_body_mb * 1024 * 1024,
-    "models_dir": args.models_dir,
     "updates_dir": args.updates_dir,
   })
   os.makedirs(os.path.join(CONFIG["dir"], STATE_DIR), exist_ok=True)
@@ -1191,8 +1136,6 @@ def main() -> None:
   print(f"listening on http://{args.host}:{args.port}{CONFIG['prefix'] or '/'} -> "
         f"{os.path.abspath(CONFIG['dir'])} [{mode}, 配额 {args.quota_mb}MB, "
         f"保留 {args.retention_days} 天, 后台账号 {admin}]")
-  print(f"models: {os.path.abspath(models_root())} "
-        f"({'有' if os.path.isfile(os.path.join(models_root(), 'models.json')) else '无'} models.json)")
   print(f"updates: {os.path.abspath(updates_root())} "
         f"({'有' if os.path.isfile(os.path.join(updates_root(), 'latest.json')) else '无'} latest.json)")
   try:

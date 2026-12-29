@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" >/dev/null && pwd)"
+# modeld_v2 runs the 2026 model format on its own tinygrad (tg/tinygrad); stock modeld and
+# dmonitoringmodeld keep the tree's tinygrad_repo, so their compiled graphs stay valid.
+export PYTHONPATH="$DIR/tg${PYTHONPATH:+:$PYTHONPATH}"
+exec python3 "$DIR/modeld.py" "$@"

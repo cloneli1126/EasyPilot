@@ -67,15 +67,18 @@ class LoopTest(unittest.TestCase):
             "catalog_url": "https://x.test/epl/models.json",
             "fetched_at": 1,
             "data": {
-                "schema": 1,
-                "pipeline": me.PIPELINE,
-                "models": [{
-                    "id": "m1", "name": "一号",
-                    "files": [
-                        {"name": name, "url": f"models/m1/{name}",
-                         "sha256": "a" * 64, "size": 10}
-                        for name in me.REQUIRED_FILES
-                    ],
+                "bundles": [{
+                    "short_name": "m1", "display_name": "一号",
+                    "generation": 12, "build_time": "2026-10-13T06:59:15Z",
+                    "minimum_selector_version": 21, "runner": "tinygrad", "is_20hz": True,
+                    "overrides": {"folder": "Default"},
+                    "models": [{
+                        "type": "chunked",
+                        "artifact": {
+                            "file_name": me.MAIN_PKL,
+                            "download_uri": {"url": "https://example.test/m1.pkl", "sha256": "a" * 64},
+                        },
+                    }],
                 }],
             },
         }

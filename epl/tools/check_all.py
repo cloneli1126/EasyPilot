@@ -108,7 +108,6 @@ def main() -> int:
         ([py, os.path.join("src", "features", "models", "test_models.py")], "模型列表解析"),
         ([py, os.path.join("src", "features", "models", "test_model_manager.py")], "模型管理器"),
         ([py, os.path.join("src", "features", "models", "test_model_managerd.py")], "模型管理守护"),
-        ([py, os.path.join("server", "test_models.py")], "模型发布/路由"),
         ([py, os.path.join("src", "features", "update", "test_updater.py")], "在线更新核心/守护"),
         ([py, os.path.join("server", "test_updates.py")], "更新补丁发布/路由"),
         ([py, os.path.join("server", "test_e2e.py")], "日志上传端到端"),

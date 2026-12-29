@@ -71,7 +71,6 @@ class UpdatesRouteTest(unittest.TestCase):
       "quota_bytes": 10 * 1024 * 1024,
       "retention_days": 30,
       "max_body": 8 * 1024 * 1024,
-      "models_dir": "",
       "updates_dir": "",
     })
     cls.srv = epl_backend.ThreadingHTTPServer(("127.0.0.1", cls.port), epl_backend.Handler)

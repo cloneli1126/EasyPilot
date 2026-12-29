@@ -21,12 +21,6 @@ import epl_model_manager as mm  # noqa: E402
 from epl_model_manager import ModelManager  # noqa: E402
 
 MAIN = me.MAIN_PKL
-WARP = "driving_warp_1928x1208_tinygrad.pkl"  # 额外可选文件，验证非四件套也能下载
-_EXTRA_FILES = {
-    "driving_policy_tinygrad.pkl": b"policy",
-    "driving_vision_metadata.pkl": b"vision-meta",
-    "driving_policy_metadata.pkl": b"policy-meta",
-}
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -55,6 +49,7 @@ class _Handler(BaseHTTPRequestHandler):
             catalog = srv.catalog
             files = srv.files
             ignore_range = srv.ignore_range
+            no_content_length = srv.no_content_length
         path = self.path.split("?", 1)[0]
 
         if path == "/epl/models.json":
@@ -71,21 +66,34 @@ class _Handler(BaseHTTPRequestHandler):
             if data is None:
                 self._send(404, b"not found", {"Content-Type": "text/plain"})
                 return
-            rng = self.headers.get("Range")
-            start = 0
-            if rng and rng.startswith("bytes=") and not ignore_range:
+            if no_content_length:
+                # 模拟大小未知的流式响应（没有 Content-Length / Content-Range）
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.end_headers()
                 try:
-                    start = int(rng[6:].split("-", 1)[0])
+                    self.wfile.write(data)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+                return
+            rng = self.headers.get("Range")
+            if rng and rng.startswith("bytes=") and not ignore_range:
+                spec = rng[6:]
+                a, _, b = spec.partition("-")
+                try:
+                    start = int(a)
+                    end = int(b) if b else len(data) - 1
                 except ValueError:
-                    start = 0
-            if 0 < start < len(data):
-                body = data[start:]
-                self._send(206, body, {
-                    "Content-Range": f"bytes {start}-{len(data) - 1}/{len(data)}",
-                    "Accept-Ranges": "bytes",
-                })
-            else:
-                self._send(200, data, {"Accept-Ranges": "bytes"})
+                    start, end = 0, len(data) - 1
+                end = min(end, len(data) - 1)
+                if 0 <= start <= end < len(data):
+                    body = data[start:end + 1]
+                    self._send(206, body, {
+                        "Content-Range": f"bytes {start}-{end}/{len(data)}",
+                        "Accept-Ranges": "bytes",
+                    })
+                    return
+            self._send(200, data, {"Accept-Ranges": "bytes"})
             return
 
         self._send(404, b"not found", {"Content-Type": "text/plain"})
@@ -113,6 +121,10 @@ def _read_bytes(path: str) -> bytes:
         return fh.read()
 
 
+def _uri(cat, model_idx=0):
+    return cat["bundles"][model_idx]["models"][0]["artifact"]["download_uri"]
+
+
 class ModelManagerTestBase(unittest.TestCase):
     def setUp(self):
         self.root = tempfile.mkdtemp(prefix="epl_mgr_test_")
@@ -125,6 +137,7 @@ class ModelManagerTestBase(unittest.TestCase):
         srv.files = files or {}
         srv.requests = []
         srv.ignore_range = False
+        srv.no_content_length = False
         srv.lock = threading.Lock()
         th = threading.Thread(target=srv.serve_forever, daemon=True)
         th.start()
@@ -135,34 +148,45 @@ class ModelManagerTestBase(unittest.TestCase):
 
     def build_catalog(self, models):
         """models: {id: {"name":..., "files": {name: bytes}, ...}} → (catalog, files_map)。"""
-        out_models = []
+        out_bundles = []
         files = {}
-        for mid, spec in models.items():
-            file_spec = dict(spec["files"])
-            # 0.10.x 模型必须是四件套；测试只关心 MAIN 时自动补齐其余必需文件。
-            for name in me.REQUIRED_FILES:
-                file_spec.setdefault(name, _EXTRA_FILES.get(name, b"main"))
-            file_list = []
-            for name, data in file_spec.items():
-                files[f"{mid}/{name}"] = data
-                file_list.append({
-                    "name": name,
-                    "url": f"models/{mid}/{name}",
-                    "sha256": sha(data),
-                    "size": len(data),
-                })
-            out_models.append({
-                "id": mid,
-                "name": spec.get("name", mid),
-                "description": spec.get("description", ""),
-                "version": spec.get("version", ""),
-                "files": file_list,
+        for idx, (mid, spec) in enumerate(models.items()):
+            file_spec = dict(spec.get("files") or {MAIN: b"main"})
+            name, data = next(iter(file_spec.items()))
+            files[f"{mid}/{name}"] = data
+            uri = {
+                "url": f"models/{mid}/{name}",
+                "sha256": sha(data),
+            }
+            if spec.get("with_size", False):
+                uri["size"] = len(data)
+            out_bundles.append({
+                "short_name": mid,
+                "display_name": spec.get("name", mid),
+                "generation": spec.get("generation", 12),
+                "build_time": spec.get("build_time", "2026-10-13T06:59:15Z"),
+                "environment": "release",
+                "minimum_selector_version": 21,
+                "runner": "tinygrad",
+                "is_20hz": spec.get("is_20hz", True),
+                "overrides": spec.get("overrides", {"folder": "Default"}),
+                "models": [{
+                    "type": "chunked",
+                    "artifact": {"file_name": name, "download_uri": uri},
+                }],
             })
-        catalog = {"schema": 1, "pipeline": me.PIPELINE, "models": out_models}
+        catalog = {"tinygrad_ref": "test", "bundles": out_bundles}
         return catalog, files
 
-    def file_requests(self):
-        return [r for r in self.server.requests if r[0].startswith("/epl/models/")]
+    def file_requests(self, include_probe=False):
+        out = []
+        for path, headers in self.server.requests:
+            if not path.startswith("/epl/models/"):
+                continue
+            if not include_probe and headers.get("range") == "bytes=0-0":
+                continue
+            out.append((path, headers))
+        return out
 
     def new_manager(self, params, **kw):
         if self.server is not None and not params.data.get("EplModelCatalogUrl"):
@@ -176,9 +200,7 @@ class ModelManagerTestBase(unittest.TestCase):
 class FlowTest(ModelManagerTestBase):
     def test_refresh_download_activate_and_stock(self):
         main_data = b"A" * 20000
-        warp_data = b"B" * 5000
-        cat, files = self.build_catalog({"m1": {"name": "一号模型", "version": "v1",
-                                               "files": {MAIN: main_data, WARP: warp_data}}})
+        cat, files = self.build_catalog({"m1": {"name": "一号模型", "files": {MAIN: main_data}}})
         self.start_server(cat, files)
         params = FakeParams()
         mgr = self.new_manager(params)
@@ -204,12 +226,16 @@ class FlowTest(ModelManagerTestBase):
         self.assertTrue(me.is_installed(self.root, entry))
         d = me.model_dir(self.root, "m1")
         self.assertEqual(_read_bytes(os.path.join(d, MAIN)), main_data)
-        self.assertEqual(_read_bytes(os.path.join(d, WARP)), warp_data)
         self.assertFalse(os.path.exists(me.cache_dir(self.root, "m1")))
-        # 曾经写过中间进度
+        info = me.active_bundle_info("m1", self.root)
+        self.assertIsNotNone(info)
+        self.assertEqual(info["artifact"], MAIN)
+        self.assertTrue(info["is_20hz"])
         pcts = [v for k, v in params.history if k == "EplModelProgress" and 0 < v < 100]
         self.assertTrue(pcts, "没有观察到 0<p<100 的中间进度")
-        self.assertGreaterEqual(len(self.file_requests()), 2)
+        self.assertGreaterEqual(len(self.file_requests()), 1)
+        probes = [h for _, h in self.file_requests(include_probe=True) if h.get("range") == "bytes=0-0"]
+        self.assertTrue(probes, "列表不含 size 时应先发 Range: bytes=0-0 探测")
 
         # 切回官方内置：不发请求、清空下载状态
         before = len(self.server.requests)
@@ -229,9 +255,27 @@ class FlowTest(ModelManagerTestBase):
         self.assertEqual(params.data.get("EplModelActive"), "m1")
         self.assertEqual(len(self.server.requests), before)
 
+    def test_unknown_size_stream_download_sha_only(self):
+        data = b"U" * 9000
+        cat, files = self.build_catalog({"m1": {"files": {MAIN: data}}})
+        self.start_server(cat, files)
+        self.server.no_content_length = True
+        params = FakeParams()
+        mgr = self.new_manager(params)
+        self.assertTrue(mgr.tick()["refreshed"])
+        params.put("EplModelWant", "m1")
+        params.put("EplModelRequest", 1)
+        with mock.patch.object(mm, "PROGRESS_MIN_INTERVAL_S", 0.0):
+            out = mgr.tick()
+        self.assertEqual(out["applied"], "m1")
+        self.assertEqual(params.data.get("EplModelProgress"), 100)
+        self.assertEqual(_read_bytes(os.path.join(me.model_dir(self.root, "m1"), MAIN)), data)
+        pcts = [v for k, v in params.history if k == "EplModelProgress" and 0 < v < 100]
+        self.assertEqual(pcts, [])  # 大小未知时保持不确定进度
+
     def test_sha_mismatch_fails_and_not_auto_retried(self):
         cat, files = self.build_catalog({"m1": {"files": {MAIN: b"C" * 8000}}})
-        cat["models"][0]["files"][0]["sha256"] = "0" * 64
+        _uri(cat)["sha256"] = "0" * 64
         self.start_server(cat, files)
         params = FakeParams()
         mgr = self.new_manager(params)
@@ -246,9 +290,7 @@ class FlowTest(ModelManagerTestBase):
         self.assertEqual(params.data.get("EplModelProgress"), 0)
         self.assertTrue(params.data.get("EplModelError", "").startswith("下载失败"))
         self.assertFalse(os.path.isdir(me.model_dir(self.root, "m1")))
-        # 校验失败的 .part 被删掉
         self.assertFalse(os.path.isfile(os.path.join(me.cache_dir(self.root, "m1"), MAIN + ".part")))
-        # 两次尝试（DOWNLOAD_ATTEMPTS）
         self.assertEqual(len(self.file_requests()), mm.DOWNLOAD_ATTEMPTS)
 
         # 同一序号不再自动重试
@@ -282,8 +324,8 @@ class FlowTest(ModelManagerTestBase):
         params.put("EplModelRequest", 1)
         out = mgr.tick()
         self.assertEqual(out["applied"], "m1")
-        reqs = self.file_requests()
-        main_reqs = [h for p, h in reqs if p.endswith("/" + MAIN)]
+        reqs = self.file_requests(include_probe=True)
+        main_reqs = [h for p, h in reqs if p.endswith("/" + MAIN) and h.get("range") != "bytes=0-0"]
         self.assertTrue(main_reqs)
         self.assertEqual(main_reqs[0].get("range"), "bytes=6000-")
         self.assertEqual(_read_bytes(os.path.join(me.model_dir(self.root, "m1"), MAIN)), data)
@@ -346,9 +388,6 @@ class FlowTest(ModelManagerTestBase):
             self.server.catalog = cat
             self.server.files = files
 
-        # 同一 id 但 sha/size 变了：is_installed 为 False → 重新下载
-        entry = mgr.find_entry("m1")
-        # 先刷新缓存里的列表（模拟重新拉列表）
         self.assertTrue(mgr.refresh_catalog())
         entry = mgr.find_entry("m1")
         self.assertFalse(me.is_installed(self.root, entry))
@@ -372,6 +411,14 @@ class FlowTest(ModelManagerTestBase):
         self.assertIn("不合法", params.data.get("EplModelError", ""))
         self.assertEqual(params.data.get("EplModelDownloading"), "")
         self.assertEqual(params.data.get("EplModelProgress"), 0)
+
+    def test_mirror_candidates(self):
+        self.assertEqual(
+            mm.candidate_urls("https://huggingface.co/sunny/models/resolve/main/a.pkl"),
+            ["https://huggingface.co/sunny/models/resolve/main/a.pkl",
+             "https://hf-mirror.com/sunny/models/resolve/main/a.pkl"],
+        )
+        self.assertEqual(mm.candidate_urls("https://example.test/a.pkl"), ["https://example.test/a.pkl"])
 
 
 class RefreshTest(ModelManagerTestBase):
@@ -412,22 +459,19 @@ class RefreshTest(ModelManagerTestBase):
         mgr = self.new_manager(params, now_fn=lambda: clock[0])
         self.assertTrue(mgr.tick()["refreshed"])
 
-        # 指向不存在的路径 → 立刻失败
         params.put("EplModelCatalogUrl", f"http://127.0.0.1:{self.server.server_port}/nope.json")
         out = mgr.tick()
         self.assertFalse(out["refreshed"])
         self.assertIn("列表刷新失败", out["error"])
-        # 旧缓存还在，UI 仍能显示旧列表
         self.assertEqual([e.id for e in mgr.entries()], ["m1"])
 
-        # 改回有效地址 → 不等 60 秒，立刻刷新并清错
         params.put("EplModelCatalogUrl", f"http://127.0.0.1:{self.server.server_port}/epl/models.json")
         out = mgr.tick()
         self.assertTrue(out["refreshed"])
         self.assertEqual(out["error"], "")
 
     def test_bad_catalog_not_cached(self):
-        self.start_server({"pipeline": "openpilot-1.0", "models": []}, {})
+        self.start_server({"bundles": []}, {})
         params = FakeParams()
         mgr = self.new_manager(params)
         out = mgr.tick()
@@ -439,7 +483,7 @@ class RefreshTest(ModelManagerTestBase):
     def test_error_from_download_not_cleared_by_background_refresh(self):
         main_data = b"K" * 5000
         cat, files = self.build_catalog({"m1": {"files": {MAIN: main_data}}})
-        cat["models"][0]["files"][0]["sha256"] = "1" * 64
+        _uri(cat)["sha256"] = "1" * 64
         self.start_server(cat, files)
         params = FakeParams()
         clock = [1000.0]
@@ -450,8 +494,7 @@ class RefreshTest(ModelManagerTestBase):
         mgr.tick()
         self.assertTrue(params.data.get("EplModelError", "").startswith("下载失败"))
 
-        # 一天后自动刷新列表成功：下载错误不能被列表刷新顺手清掉
-        cat["models"][0]["files"][0]["sha256"] = sha(main_data)
+        _uri(cat)["sha256"] = sha(main_data)
         with self.server.lock:
             self.server.catalog = cat
         clock[0] += mm.CATALOG_MAX_AGE_S + 1
@@ -462,7 +505,6 @@ class RefreshTest(ModelManagerTestBase):
 
 class CacheClearTest(ModelManagerTestBase):
     def _make_root(self, params, mgr):
-        """让 m1 成为已安装的当前模型，另放一个未使用模型 m2 与 .cache。"""
         cat, files = self.build_catalog({"m1": {"files": {MAIN: b"A" * 1000}}})
         self.start_server(cat, files)
         params.put("EplModelCatalogUrl", f"http://127.0.0.1:{self.server.server_port}/epl/models.json")
@@ -488,8 +530,6 @@ class CacheClearTest(ModelManagerTestBase):
         self.assertFalse(os.path.exists(os.path.join(self.root, me.CACHE_DIR_NAME)))
         self.assertTrue(me.is_installed(self.root, mgr.find_entry("m1")))
         self.assertEqual(params.data.get("EplModelError"), "")
-
-        # 同一序号不再重复执行
         self.assertIsNone(mgr.tick()["cleared"])
 
     def test_clear_skipped_while_downloading(self):

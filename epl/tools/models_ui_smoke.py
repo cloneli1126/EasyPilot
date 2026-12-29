@@ -327,53 +327,55 @@ def _write_json(path, obj):
 
 
 def _prepare_root(root: str):
-    """准备一份 catalog 缓存 + 已安装的 m1（0.10.x 四件套），未安装的 m2。"""
-    required = (
-        "driving_vision_tinygrad.pkl",
-        "driving_policy_tinygrad.pkl",
-        "driving_vision_metadata.pkl",
-        "driving_policy_metadata.pkl",
-    )
-    m1_files = {name: (b"a" * (3 + i)) for i, name in enumerate(required)}
-    m2_files = {name: (b"b" * (4 + i)) for i, name in enumerate(required)}
-    m2_files["driving_warp_1928x1208_tinygrad.pkl"] = b"ww"
+    """准备一份公共 v25 catalog 缓存 + 已安装的 m1（20Hz），未安装的 m2（非 20Hz）。"""
+    m1_name = "driving_m1_tinygrad.pkl"
+    m2_name = "driving_m2_tinygrad.pkl"
+    m1_data = b"a" * 10
+    m2_data = b"b" * 12
 
-    def files_meta(mid, files):
-        return [
-            {"name": name, "url": f"models/{mid}/{name}",
-             "sha256": _sha(data), "size": len(data)}
-            for name, data in files.items()
-        ]
+    def bundle(short_name, display_name, file_name, data, folder, build_time, is_20hz):
+        return {
+            "short_name": short_name,
+            "display_name": display_name,
+            "generation": 12,
+            "build_time": build_time,
+            "minimum_selector_version": 21,
+            "runner": "tinygrad",
+            "is_20hz": is_20hz,
+            "overrides": {"folder": folder},
+            "models": [{
+                "type": "chunked",
+                "artifact": {
+                    "file_name": file_name,
+                    "download_uri": {
+                        "url": f"models/{short_name}/{file_name}",
+                        "sha256": _sha(data),
+                    },
+                },
+            }],
+        }
 
     data = {
-        "schema": 1,
-        "pipeline": "openpilot-0.10",
-        "models": [
-            {
-                "id": "m1", "name": "一号模型", "version": "2026-12", "description": "稳定版",
-                "updated_at": "2026-11-20T08:30:00Z", "cars": ["BYD_TANG_DMI_21"],
-                "files": files_meta("m1", m1_files),
-            },
-            {
-                "id": "m2", "name": "二号模型", "version": "", "description": "激进版",
-                "updated_at": "2026-12-01", "cars": ["BYD_SONG_PLUS"],
-                "files": files_meta("m2", m2_files),
-            },
+        "tinygrad_ref": "test",
+        "bundles": [
+            bundle("m1", "一号模型", m1_name, m1_data, "稳定版", "2026-11-20T08:30:00Z", True),
+            bundle("m2", "二号模型", m2_name, m2_data, "激进版", "2026-12-01", False),
         ],
     }
     _write_json(os.path.join(root, "catalog.json"), {
-        "catalog_url": "https://example.test/epl/models.json",
+        "catalog_url": "https://example.test/driving_models_v25.json",
         "fetched_at": 1700000000,
         "data": data,
     })
     os.makedirs(os.path.join(root, "m1"), exist_ok=True)
-    for name, content in m1_files.items():
-        with open(os.path.join(root, "m1", name), "wb") as f:
-            f.write(content)
+    with open(os.path.join(root, "m1", m1_name), "wb") as f:
+        f.write(m1_data)
     _write_json(os.path.join(root, "m1", "manifest.json"), {
-        "schema": 1, "id": "m1", "name": "一号模型", "version": "2026-12", "installed_at": 123,
-        "files": [{"name": name, "sha256": _sha(content), "size": len(content)}
-                  for name, content in m1_files.items()],
+        "schema": 1, "id": "m1", "name": "一号模型", "version": "g12",
+        "pipeline": "sunnypilot-2026", "artifact": m1_name,
+        "is_20hz": True, "generation": 12, "overrides": {"folder": "稳定版"},
+        "installed_at": 123,
+        "files": [{"name": m1_name, "sha256": _sha(m1_data), "size": 0}],
     })
 
 
@@ -432,7 +434,7 @@ def run(tree: str) -> int:
         # 2. 文案 / 按钮状态
         if layout._current_text() != "官方内置":
             failures.append(f"未选模型时当前模型文案为 {layout._current_text()!r}")
-        if layout._row_title(0) != "一号模型 (2026-12)":
+        if layout._row_title(0) != "一号模型 (g12)":
             failures.append(f"行标题不对: {layout._row_title(0)!r}")
         if layout._row_button(0) != "切换":
             failures.append(f"已安装的 m1 按钮应为 切换，实际 {layout._row_button(0)!r}")
@@ -555,7 +557,7 @@ def run(tree: str) -> int:
             failures.append("下载进行中时清理按钮应禁用")
         params.data["EplModelDownloading"] = ""
 
-        # 12. 收藏 / 更新时间 / 车型匹配 / 筛选
+        # 12. 收藏 / 更新时间 / 20Hz 筛选
         layout._installed_at = 0.0
         layout._refresh()
         if "更新 2026-11-20" not in layout._row_desc(0):
@@ -569,19 +571,14 @@ def run(tree: str) -> int:
             failures.append(f"点星标后 Favorites={params.data.get('EplModelFavorites')!r}")
         if not layout._row_fav(0) or not layout._row_title(0).startswith("★ "):
             failures.append(f"收藏后标题未带星: {layout._row_title(0)!r}")
-        if layout._row_title(0) != "★ 一号模型 (2026-12)":
+        if layout._row_title(0) != "★ 一号模型 (g12)":
             failures.append(f"收藏后标题不对: {layout._row_title(0)!r}")
 
-        ui_state_stub = sys.modules["openpilot.selfdrive.ui.ui_state"].ui_state
-        ui_state_stub.CP = types.SimpleNamespace(carFingerprint="BYD_TANG_DMI_21")
-        layout._on_filter(2)  # 匹配本车
+        layout._on_filter(2)  # 20Hz
         if len(layout._visible) != 1 or layout._entry(0) is None or layout._entry(0).id != "m1":
-            failures.append(f"匹配本车筛选结果不对: {[e.id for e in layout._visible]}")
-        if "匹配本车" not in layout._row_title(0):
-            failures.append(f"匹配标记未显示: {layout._row_title(0)!r}")
+            failures.append(f"20Hz 筛选结果不对: {[e.id for e in layout._visible]}")
         if layout._rows[1].is_visible:
             failures.append("筛选后多余行应隐藏")
-        ui_state_stub.CP = None
         layout._on_filter(1)  # 收藏
         if [e.id for e in layout._visible] != ["m1"]:
             failures.append(f"收藏筛选结果不对: {[e.id for e in layout._visible]}")
@@ -593,7 +590,7 @@ def run(tree: str) -> int:
         layout._on_fav(0)  # 取消收藏
         if params.data.get("EplModelFavorites") != "" or layout._row_fav(0):
             failures.append("取消收藏后状态不对")
-        if layout._row_title(0) != "一号模型 (2026-12)":
+        if layout._row_title(0) != "一号模型 (g12)":
             failures.append(f"取消收藏后标题不对: {layout._row_title(0)!r}")
         # 收藏筛选下空列表也能安全渲染/点击
         layout._on_filter(1)
@@ -601,6 +598,42 @@ def run(tree: str) -> int:
             failures.append("无收藏时收藏筛选应为空")
         layout._on_fav(0)
         layout._on_filter(0)
+
+        # 13. 分页：公共 v25 可能有 80+ 条，每页 12 条
+        many = []
+        for i in range(13):
+            name = f"driving_p{i}_tinygrad.pkl"
+            data = bytes([i]) * (20 + i)
+            many.append({
+                "short_name": f"p{i}", "display_name": f"分页模型 {i}",
+                "generation": 12, "build_time": "2026-12-01T00:00:00Z",
+                "minimum_selector_version": 21, "runner": "tinygrad", "is_20hz": True,
+                "overrides": {"folder": "测试"},
+                "models": [{"type": "chunked", "artifact": {
+                    "file_name": name,
+                    "download_uri": {"url": f"models/p{i}/{name}", "sha256": _sha(data)},
+                }}],
+            })
+        cat_path = os.path.join(root, "catalog.json")
+        with open(cat_path, "w", encoding="utf-8") as f:
+            json.dump({"catalog_url": "https://example.test/driving_models_v25.json",
+                       "fetched_at": 1700000000, "data": {"bundles": many}}, f)
+        os.utime(cat_path, (1700000100, 1700000100))
+        layout._refresh()
+        if len(layout._entries) != 13:
+            failures.append(f"分页列表加载到 {len(layout._entries)} 条，期望 13")
+        if layout._total_pages() != 2 or len(layout._visible) != 12:
+            failures.append(f"分页不对: pages={layout._total_pages()} visible={len(layout._visible)}")
+        if not layout._rows[11].is_visible:
+            failures.append("第一页第 12 行应可见")
+        layout._on_page(1)
+        if len(layout._visible) != 1 or layout._visible[0].id != "p12":
+            failures.append(f"第二页内容不对: {[e.id for e in layout._visible]}")
+        if layout._rows[1].is_visible or not layout._rows[0].is_visible:
+            failures.append("第二页多余行应隐藏")
+        layout._on_page(0)
+        if len(layout._visible) != 12 or layout._visible[0].id != "p0":
+            failures.append("回到第一页后内容不对")
     finally:
         if old_env is None:
             os.environ.pop("EPL_MODELS_ROOT", None)
