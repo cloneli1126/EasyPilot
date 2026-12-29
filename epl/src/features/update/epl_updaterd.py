@@ -3,8 +3,8 @@
 轮询三个 Params 序号，变了才动作（空闲时每秒只读几个共享内存键）：
 
   EplUpdateRefresh   -> 拉取清单检查更新
-  EplUpdateRequest   -> 下载并应用最新补丁
-  EplUpdateRollback  -> 回滚最近一次更新
+  EplUpdateRequest   -> 下载并应用最新补丁；成功后自动重启（含重编改动时自动重编）
+  EplUpdateRollback  -> 回滚最近一次更新；成功后自动重启
 
 命令行（排查/测试）：
   python3 -m openpilot.selfdrive.controls.lib.epl_updaterd              # 常驻
@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import subprocess
 import sys
 import time
 
@@ -42,18 +44,64 @@ def open_params():
     return MemoryParams()
 
 
+def system_reboot() -> bool:
+  """真机重启；非 AGNOS 环境直接返回 False，避免测试机误重启。"""
+  if not os.path.exists("/AGNOS"):
+    return False
+  try:
+    from openpilot.system.hardware import HARDWARE
+    HARDWARE.reboot()
+    return True
+  except Exception:
+    try:
+      subprocess.check_call(["sudo", "reboot"])
+      return True
+    except Exception:
+      return False
+
+
 class UpdateDaemon:
   def __init__(self, params, root: str = "", state_root: str = "",
-               manifest_url_override: str = "", timeout: float = 20.0):
+               manifest_url_override: str = "", timeout: float = 20.0,
+               reboot_fn=None):
     self.params = params
     self.manager = UpdateManager(
       params, root=root, state_root=state_root,
       manifest_url_override=manifest_url_override, timeout=timeout,
     )
+    self._reboot_fn = reboot_fn
+    self._pending_reboot = False
     self._initialized = False
     self._last_refresh = 0
     self._last_request = 0
     self._last_rollback = 0
+
+  def _try_reboot(self) -> bool:
+    if not self._pending_reboot:
+      return False
+    if self.manager.is_onroad():
+      return False
+    self._pending_reboot = False
+    if self._reboot_fn is None:
+      return False
+    try:
+      ok = bool(self._reboot_fn())
+    except Exception:
+      ok = False
+    if not ok:
+      self.manager.set_message("更新已完成，但自动重启失败，请手动重启设备生效")
+    return ok
+
+  def _handle_reboot(self, result: dict) -> dict:
+    if not (result.get("ok") and result.get("needs_reboot")):
+      return {}
+    self._pending_reboot = True
+    if self._try_reboot():
+      return {"reboot": True}
+    if self._pending_reboot and self.manager.is_onroad():
+      self.manager.set_message("更新完成，检测到车辆已启动，停车后自动重启生效")
+      return {"reboot_pending": True}
+    return {}
 
   def tick(self) -> dict:
     refresh = read_int(self.params, REFRESH_KEY, 0)
@@ -68,6 +116,12 @@ class UpdateDaemon:
       self.manager.ensure_status()
       return {"action": "idle"}
 
+    if self._pending_reboot:
+      if self._try_reboot():
+        return {"action": "reboot"}
+      if self._pending_reboot:
+        return {"action": "wait_reboot"}
+
     if refresh != self._last_refresh:
       self._last_refresh = refresh
       result = self.manager.check()
@@ -75,11 +129,15 @@ class UpdateDaemon:
     if request != self._last_request:
       self._last_request = request
       result = self.manager.install()
-      return {"action": "install", "result": result}
+      out = {"action": "install", "result": result}
+      out.update(self._handle_reboot(result))
+      return out
     if rollback != self._last_rollback:
       self._last_rollback = rollback
       result = self.manager.rollback()
-      return {"action": "rollback", "result": result}
+      out = {"action": "rollback", "result": result}
+      out.update(self._handle_reboot(result))
+      return out
     return {"action": "idle"}
 
 
@@ -123,7 +181,7 @@ def main(argv=None) -> int:
 
   params = open_params()
   daemon = UpdateDaemon(params, root=args.root, state_root=args.state_root,
-                        manifest_url_override=args.url)
+                        manifest_url_override=args.url, reboot_fn=system_reboot)
 
   if args.check or args.install or args.rollback:
     if args.check:

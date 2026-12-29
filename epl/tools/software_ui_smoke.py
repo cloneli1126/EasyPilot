@@ -319,6 +319,7 @@ def run(tree):
     assert layout._can_rollback()
     assert layout._rollback_btn.is_visible
     assert "3 个文件" in layout._install_desc()
+    assert "自动重启" in layout._install_desc()
 
     # 4) 安装：确认框 -> CONFIRM 后请求 +1；取消不写
     layout._install_btn.callback()

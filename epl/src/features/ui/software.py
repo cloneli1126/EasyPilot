@@ -5,7 +5,7 @@
     可用参数 EplUpdateUrl 覆盖）
   - 只下载相对基线有变化的文件（累积补丁），逐个校验 SHA256
   - 暂存校验全部通过后才备份并原子替换文件，失败自动回滚
-  - 写 EplUpdateStatus（JSON）给这里展示；重启后新代码生效
+  - 写 EplUpdateStatus（JSON）给这里展示；安装/回滚完成后 daemon 自动重启生效
 UI 不直接做网络/文件操作，只读状态并递增请求序号。
 """
 
@@ -32,11 +32,13 @@ DESCRIPTIONS = {
   "current": tr_noop("当前设备上已经应用的最后一个补丁版本；首次使用或未走在线更新时显示「未记录」。"),
   "latest": tr_noop("服务器 latest.json 里的最新补丁版本；点「检查更新」后刷新。"),
   "status": tr_noop("更新状态由 epl_updaterd 写入 Params。更新只能在停车（offroad）时进行；"
-                    "下载的补丁会先全部校验 SHA256，再备份旧文件并原子替换；应用失败会自动回滚。"),
+                    "下载的补丁会先全部校验 SHA256，再备份旧文件并原子替换；应用失败会自动回滚；"
+                    "安装或回滚完成后会自动重启生效，无需命令行操作。"),
   "check": tr_noop("联网拉取 latest.json 并比较版本。只检查，不下载、不修改任何文件。"),
   "install": tr_noop("下载并安装最新补丁：只下载相对基线有变化的文件，校验通过后备份旧文件再替换；"
-                     "完成后需要重启设备生效。停车时才可操作，安装期间请不要点火或断电。"),
-  "rollback": tr_noop("用最近一次更新前的备份恢复上一版本（包括被删除的文件），完成后需要重启。"),
+                     "完成后自动重启生效。若含 C/C++ 或 params_keys 改动，会自动移除编译标记并在重启时自动重新编译。"
+                     "停车时才可操作，安装期间请不要点火或断电。"),
+  "rollback": tr_noop("用最近一次更新前的备份恢复上一版本（包括被删除的文件），完成后自动重启生效。"),
   "source": tr_noop("补丁清单地址。默认使用内置服务器；如以补丁方式改了 EplUpdateUrl 参数，则显示自定义地址。"
                     "后续代码更新以增量补丁形式发布，不再整包覆盖。"),
 }
@@ -48,7 +50,7 @@ STATE_FALLBACK = {
   "up_to_date": "已是最新版本",
   "downloading": "正在下载补丁…",
   "installing": "正在应用补丁…",
-  "done": "更新完成，重启后生效",
+  "done": "更新完成，设备将自动重启生效",
   "error": "更新失败",
 }
 BUSY_STATES = ("checking", "downloading", "installing")
@@ -271,7 +273,7 @@ class SoftwareLayout(Widget):
 
   def _install_desc(self) -> str:
     if self._state() == "downloading":
-      return tr("正在下载并校验补丁；请保持停车，完成后会自动应用并需要重启。")
+      return tr("正在下载并校验补丁；请保持停车，完成后会自动应用并重启。")
     if self._state() == "installing":
       return tr("正在备份旧文件并应用补丁…")
     if self._state() == "available":
@@ -279,8 +281,8 @@ class SoftwareLayout(Widget):
       size = _size_text(self._status.get("size", 0))
       extra = ""
       if self._status.get("needs_rebuild"):
-        extra = tr("；本次包含 C/C++ 或 params_keys 改动，安装后还需重新编译")
-      return tr("将下载 {n} 个文件（{s}），校验 SHA256 后备份并替换现有文件，完成后重启生效。{e}").format(
+        extra = tr("；本次包含 C/C++ 或 params_keys 改动，重启时会自动重新编译")
+      return tr("将下载 {n} 个文件（{s}），校验 SHA256 后备份并替换现有文件，完成后自动重启生效。{e}").format(
         n=files, s=size, e=extra)
     if self._state() == "up_to_date":
       return tr("当前已是最新版本，无需安装。")
@@ -313,9 +315,9 @@ class SoftwareLayout(Widget):
     latest = str(self._status.get("latest", "") or "?").strip()
     files = int(self._status.get("files", 0) or 0)
     size = _size_text(self._status.get("size", 0))
-    extra = tr("本次含 C/C++ 或 params_keys 改动，安装后还需重新编译并重启。") if self._status.get("needs_rebuild") else ""
+    extra = tr("本次含 C/C++ 或 params_keys 改动，重启时会自动重新编译。") if self._status.get("needs_rebuild") else ""
     text = tr("确定安装补丁 {v} 吗？将只下载有变化的 {n} 个文件（{s}），校验 SHA256 后备份并替换文件；"
-              "安装期间请保持停车，完成后需要重启。{e}").format(v=latest, n=files, s=size, e=extra)
+              "安装期间请保持停车，完成后设备会自动重启。{e}").format(v=latest, n=files, s=size, e=extra)
     dialog = ConfirmDialog(text, tr("安装"))
     gui_app.set_modal_overlay(dialog, callback=self._perform_install)
 
@@ -338,7 +340,7 @@ class SoftwareLayout(Widget):
     if not self._can_rollback():
       return
     text = tr("确定回滚到上一版本吗？当前补丁修改过的文件会用最近一次备份恢复（新增文件会被删除），"
-              "完成后需要重启设备生效。")
+              "完成后设备会自动重启。")
     dialog = ConfirmDialog(text, tr("回滚"))
     gui_app.set_modal_overlay(dialog, callback=self._perform_rollback)
 

@@ -18,12 +18,13 @@
     EplUpdateRefresh  -> check()   拉取清单，比较已安装版本
     EplUpdateRequest  -> install() 下载全部补丁文件 -> 校验 SHA256 -> 暂存
                                    -> 备份旧文件 -> 原子替换/删除 -> 写 installed.json
-    EplUpdateRollback -> rollback() 用最近一次备份恢复上一版本
+                                   -> 需要重启时由 daemon 自动重启；含重编改动时先移除 prebuilt
+    EplUpdateRollback -> rollback() 用最近一次备份恢复上一版本（同样自动重启）
     EplUpdateStatus   字符串 JSON，给 UI 展示（state/installed/latest/progress/message）
 
 安全约束：只接受相对路径；禁止 `..`、绝对路径、`epl/`、`.git/`、隐藏文件、
 `__pycache__` / .pyc；只允许清单同源 URL；所有文件先完整下载校验再动树；
-应用失败自动回滚；行车中（IsOnroad）拒绝应用。
+应用失败自动回滚；行车中（IsOnroad）拒绝应用；车辆启动后延迟到停车再重启。
 """
 
 from __future__ import annotations
@@ -557,6 +558,16 @@ def _prune_backups(state_root: str, keep: int = BACKUP_KEEP) -> None:
     shutil.rmtree(path, ignore_errors=True)
 
 
+def _remove_prebuilt_marker(root: str) -> None:
+  """移除编译标记，让重启后的 launch_chffrplus.sh 自动执行 ./build.py。"""
+  marker = os.path.join(root, "prebuilt")
+  try:
+    if os.path.lexists(marker):
+      os.remove(marker)
+  except OSError as exc:
+    raise UpdateError(f"移除 prebuilt 标记失败：{friendly_error(exc)}") from exc
+
+
 def apply_staged(manifest: dict, root: str, state_root: str, stage_root: str,
                  previous: dict, now: float) -> dict:
   """把已校验的暂存文件应用到树，失败自动恢复。返回新的 installed 记录。"""
@@ -611,6 +622,9 @@ def apply_staged(manifest: dict, root: str, state_root: str, stage_root: str,
       shutil.copyfile(src, tmp)
       os.chmod(tmp, mode)
       os.replace(tmp, dest)
+
+    if manifest.get("needs_rebuild"):
+      _remove_prebuilt_marker(root)
   except Exception as exc:
     # 清理可能残留的临时文件
     for rel in touched:
@@ -665,7 +679,7 @@ class UpdateManager:
   def _ca(self) -> str:
     return resolve_ca(self.params)
 
-  def _is_onroad(self) -> bool:
+  def is_onroad(self) -> bool:
     try:
       if hasattr(self.params, "get_bool"):
         return bool(self.params.get_bool(ONROAD_KEY))
@@ -697,6 +711,7 @@ class UpdateManager:
       "files": int(prev.get("files", 0) or 0),
       "size": int(prev.get("size", 0) or 0),
       "needs_rebuild": bool(prev.get("needs_rebuild", False)),
+      "needs_reboot": False,
       "can_rollback": False,
       "updated_at": int(self.now()),
     }
@@ -706,6 +721,15 @@ class UpdateManager:
     status["can_rollback"] = bool(backup_dir and os.path.isdir(backup_dir))
     put_str(self.params, STATUS_KEY, json.dumps(status, ensure_ascii=False, sort_keys=True))
     return status
+
+  def set_message(self, message: str, state: str = "") -> dict:
+    prev = self._read_status()
+    return self._publish(
+      state or prev.get("state", "done") or "done",
+      message=message,
+      progress=int(prev.get("progress", 0) or 0),
+      needs_reboot=bool(prev.get("needs_reboot", False)),
+    )
 
   def ensure_status(self) -> dict:
     current = self._read_status()
@@ -718,7 +742,7 @@ class UpdateManager:
     if installed:
       msg = f"已安装版本 {installed['version']}"
       if installed.get("needs_rebuild"):
-        msg += "（含需重新编译的改动）"
+        msg += "（含需重新编译的改动，重启时自动处理）"
     return self._publish("idle", message=msg, progress=0)
 
   # ------------------------------------------------------------ 检查
@@ -757,7 +781,7 @@ class UpdateManager:
   # ------------------------------------------------------------ 安装
 
   def install(self) -> dict:
-    if self._is_onroad():
+    if self.is_onroad():
       msg = "行车中不可更新，请停车后操作"
       self._publish("error", message=msg, progress=0)
       return {"ok": False, "state": "error", "message": msg}
@@ -837,6 +861,8 @@ class UpdateManager:
         done += entry["size"]
         maybe_progress(True)
 
+      if self.is_onroad():
+        raise UpdateError("检测到车辆已启动，已取消应用补丁")
       self._publish("installing", message="正在应用补丁…", progress=100, **base_fields)
       record = apply_staged(manifest, self.root, self.state_root, staging, installed, self.now())
     except Exception as exc:
@@ -845,16 +871,24 @@ class UpdateManager:
       return {"ok": False, "state": "error", "message": msg}
 
     shutil.rmtree(staging, ignore_errors=True)
-    msg = "更新完成，重启设备后生效"
-    if manifest.get("needs_rebuild"):
-      msg += "；本次含 C/C++ 或 params_keys 改动，需重新编译并重启"
-    status = self._publish("done", message=msg, progress=100, **base_fields)
-    return {"ok": True, "state": "done", "message": msg, "status": status, "installed": record}
+    needs_reboot = bool(files or manifest["removed"])
+    if not needs_reboot:
+      msg = "已记录版本，无需重启"
+    elif manifest.get("needs_rebuild"):
+      msg = "更新完成，设备将自动重启并重新编译"
+    else:
+      msg = "更新完成，设备将自动重启生效"
+    status = self._publish("done", message=msg, progress=100,
+                           needs_reboot=needs_reboot, **base_fields)
+    return {
+      "ok": True, "state": "done", "message": msg, "status": status,
+      "installed": record, "needs_reboot": needs_reboot,
+    }
 
   # ------------------------------------------------------------ 回滚
 
   def rollback(self) -> dict:
-    if self._is_onroad():
+    if self.is_onroad():
       msg = "行车中不可回滚，请停车后操作"
       self._publish("error", message=msg, progress=0)
       return {"ok": False, "state": "error", "message": msg}
@@ -871,6 +905,8 @@ class UpdateManager:
       errors = _restore_backup(self.root, backup_dir, meta)
       if errors:
         raise UpdateError("；".join(errors[:3]))
+      if installed.get("needs_rebuild"):
+        _remove_prebuilt_marker(self.root)
       previous = meta.get("previous") or {}
       if isinstance(previous, dict) and previous.get("version"):
         save_installed(self.state_root, previous)
@@ -887,6 +923,7 @@ class UpdateManager:
 
     now_installed = load_installed(self.state_root)
     prev_version = now_installed.get("version", "") or "基础版本"
-    msg = f"已回滚到 {prev_version}，重启设备后生效"
-    status = self._publish("done", message=msg, progress=100)
-    return {"ok": True, "state": "done", "message": msg, "status": status}
+    msg = f"已回滚到 {prev_version}，设备将自动重启生效"
+    status = self._publish("done", message=msg, progress=100, needs_reboot=True)
+    return {"ok": True, "state": "done", "message": msg, "status": status,
+            "needs_reboot": True}
