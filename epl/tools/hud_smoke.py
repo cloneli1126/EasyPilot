@@ -20,7 +20,7 @@ import os
 import sys
 import types
 
-DEFAULT_TREE = r"H:\Openpilot\official\openpilot-1.0"
+DEFAULT_TREE = os.environ.get("EP_TREE", os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 # 需要被记录下来的绘制调用（名字必须与 raylib_nb 的真实 API 一致）
 DRAW_FUNCS = (

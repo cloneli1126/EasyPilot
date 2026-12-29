@@ -11,10 +11,11 @@
 """
 import argparse
 import importlib.util
+import os
 import sys
 import types
 
-TREE = "/mnt/h/Openpilot/official/openpilot-0.10.3"
+TREE = os.environ.get("EP_TREE", os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 
 class Vec:

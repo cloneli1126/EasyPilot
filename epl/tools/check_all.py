@@ -27,7 +27,8 @@ import subprocess
 import sys
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEFAULT_TREE = os.environ.get("EP_TREE", r"H:\Openpilot\official\openpilot-0.10.3")
+DEV_TREE = os.path.dirname(REPO)
+DEFAULT_TREE = os.environ.get("EP_TREE", DEV_TREE)
 
 
 def run(cmd: list[str], label: str) -> tuple[str, bool, str]:

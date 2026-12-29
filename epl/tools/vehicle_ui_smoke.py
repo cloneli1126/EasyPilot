@@ -16,7 +16,7 @@ if HERE not in sys.path:
 import assist_ui_smoke as AS  # noqa: E402
 import developer_ui_smoke as DS  # noqa: E402
 
-DEFAULT_TREE = r"H:\Openpilot\official\openpilot-0.10.3"
+DEFAULT_TREE = os.environ.get("EP_TREE", os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 
 def _load(path, name):

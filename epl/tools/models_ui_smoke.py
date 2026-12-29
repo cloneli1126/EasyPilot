@@ -21,7 +21,7 @@ import sys
 import tempfile
 import types
 
-DEFAULT_TREE = r"H:\Openpilot\official\openpilot-0.10.3"
+DEFAULT_TREE = os.environ.get("EP_TREE", os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 
 class Rect:

@@ -18,7 +18,7 @@ from enum import IntEnum
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-DEFAULT_TREE = os.path.join("H:\\", "Openpilot", "official", "openpilot-1.0")
+DEFAULT_TREE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(HERE))))
 # pytest 收集用例时不会跑 main()，所以 TREE 必须在模块级就有值；
 # 想测别的树就设 EASYPILOT_TREE，或按脚本方式运行时把路径作为第一个参数。
 TREE = os.path.abspath(os.environ.get("EASYPILOT_TREE", DEFAULT_TREE))

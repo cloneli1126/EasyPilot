@@ -14,7 +14,7 @@ import os
 import sys
 import types
 
-DEFAULT_TREE = r"H:\Openpilot\official\openpilot-1.0"
+DEFAULT_TREE = os.environ.get("EP_TREE", os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 STATE_KEYS = (
     "EplShowTurnSignals", "EplHideSpeed", "EplShowTrueSpeed", "EplLeadDataMode",

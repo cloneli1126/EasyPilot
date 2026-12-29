@@ -7,6 +7,11 @@ BYD 车辆层全明文，车型数据来自社区参考包。
 - 目标平台：**BYD_TANG_DMI_21**（唐 DM-i 2021），横向扭矩控制 + 纵向可选
 - 语言/运行时：Python 3.11–3.12，`pycapnp==2.1.0`，`numpy>=2.0`
 
+> 2026-12-29 起仓库合并为单一开发仓：`H:\Openpilot\EasyPilot` 根目录就是完整可运行的
+> openpilot 0.10.3 源码（已 wire）；`epl/` 下是开发资料（本文、docs、tools、design、apps 等）。
+> 车机部署仓仍是 `H:\Openpilot\elp-deploy`，只放运行源码。验证与发布流程见
+> [`docs/40-仓库合并与发布流程.md`](docs/40-仓库合并与发布流程.md)。
+
 > 官方 opendbc 在 0.10.3 里**完全没有 BYD**（`SafetyModel` 最高到 34），所以本仓库提供的是
 > "从零加品牌"的完整接线：车型包 + DBC + safety mode + capnp 枚举 + 品牌注册。
 
