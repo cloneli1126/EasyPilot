@@ -89,6 +89,9 @@ def main() -> int:
         ([py, os.path.join("src", "byd-port", "tests", "test_torque_lateral.py")], "强制扭矩横向逻辑"),
         ([py, os.path.join("src", "features", "torque_tuning", "test_torque_tuning.py")], "扭矩自定义参数逻辑"),
         ([py, os.path.join("src", "features", "external_storage", "test_external_storage.py")], "外部存储逻辑"),
+        ([py, os.path.join("src", "features", "nnlc", "test_nnlc.py")], "NNLC 模型/路径逻辑"),
+        ([py, os.path.join("src", "features", "nnlc", "test_nnlc_control.py")], "NNLC 横向控制冒烟"),
+        ([py, os.path.join("src", "features", "nnlc", "test_nnlc_marketd.py")], "NNLC 市场守护"),
         ([py, os.path.join("src", "features", "mads", "test_mads.py")], "MADS 状态机"),
         ([py, os.path.join("src", "features", "mads", "test_bridge.py")], "MADS 映射层"),
         ([py, os.path.join("src", "features", "auto_lane_change", "test_auto_lane_change.py")], "打灯变道"),
@@ -110,6 +113,7 @@ def main() -> int:
         ([py, os.path.join("src", "features", "models", "test_model_managerd.py")], "模型管理守护"),
         ([py, os.path.join("src", "features", "update", "test_updater.py")], "在线更新核心/守护"),
         ([py, os.path.join("server", "test_updates.py")], "更新补丁发布/路由"),
+        ([py, os.path.join("server", "test_nnlc_market.py")], "NNLC 市场后端"),
         ([py, os.path.join("server", "test_e2e.py")], "日志上传端到端"),
     ]
 

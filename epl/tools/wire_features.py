@@ -658,6 +658,8 @@ def patch_process_config(path: str, check_only: bool = False) -> str:
 
 
 MODELS_SRC = os.path.join(REPO, "src", "features", "models")
+NNLC_SRC = os.path.join(REPO, "src", "features", "nnlc")
+NNLC_BUILTIN_JSON = "BYD_TANG_DMI_21.json"
 MODELS_SKIP = "skipped"
 UPDATE_SRC = os.path.join(REPO, "src", "features", "update")
 
@@ -718,11 +720,32 @@ def patch_process_config_calib(path: str, check_only: bool = False) -> str:
     return "patched"
 
 
+def patch_controlsd_nnlc(path: str, check_only: bool = False) -> str:
+    """在 controlsd 调用 LaC.update 前塞入 modelV2 / calibratedPose（NNLC 用）。"""
+    src = read(path)
+    if "set_epl_nnlc_context" in src:
+        return "already wired"
+    anchor = "    actuators.curvature = self.desired_curvature\n"
+    if anchor not in src:
+        raise SystemExit("controlsd.py: actuators.curvature anchor not found (nnlc)")
+    block = (
+        '    if hasattr(self.LaC, "set_epl_nnlc_context"):\n'
+        "      self.LaC.set_epl_nnlc_context(model_v2, self.calibrated_pose)\n"
+    )
+    out = src.replace(anchor, block + anchor, 1)
+    if not check_only:
+        write(path, out)
+    return "patched"
+
+
 def copy_models(tree: str, check_only: bool = False) -> list[str]:
-    """把模型选择器三件套 + nv12_info + 侧栏图标拷进 0.10.3 树（公共 v25 modeld_v2 管线）。"""
+    """把模型选择器三件套 + nv12_info + 侧栏图标 + NNLC 模块/内置唐权重拷进 0.10.3 树。"""
     out = []
-    for name in ("epl_models.py", "epl_model_manager.py", "epl_model_managerd.py"):
-        src = os.path.join(MODELS_SRC, name)
+    for name in ("epl_models.py", "epl_model_manager.py", "epl_model_managerd.py",
+                 "epl_nnlc.py", "epl_nnlc_model.py", "epl_nnlc_control.py",
+                 "epl_nnlc_marketd.py"):
+        src_dir = MODELS_SRC if name.startswith("epl_model") and not name.startswith("epl_nnlc") else NNLC_SRC
+        src = os.path.join(src_dir, name)
         dst = os.path.join(tree, SUB, "selfdrive", "controls", "lib", name)
         if os.path.exists(dst) and read(dst) == read(src):
             out.append(f"up to date   selfdrive/controls/lib/{name}")
@@ -730,6 +753,17 @@ def copy_models(tree: str, check_only: bool = False) -> list[str]:
         if not check_only:
             shutil.copyfile(src, dst)
         out.append(f"copied       selfdrive/controls/lib/{name}")
+    nnlc_json_src = os.path.join(os.path.dirname(REPO), "opendbc_repo", "opendbc", "car", "byd",
+                                 "nnlc_weights", NNLC_BUILTIN_JSON)
+    nnlc_json_dst = os.path.join(tree, SUB, "opendbc_repo", "opendbc", "car", "byd",
+                                 "nnlc_weights", NNLC_BUILTIN_JSON)
+    if os.path.exists(nnlc_json_dst) and read(nnlc_json_dst) == read(nnlc_json_src):
+        out.append(f"up to date   opendbc_repo/opendbc/car/byd/nnlc_weights/{NNLC_BUILTIN_JSON}")
+    else:
+        if not check_only:
+            os.makedirs(os.path.dirname(nnlc_json_dst), exist_ok=True)
+            shutil.copyfile(nnlc_json_src, nnlc_json_dst)
+        out.append(f"copied       opendbc_repo/opendbc/car/byd/nnlc_weights/{NNLC_BUILTIN_JSON}")
     nv_src = os.path.join(MODELS_SRC, "nv12_info.py")
     nv_dst = os.path.join(tree, SUB, "system", "camerad", "cameras", "nv12_info.py")
     if os.path.exists(nv_dst) and read(nv_dst) == read(nv_src):
@@ -765,6 +799,20 @@ def patch_params_keys_models(path: str, check_only: bool = False) -> str:
         '{"EplModelRequest", {PERSISTENT, INT}},',
         '{"EplModelWant", {PERSISTENT, STRING}},',
         '{"EplModelClearCache", {PERSISTENT, INT}},',
+        '{"EplNnlcEnabled", {PERSISTENT, BOOL}},',
+        '{"EplNnlcActive", {PERSISTENT, STRING}},',
+        '{"EplNnlcWant", {PERSISTENT, STRING}},',
+        '{"EplNnlcRequest", {PERSISTENT, INT}},',
+        '{"EplNnlcRefresh", {PERSISTENT, INT}},',
+        '{"EplNnlcLikeRequest", {PERSISTENT, INT}},',
+        '{"EplNnlcLikeId", {PERSISTENT, STRING}},',
+        '{"EplNnlcLikeWant", {PERSISTENT, STRING}},',
+        '{"EplNnlcUpload", {PERSISTENT, INT}},',
+        '{"EplNnlcError", {PERSISTENT, STRING}},',
+        '{"EplNnlcNotice", {PERSISTENT, STRING}},',
+        '{"EplNnlcDownloading", {PERSISTENT, STRING}},',
+        '{"EplNnlcProgress", {PERSISTENT, INT}},',
+        '{"EplNnlcToken", {PERSISTENT, STRING}},',
     )
     missing = [key for key in keys if key not in src]
     if not missing:
@@ -868,6 +916,15 @@ def patch_process_config_models(path: str, check_only: bool = False) -> str:
         changed = True
     elif 'NativeProcess("modeld_tinygrad"' not in out:
         raise SystemExit("process_config.py: stock modeld Process anchor not found")
+
+    if '"epl_nnlc_marketd"' not in out:
+        m = re.search(r'^(\s*)PythonProcess\("epl_model_managerd",[^\n]*\n', out, re.M)
+        if m is None:
+            raise SystemExit("process_config.py: epl_model_managerd anchor not found (nnlc)")
+        module = (SUB + "." if SUB else "") + "selfdrive.controls.lib.epl_nnlc_marketd"
+        line = f'{m.group(1)}PythonProcess("epl_nnlc_marketd", "{module}", always_run),\n'
+        out = out[:m.end()] + line + out[m.end():]
+        changed = True
 
     if changed and not check_only:
         write(path, out)
@@ -3006,6 +3063,7 @@ def main() -> int:
         ((SUB + "/" if SUB else "") + "selfdrive/controls/controlsd.py (alc pause)", patch_controlsd_alc(targets["controlsd.py"], args.check)),
         ((SUB + "/" if SUB else "") + "common/params_keys.h (telemetry)", patch_params_keys_telemetry(targets["params_keys.h"], args.check)),
         ((SUB + "/" if SUB else "") + "selfdrive/controls/controlsd.py (telemetry)", patch_controlsd_telemetry(targets["controlsd.py"], args.check)),
+        ((SUB + "/" if SUB else "") + "selfdrive/controls/controlsd.py (nnlc)", patch_controlsd_nnlc(targets["controlsd.py"], args.check)),
         ((SUB + "/" if SUB else "") + "selfdrive/car/card.py", patch_card(targets["card.py"], args.check)),
         ((SUB + "/" if SUB else "") + "common/params_keys.h (collector)", patch_params_keys_collector(targets["params_keys.h"], args.check)),
         ((SUB + "/" if SUB else "") + "system/manager/process_config.py", patch_process_config(targets["process_config.py"], args.check)),

@@ -11,6 +11,8 @@ from openpilot.common.pid import PIDController
 from openpilot.common.params import Params
 from openpilot.selfdrive.controls.lib.epl_torque_tuning import LiveTorqueGuard, TorqueOverride  # EPL torque tuning
 from openpilot.selfdrive.controls.lib.epl_curve_control import epl_curve_centering_gain, boost_feedback as epl_boost_feedback  # EPL curve control
+from openpilot.selfdrive.controls.lib.epl_nnlc import resolve_active  # EPL NNLC
+from openpilot.selfdrive.controls.lib.epl_nnlc_control import NeuralNetworkLateralControl  # EPL NNLC
 
 # At higher speeds (25+mph) we can assume:
 # Lateral acceleration achieved by a specific car correlates to
@@ -53,6 +55,28 @@ class LatControlTorque(LatControl):
     self.lat_accel_request_buffer = deque([0.] * self.lat_accel_request_buffer_len , maxlen=self.lat_accel_request_buffer_len)
     self.lookahead_frames = int(JERK_LOOKAHEAD_SECONDS / self.dt)
     self.jerk_filter = FirstOrderFilter(0.0, 1 / (2 * np.pi * LP_FILTER_CUTOFF_HZ), self.dt)
+
+    # EPL NNLC：按当前车型解析内置（唐）/市场模型；没有模型时 active=False，原控制器不变。
+    self._nnlc_model_v2 = None
+    self._nnlc_calibrated_pose = None
+    self._nnlc_pid = PIDController([INTERP_SPEEDS, KP_INTERP], KI, rate=1/self.dt)
+    self._nnlc_pid.set_limits(self.steer_max, -self.steer_max)
+    nnlc_path = ""
+    try:
+      car_fp = str(getattr(CP, "carFingerprint", "") or "")
+      raw_active = self._epl_params.get("EplNnlcActive")
+      if isinstance(raw_active, (bytes, bytearray)):
+        raw_active = raw_active.decode("utf-8", "replace")
+      nnlc_path = resolve_active(car_fp, active=str(raw_active or "")).get("path", "")
+    except Exception:
+      nnlc_path = ""
+    self._nnlc = NeuralNetworkLateralControl(self, CP, nnlc_path, self._nnlc_pid,
+                                             params=self._epl_params)
+
+  def set_epl_nnlc_context(self, model_v2, calibrated_pose) -> None:
+    """由 controlsd 每拍调用：NNLC 需要 modelV2 的横向计划与 calibratedPose 俯仰。"""
+    self._nnlc_model_v2 = model_v2
+    self._nnlc_calibrated_pose = calibrated_pose
 
   def update_live_torque_params(self, latAccelFactor, latAccelOffset, friction):
     self.torque_params.latAccelFactor = latAccelFactor
@@ -110,15 +134,39 @@ class LatControlTorque(LatControl):
                                              self.pid.pos_limit, self.pid.neg_limit)
       output_torque = self.torque_from_lateral_accel(output_lataccel, self.torque_params)
 
+      # EPL NNLC：启用且当前车型有模型时接管横向输出；任何异常/无模型回退 stock。
+      nnlc_used = False
+      if self._nnlc.active:
+        nnlc_out = self._nnlc.compute(
+          CS, VM, params, self._nnlc_model_v2, self._nnlc_calibrated_pose,
+          desired_curvature=desired_curvature,
+          desired_lateral_accel=future_desired_lateral_accel,
+          actual_curvature=measured_curvature,
+          actual_lateral_accel=measurement,
+          roll_compensation=roll_compensation,
+          lateral_accel_deadzone=lateral_accel_deadzone,
+          steer_limited_by_safety=steer_limited_by_safety,
+        )
+        if nnlc_out is not None:
+          nnlc_used = True
+          output_torque = nnlc_out["output_torque"]
+          pid_log.error = float(nnlc_out["error"])
+          pid_log.p = float(nnlc_out["p"])
+          pid_log.i = float(nnlc_out["i"])
+          pid_log.d = float(nnlc_out["d"])
+          pid_log.f = float(nnlc_out["ff"])
+          pid_log.desiredLateralJerk = float(nnlc_out["lateral_jerk_setpoint"])
+
       pid_log.active = True
-      pid_log.p = float(self.pid.p)
-      pid_log.i = float(self.pid.i)
-      pid_log.d = float(self.pid.d)
-      pid_log.f = float(self.pid.f)
+      if not nnlc_used:
+        pid_log.p = float(self.pid.p)
+        pid_log.i = float(self.pid.i)
+        pid_log.d = float(self.pid.d)
+        pid_log.f = float(self.pid.f)
+        pid_log.desiredLateralJerk = float(desired_lateral_jerk)
       pid_log.output = float(-output_torque) # TODO: log lat accel?
       pid_log.actualLateralAccel = float(measurement)
       pid_log.desiredLateralAccel = float(setpoint)
-      pid_log.desiredLateralJerk = float(desired_lateral_jerk)
       pid_log.saturated = bool(self._check_saturation(self.steer_max - abs(output_torque) < 1e-3, CS, steer_limited_by_safety, curvature_limited))
 
     # TODO left is positive in this convention

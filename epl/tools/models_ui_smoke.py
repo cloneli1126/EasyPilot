@@ -287,11 +287,30 @@ def _install_stubs():
         action = FakeMultipleAction(buttons, selected_index, callback)
         return FakeListItem(title=title, description=description, action_item=action)
 
+    class FakeToggleAction(ItemAction):
+        def __init__(self, initial_state=False, callback=None, enabled=True):
+            super().__init__(width=100, enabled=enabled)
+            self._state = bool(initial_state)
+            self.callback = callback
+
+        def set_state(self, state):
+            self._state = bool(state)
+
+        def _handle_mouse_release(self, mouse_pos):
+            enabled = self._enabled() if callable(self._enabled) else bool(self._enabled)
+            if enabled and self.callback:
+                self.callback(not self._state)
+
+    def toggle_item(title, description=None, initial_state=False, callback=None, enabled=True):
+        action = FakeToggleAction(initial_state, callback, enabled)
+        return FakeListItem(title=title, description=description, action_item=action)
+
     list_view.ItemAction = ItemAction
     list_view.ListItem = ListItem
     list_view.button_item = button_item
     list_view.text_item = text_item
     list_view.multiple_button_item = multiple_button_item
+    list_view.toggle_item = toggle_item
     sys.modules["openpilot.system.ui.widgets.list_view"] = list_view
 
     scroller = types.ModuleType("openpilot.system.ui.widgets.scroller_tici")
@@ -394,7 +413,9 @@ def run(tree: str) -> int:
 
     root = tempfile.mkdtemp(prefix="epl_models_ui_")
     old_env = os.environ.get("EPL_MODELS_ROOT")
+    old_nnlc_env = os.environ.get("EPL_NNLC_ROOT")
     os.environ["EPL_MODELS_ROOT"] = root
+    os.environ["EPL_NNLC_ROOT"] = os.path.join(root, "nnlc")
     failures = []
     try:
         # 参数键必须真的存在于 params_keys.h；桩 Params 不校验键名，曾漏掉 EplModelClearCache。
@@ -403,7 +424,11 @@ def run(tree: str) -> int:
             keys_text = open(params_keys_path, encoding="utf-8").read()
             for key in ("EplModelActive", "EplModelCatalogUrl", "EplModelDownloading", "EplModelError",
                         "EplModelProgress", "EplModelRefresh", "EplModelRequest", "EplModelWant",
-                        "EplModelClearCache", "EplModelFavorites", "EplModelFilter"):
+                        "EplModelClearCache", "EplModelFavorites", "EplModelFilter",
+                        "EplNnlcEnabled", "EplNnlcActive", "EplNnlcWant", "EplNnlcRequest",
+                        "EplNnlcRefresh", "EplNnlcLikeRequest", "EplNnlcLikeId", "EplNnlcLikeWant",
+                        "EplNnlcUpload", "EplNnlcError", "EplNnlcNotice", "EplNnlcDownloading",
+                        "EplNnlcProgress", "EplNnlcToken"):
                 if f'"{key}"' not in keys_text:
                     failures.append(f"params_keys.h 未注册 {key}")
         else:
@@ -416,6 +441,11 @@ def run(tree: str) -> int:
         em = _load("openpilot.selfdrive.controls.lib.epl_models", epl_models_path)
         lib_pkg = sys.modules["openpilot.selfdrive.controls.lib"]
         lib_pkg.epl_models = em
+        nn = None
+        nnlc_path = os.path.join(lib_dir, "epl_nnlc.py")
+        if os.path.isfile(nnlc_path):
+            nn = _load("openpilot.selfdrive.controls.lib.epl_nnlc", nnlc_path)
+            lib_pkg.epl_nnlc = nn
 
         mod = _load("openpilot.selfdrive.ui.layouts.settings.models", models_path)
 
@@ -514,9 +544,9 @@ def run(tree: str) -> int:
         if layout._scroller.hidden != 1:
             failures.append("hide_event 没有转发给 Scroller")
 
-        # 10. Scroller 分组：两处 break（清理缓存按钮 / 官方内置）
-        if len(layout._scroller.kwargs.get("group_breaks") or []) != 2:
-            failures.append("Models 面板应传两个 group_breaks（清理缓存按钮、官方内置）")
+        # 10. Scroller 分组：三处 break（清理缓存按钮 / 官方内置 / NNLC 区块）
+        if len(layout._scroller.kwargs.get("group_breaks") or []) != 3:
+            failures.append("Models 面板应传三个 group_breaks（清理缓存按钮、官方内置、NNLC 区块）")
 
         # 11. 缓存占用显示 + 清理按钮
         os.makedirs(os.path.join(root, "m2"))
@@ -634,11 +664,101 @@ def run(tree: str) -> int:
         layout._on_page(0)
         if len(layout._visible) != 12 or layout._visible[0].id != "p0":
             failures.append("回到第一页后内容不对")
+
+        # 14. NNLC 区块：内置唐模型解析、市场缓存、启用开关、点赞与切换
+        if nn is not None:
+            nn_root = os.path.join(root, "nnlc")
+            os.makedirs(os.path.join(nn_root, "models"), exist_ok=True)
+            car = "BYD_TANG_DMI_21"
+            builtin = nn.find_builtin_path(car)
+            if not builtin:
+                failures.append("运行树 epl_nnlc 找不到内置 BYD_TANG_DMI_21 模型")
+            else:
+                with open(builtin, "rb") as f:
+                    model_bytes = f.read()
+                with open(os.path.join(nn_root, "models", "n1.json"), "wb") as f:
+                    f.write(model_bytes)
+                _write_json(os.path.join(nn_root, "models", "n1.meta.json"), {
+                    "id": "n1", "car": car, "name": "市场唐模型",
+                    "sha256": _sha(model_bytes),
+                })
+                _write_json(os.path.join(nn_root, "catalog.json"), {
+                    "schema": 1, "car": car, "fetched_at": 1700000000,
+                    "models": [{
+                        "id": "n1", "car": car, "name": "市场唐模型",
+                        "description": "测试模型", "sha256": _sha(model_bytes),
+                        "size": len(model_bytes), "likes": 2, "downloads": 5,
+                        "liked": False, "author": "设备 abcdef",
+                    }],
+                })
+                sys.modules["openpilot.selfdrive.ui.ui_state"].ui_state.CP = \
+                    types.SimpleNamespace(carFingerprint=car)
+                layout._nnlc_catalog_mtime = -1.0
+                layout._refresh()
+                if layout._nnlc_car != car or layout._nnlc_resolved.get("source") != "builtin":
+                    failures.append(f"NNLC 内置解析不对: car={layout._nnlc_car} "
+                                    f"resolved={layout._nnlc_resolved}")
+                if layout._nnlc_builtin_button() != "当前":
+                    failures.append(f"NNLC 内置按钮文案: {layout._nnlc_builtin_button()!r}")
+                if "未启用" not in layout._nnlc_status_text() or "市场 1 个模型" not in layout._nnlc_status_text():
+                    failures.append(f"NNLC 状态文案不对: {layout._nnlc_status_text()!r}")
+                if layout._nnlc_row_title(0) != "市场唐模型" or layout._nnlc_row_button(0) != "使用":
+                    failures.append(f"NNLC 市场行不对: {layout._nnlc_row_title(0)!r} "
+                                    f"{layout._nnlc_row_button(0)!r}")
+                if "赞 2" not in layout._nnlc_row_desc(0) or "下载 5" not in layout._nnlc_row_desc(0):
+                    failures.append(f"NNLC 行描述不对: {layout._nnlc_row_desc(0)!r}")
+                layout._on_nnlc_toggle(True)
+                if str(params.data.get("EplNnlcEnabled")) != "1" or \
+                        "已启用" not in layout._nnlc_status_text():
+                    failures.append("NNLC 启用开关未写入或状态未更新")
+                layout._on_nnlc_toggle(False)
+                # 点赞星标（左侧）
+                row_action = layout._nnlc_rows[0].action_item
+                row_action.set_rect(Rect(0, 0, 346, 100))
+                row_action.render(Rect(0, 0, 346, 100))
+                row_action._handle_mouse_release(Vec2(42, 50))
+                if (params.data.get("EplNnlcLikeId") != "n1" or
+                        params.data.get("EplNnlcLikeWant") != "1" or
+                        params.data.get("EplNnlcLikeRequest") != 1):
+                    failures.append("NNLC 点赞请求参数不对")
+                # 主按钮切到市场模型
+                row_action._handle_mouse_release(Vec2(150, 50))
+                if (params.data.get("EplNnlcWant") != "market:n1" or
+                        params.data.get("EplNnlcRequest") != 1):
+                    failures.append("NNLC 市场切换请求参数不对")
+                # 模拟市场模型已激活
+                params.data["EplNnlcActive"] = "market:n1"
+                layout._refresh()
+                if layout._nnlc_resolved.get("source") != "market" or \
+                        layout._nnlc_current_text() != "市场唐模型":
+                    failures.append(f"NNLC 市场模型激活文案不对: {layout._nnlc_current_text()!r}")
+                if layout._nnlc_row_button(0) != "当前" or \
+                        not layout._nnlc_row_title(0).startswith("● "):
+                    failures.append("NNLC 当前市场行标记不对")
+                # 市场文件缺失回退内置
+                os.remove(os.path.join(nn_root, "models", "n1.json"))
+                layout._refresh()
+                if layout._nnlc_resolved.get("source") != "builtin":
+                    failures.append("NNLC 市场文件缺失时未回退内置")
+                # 导入目录发布按钮可用
+                os.makedirs(os.path.join(nn_root, "import"), exist_ok=True)
+                with open(os.path.join(nn_root, "import", "to_publish.json"), "wb") as f:
+                    f.write(model_bytes)
+                layout._refresh()
+                if not layout._nnlc_import_files:
+                    failures.append("NNLC 导入目录没有被发现")
+                layout._on_nnlc_upload()
+                if params.data.get("EplNnlcUpload") != 1:
+                    failures.append("NNLC 发布按钮未写 EplNnlcUpload")
     finally:
         if old_env is None:
             os.environ.pop("EPL_MODELS_ROOT", None)
         else:
             os.environ["EPL_MODELS_ROOT"] = old_env
+        if old_nnlc_env is None:
+            os.environ.pop("EPL_NNLC_ROOT", None)
+        else:
+            os.environ["EPL_NNLC_ROOT"] = old_nnlc_env
         shutil.rmtree(root, ignore_errors=True)
 
     if failures:

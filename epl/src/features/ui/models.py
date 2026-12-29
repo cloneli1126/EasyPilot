@@ -23,7 +23,7 @@ from openpilot.system.ui.lib.application import gui_app, FontWeight
 from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.list_view import (
-  ItemAction, ListItem, button_item, multiple_button_item, text_item,
+  ItemAction, ListItem, button_item, multiple_button_item, text_item, toggle_item,
 )
 from openpilot.system.ui.widgets.scroller_tici import Scroller
 from openpilot.system.ui.lib.multilang import tr, tr_noop
@@ -31,6 +31,18 @@ from openpilot.selfdrive.ui.ui_state import ui_state
 
 STOCK_ID = "stock"
 MAX_ROWS = 12
+NNLC_ROWS = 6
+NNLC_DESC = {
+  "Enable": tr_noop("打开后横向控制使用 NNLC 神经网络模型（当前仅内置比亚迪唐 BYD_TANG_DMI_21）。"
+                    "关闭则使用原 PID 扭矩控制器；没有当前车型模型的车型不可启用。"
+                    "切换开关/模型后需在下次行车时生效。"),
+  "Builtin": tr_noop("使用随固件内置的当前车型 NNLC 模型（比亚迪唐 BYD_TANG_DMI_21）。"
+                     "市场模型不会覆盖内置模型，除非你在下方明确选择。"),
+  "Market": tr_noop("从 EasyPilot 服务器按当前车型拉取用户发布的 NNLC 模型。"
+                    "下载成功后自动切换，点左侧星标点赞/取消点赞；列表显示点赞量与下载量。"),
+  "Upload": tr_noop("把导入目录里最新的 .json 作为当前车型模型发布到 NNLC 市场。"
+                    "发布前会严格校验 18 输入/1 输出网络结构，发布后其他同车型用户可下载。"),
+}
 
 DESC = {
   "Models": tr_noop("选择模型后会在后台下载并校验 SHA256，完成后自动切换。"
@@ -125,6 +137,11 @@ def _epl_models():
   return em
 
 
+def _epl_nnlc():
+  from openpilot.selfdrive.controls.lib import epl_nnlc as nn
+  return nn
+
+
 class ModelsLayout(Widget):
   def __init__(self):
     super().__init__()
@@ -151,10 +168,32 @@ class ModelsLayout(Widget):
     self._clearing_at = 0.0
     self._prev_cache_bytes = -1
 
+    # NNLC 状态（模型列表与市场独立；市场缓存 catalog.json 由 epl_nnlc_marketd 写）
+    self._nnlc_car = ""
+    self._nnlc_models = []
+    self._nnlc_visible = []
+    self._nnlc_page = 0
+    self._nnlc_catalog_mtime = -1.0
+    self._nnlc_catalog_car = ""
+    self._nnlc_active = "builtin"
+    self._nnlc_enabled = False
+    self._nnlc_error = ""
+    self._nnlc_notice = ""
+    self._nnlc_downloading = ""
+    self._nnlc_progress = 0
+    self._nnlc_import_files = []
+    self._nnlc_resolved = {"source": "", "id": "", "name": ""}
+    self._nnlc_reloading = False
+    self._nnlc_reloading_at = 0.0
+
     try:
       self._root_path = _epl_models().default_root()
     except Exception:
       self._root_path = ""
+    try:
+      self._nnlc_root = _epl_nnlc().default_root()
+    except Exception:
+      self._nnlc_root = os.path.join(os.path.dirname(self._root_path), "nnlc") if self._root_path else ""
 
     self._current = text_item(lambda: tr("当前模型"), lambda: self._current_text(), lambda: tr(DESC["Models"]))
     self._status = text_item(lambda: tr("状态"), lambda: self._status_text())
@@ -196,12 +235,58 @@ class ModelsLayout(Widget):
       buttons=[lambda: tr("上一页"), lambda: tr("下一页")], button_width=180,
       callback=self._on_page, selected_index=0, icon="settings.png")
 
-    # 分组卡片：第一组 = 当前模型/状态/刷新/缓存；第二组 = 筛选/模型列表/分页/官方内置
+    # NNLC 区块：当前/状态/启用/内置/刷新/发布 + 市场行（星标=点赞）+ 分页
+    self._nnlc_current = text_item(
+      lambda: tr("NNLC 模型"), lambda: self._nnlc_current_text(),
+      lambda: tr("当前实际使用的 NNLC 模型：市场模型优先，缺失时回退内置唐模型。"))
+    self._nnlc_status = text_item(lambda: tr("NNLC 状态"), lambda: self._nnlc_status_text())
+    self._nnlc_toggle = toggle_item(
+      lambda: tr("启用 NNLC"), lambda: tr(NNLC_DESC["Enable"]),
+      initial_state=False, callback=self._on_nnlc_toggle,
+      enabled=lambda: self._nnlc_resolved.get("source", "") != "")
+    self._nnlc_builtin_btn = button_item(
+      lambda: tr("NNLC 内置模型"), lambda: self._nnlc_builtin_button(),
+      lambda: tr(NNLC_DESC["Builtin"]), callback=self._on_nnlc_builtin,
+      enabled=lambda: self._nnlc_builtin_available() and self._nnlc_active != "builtin")
+    self._nnlc_refresh_btn = button_item(
+      lambda: tr("NNLC 市场"), lambda: tr("刷新"),
+      lambda: tr(NNLC_DESC["Market"]), callback=self._on_nnlc_refresh)
+    self._nnlc_upload_btn = button_item(
+      lambda: tr("发布本地 NNLC"), lambda: tr("发布"),
+      lambda: self._nnlc_upload_desc(), callback=self._on_nnlc_upload,
+      enabled=lambda: bool(self._nnlc_import_files) and not self._nnlc_downloading)
+    self._nnlc_rows = []
+    for i in range(NNLC_ROWS):
+      action = StarAction(
+        is_fav=lambda i=i: self._nnlc_row_liked(i),
+        on_fav=lambda i=i: self._on_nnlc_like(i),
+        text=lambda i=i: self._nnlc_row_button(i),
+        on_main=lambda i=i: self._on_nnlc_row(i),
+        main_enabled=lambda i=i: self._nnlc_row_enabled(i),
+      )
+      row = ListItem(
+        title=lambda i=i: self._nnlc_row_title(i),
+        description=lambda i=i: self._nnlc_row_desc(i),
+        action_item=action,
+      )
+      row.set_visible(False)
+      self._nnlc_rows.append(row)
+    self._nnlc_page_item = multiple_button_item(
+      lambda: tr("NNLC 分页"),
+      lambda: tr("第 {p}/{n} 页").format(p=self._nnlc_page + 1, n=max(1, self._nnlc_total_pages())),
+      buttons=[lambda: tr("上一页"), lambda: tr("下一页")], button_width=180,
+      callback=self._on_nnlc_page, selected_index=0, icon="settings.png")
+
+    # 分组卡片：第一组 = 当前模型/状态/刷新/缓存；第二组 = 筛选/模型列表/分页/官方内置；
+    # 第三组 = NNLC 设置/市场/发布
     self._scroller = Scroller(
       [self._current, self._status, self._refresh_btn, self._cache, self._clear_btn,
-       self._filter_item] + self._rows + [self._page_item, self._stock],
+       self._filter_item] + self._rows + [self._page_item, self._stock,
+       self._nnlc_current, self._nnlc_status, self._nnlc_toggle,
+       self._nnlc_builtin_btn, self._nnlc_refresh_btn, self._nnlc_upload_btn]
+      + self._nnlc_rows + [self._nnlc_page_item],
       line_separator=True, spacing=0,
-      group_breaks=[self._clear_btn, self._stock],
+      group_breaks=[self._clear_btn, self._stock, self._nnlc_current],
     )
     self._refresh()
 
@@ -411,6 +496,155 @@ class ModelsLayout(Widget):
       return False
     return True
 
+  # ------------------------------------------------------------ NNLC 状态与市场
+
+  def _nnlc_catalog_mtime_now(self) -> float:
+    if not self._nnlc_root:
+      return 0.0
+    try:
+      return os.path.getmtime(os.path.join(self._nnlc_root, "catalog.json"))
+    except OSError:
+      return 0.0
+
+  def _reload_nnlc_catalog(self) -> None:
+    mtime = self._nnlc_catalog_mtime_now()
+    if mtime == self._nnlc_catalog_mtime:
+      return
+    self._nnlc_catalog_mtime = mtime
+    try:
+      cache = _epl_nnlc().load_catalog(self._nnlc_root, self._nnlc_car)
+      self._nnlc_models = list(cache.get("models") or [])
+    except Exception:
+      self._nnlc_models = []
+    self._nnlc_page = 0
+    self._nnlc_recompute_visible()
+
+  def _nnlc_recompute_visible(self) -> None:
+    pages = max(1, int(math.ceil(len(self._nnlc_models) / float(NNLC_ROWS))))
+    self._nnlc_page = max(0, min(self._nnlc_page, pages - 1))
+    start = self._nnlc_page * NNLC_ROWS
+    self._nnlc_visible = self._nnlc_models[start:start + NNLC_ROWS]
+
+  def _nnlc_total_pages(self) -> int:
+    return max(1, int(math.ceil(len(self._nnlc_models) / float(NNLC_ROWS))))
+
+  def _nnlc_entry(self, i: int):
+    if 0 <= i < len(self._nnlc_visible) and i < NNLC_ROWS:
+      return self._nnlc_visible[i]
+    return None
+
+  def _nnlc_builtin_available(self) -> bool:
+    try:
+      return _epl_nnlc().find_builtin_path(self._nnlc_car) is not None
+    except Exception:
+      return False
+
+  def _nnlc_current_text(self) -> str:
+    info = self._nnlc_resolved
+    if info.get("source"):
+      return str(info.get("name") or info.get("id") or tr("未知"))
+    if self._nnlc_active.startswith("market:"):
+      return tr("{id}（文件缺失，当前无可用 NNLC 模型）").format(
+        id=self._nnlc_active[len("market:"):])
+    return tr("无（当前车型 {car} 没有可用模型）").format(car=self._nnlc_car or "未知")
+
+  def _nnlc_status_text(self) -> str:
+    if self._nnlc_downloading:
+      mid = self._nnlc_downloading
+      name = next((str(m.get("name") or mid) for m in self._nnlc_models
+                   if str(m.get("id") or "") == mid), mid)
+      if self._nnlc_progress <= 0:
+        return tr("正在下载 NNLC 模型 {name}…").format(name=name)
+      return tr("正在下载 NNLC 模型 {name}：{pct}").format(
+        name=name, pct=_pct(self._nnlc_progress))
+    if self._nnlc_error:
+      return self._nnlc_error
+    if self._nnlc_notice:
+      return self._nnlc_notice
+    if not self._nnlc_car:
+      return tr("尚未获取当前车型")
+    if not self._nnlc_resolved.get("source"):
+      return tr("当前车型暂无 NNLC 模型；可在下方市场查找同车型模型")
+    state = tr("已启用") if self._nnlc_enabled else tr("未启用")
+    return tr("{state} · {car} · 市场 {n} 个模型").format(
+      state=state, car=self._nnlc_car, n=len(self._nnlc_models))
+
+  def _nnlc_builtin_button(self) -> str:
+    if not self._nnlc_builtin_available():
+      return tr("无内置")
+    if self._nnlc_active == "builtin" and self._nnlc_resolved.get("source") == "builtin":
+      return tr("当前")
+    return tr("使用内置")
+
+  def _nnlc_upload_desc(self) -> str:
+    base = tr(NNLC_DESC["Upload"])
+    if self._nnlc_import_files:
+      return tr("{base} 待发布：{name}").format(base=base, name=self._nnlc_import_files[0])
+    return tr("{base} 导入目录：{path}").format(base=base, path=os.path.join(self._nnlc_root, "import"))
+
+  def _nnlc_is_installed(self, mid: str) -> bool:
+    try:
+      path = _epl_nnlc().model_path(self._nnlc_root, mid)
+      meta = os.path.join(self._nnlc_root, "models", mid + ".meta.json")
+      if not (os.path.isfile(path) and os.path.isfile(meta)):
+        return False
+      import json as _json
+      with open(meta, "r", encoding="utf-8") as f:
+        m = _json.load(f)
+      return str(m.get("car") or "") == self._nnlc_car
+    except Exception:
+      return False
+
+  def _nnlc_row_liked(self, i: int) -> bool:
+    e = self._nnlc_entry(i)
+    return bool(e.get("liked")) if isinstance(e, dict) else False
+
+  def _nnlc_row_title(self, i: int) -> str:
+    e = self._nnlc_entry(i)
+    if not isinstance(e, dict):
+      return ""
+    name = str(e.get("name") or e.get("id") or "")
+    if self._nnlc_active == "market:" + str(e.get("id") or ""):
+      name = "● " + name
+    return name
+
+  def _nnlc_row_button(self, i: int) -> str:
+    e = self._nnlc_entry(i)
+    if not isinstance(e, dict):
+      return ""
+    mid = str(e.get("id") or "")
+    if self._nnlc_active == "market:" + mid and self._nnlc_resolved.get("source") == "market":
+      return tr("当前")
+    if self._nnlc_downloading == mid:
+      return _pct(self._nnlc_progress) if self._nnlc_progress > 0 else tr("下载中")
+    if self._nnlc_is_installed(mid):
+      return tr("使用")
+    return tr("下载")
+
+  def _nnlc_row_desc(self, i: int) -> str:
+    e = self._nnlc_entry(i)
+    if not isinstance(e, dict):
+      return ""
+    parts = [tr("赞 {n}").format(n=int(e.get("likes", 0) or 0)),
+             tr("下载 {n}").format(n=int(e.get("downloads", 0) or 0))]
+    author = str(e.get("author") or "")
+    if author:
+      parts.append(author)
+    if e.get("description"):
+      parts.append(str(e.get("description"))[:80])
+    return " · ".join(parts)
+
+  def _nnlc_row_enabled(self, i: int) -> bool:
+    e = self._nnlc_entry(i)
+    if not isinstance(e, dict):
+      return False
+    mid = str(e.get("id") or "")
+    if self._nnlc_downloading:
+      return False
+    if self._nnlc_active == "market:" + mid and self._nnlc_resolved.get("source") == "market":
+      return False
+    return True
+
   # ------------------------------------------------------------ 刷新
 
   def _refresh(self) -> None:
@@ -422,6 +656,35 @@ class ModelsLayout(Widget):
     self._recompute_visible()
     try:
       self._filter_item.action_item.set_selected_button(self._filter_mode)
+    except Exception:
+      pass
+
+    # NNLC 状态
+    self._nnlc_car = self._car
+    self._nnlc_enabled = self._str_param("EplNnlcEnabled").lower() in ("1", "true", "yes", "on")
+    self._nnlc_active = self._str_param("EplNnlcActive") or "builtin"
+    self._nnlc_error = self._str_param("EplNnlcError")
+    self._nnlc_notice = self._str_param("EplNnlcNotice")
+    self._nnlc_downloading = self._str_param("EplNnlcDownloading")
+    self._nnlc_progress = self._int_param("EplNnlcProgress")
+    try:
+      self._nnlc_import_files = [os.path.basename(p)
+                                 for p in _epl_nnlc().imported_files(self._nnlc_root)]
+    except Exception:
+      self._nnlc_import_files = []
+    try:
+      self._nnlc_resolved = _epl_nnlc().resolve_active(
+        self._nnlc_car, self._nnlc_root, active=self._nnlc_active)
+    except Exception:
+      self._nnlc_resolved = {"source": "", "id": "", "name": ""}
+    if self._nnlc_car != getattr(self, "_nnlc_catalog_car", ""):
+      self._nnlc_catalog_car = self._nnlc_car
+      self._nnlc_catalog_mtime = -1.0
+      self._nnlc_page = 0
+    self._reload_nnlc_catalog()
+    self._nnlc_recompute_visible()
+    try:
+      self._nnlc_toggle.action_item.set_state(bool(self._nnlc_enabled))
     except Exception:
       pass
 
@@ -450,6 +713,12 @@ class ModelsLayout(Widget):
       row.set_visible(i < len(self._visible) and i < MAX_ROWS)
     try:
       self._page_item.set_visible(self._total_pages() > 1)
+    except Exception:
+      pass
+    for i, row in enumerate(self._nnlc_rows):
+      row.set_visible(i < len(self._nnlc_visible) and i < NNLC_ROWS)
+    try:
+      self._nnlc_page_item.set_visible(self._nnlc_total_pages() > 1)
     except Exception:
       pass
 
@@ -540,6 +809,92 @@ class ModelsLayout(Widget):
     self._clearing_at = time.monotonic()
     self._error = ""
     self._refresh()
+
+  # ------------------------------------------------------------ NNLC 回调
+
+  def _on_nnlc_toggle(self, state: bool) -> None:
+    if state and self._nnlc_resolved.get("source", "") == "":
+      try:
+        self._nnlc_toggle.action_item.set_state(False)
+      except Exception:
+        pass
+      return
+    try:
+      self._params.put("EplNnlcEnabled", "1" if state else "0")
+    except Exception:
+      pass
+    self._nnlc_enabled = bool(state)
+    self._refresh()
+
+  def _nnlc_select(self, want: str) -> None:
+    try:
+      self._params.put("EplNnlcWant", want)
+      self._params.put("EplNnlcRequest", self._int_param("EplNnlcRequest") + 1)
+    except Exception:
+      pass
+    self._nnlc_notice = ""
+    self._nnlc_error = ""
+    self._refresh()
+
+  def _on_nnlc_builtin(self) -> None:
+    if self._nnlc_active == "builtin" and self._nnlc_resolved.get("source") == "builtin":
+      return
+    self._nnlc_select("builtin")
+
+  def _on_nnlc_refresh(self) -> None:
+    try:
+      self._params.put("EplNnlcRefresh", self._int_param("EplNnlcRefresh") + 1)
+    except Exception:
+      pass
+    self._nnlc_notice = ""
+    self._nnlc_error = ""
+    self._refresh()
+
+  def _on_nnlc_upload(self) -> None:
+    if not self._nnlc_import_files or self._nnlc_downloading:
+      return
+    try:
+      self._params.put("EplNnlcUpload", self._int_param("EplNnlcUpload") + 1)
+    except Exception:
+      pass
+    self._nnlc_notice = ""
+    self._nnlc_error = ""
+    self._refresh()
+
+  def _on_nnlc_page(self, index: int) -> None:
+    if index == 0:
+      self._nnlc_page = max(0, self._nnlc_page - 1)
+    else:
+      self._nnlc_page = min(self._nnlc_total_pages() - 1, self._nnlc_page + 1)
+    self._nnlc_recompute_visible()
+    self._refresh()
+
+  def _on_nnlc_like(self, i: int) -> None:
+    e = self._nnlc_entry(i)
+    if not isinstance(e, dict):
+      return
+    mid = str(e.get("id") or "")
+    if not mid:
+      return
+    want = not bool(e.get("liked"))
+    try:
+      self._params.put("EplNnlcLikeId", mid)
+      self._params.put("EplNnlcLikeWant", "1" if want else "0")
+      self._params.put("EplNnlcLikeRequest", self._int_param("EplNnlcLikeRequest") + 1)
+    except Exception:
+      return
+    self._nnlc_notice = ""
+    self._nnlc_error = ""
+    self._refresh()
+
+  def _on_nnlc_row(self, i: int) -> None:
+    e = self._nnlc_entry(i)
+    if not isinstance(e, dict) or not self._nnlc_row_enabled(i):
+      return
+    mid = str(e.get("id") or "")
+    if not mid:
+      return
+    self._nnlc_select("market:" + mid)
 
   # ------------------------------------------------------------ Widget
 

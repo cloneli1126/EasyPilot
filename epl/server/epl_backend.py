@@ -55,6 +55,7 @@ import hashlib
 import hmac
 import html
 import json
+import math
 import os
 import re
 import secrets
@@ -125,6 +126,207 @@ def update_file_path(rel: str) -> str | None:
   except ValueError:
     return None
   return path
+
+
+# ---------------------------------------------------------------- NNLC 市场
+# 用户上传的 NNLC 模型按 CarParams.carFingerprint 分车型存放：
+#   <dir>/_nnlc/index.json          模型索引（id/car/name/描述/sha256/作者）
+#   <dir>/_nnlc/files/<id>.json     严格校验后的模型 JSON（UTF-8 紧凑键排序）
+#   <dir>/_nnlc/state.json          likes/downloads: id -> [device, ...]（不公开原始 dongle_id）
+# 路由（均挂在 /<prefix>/ 下）：
+#   GET    /nnlc/models?car=<fp>            列表（带 token 时附 liked）
+#   POST   /nnlc/models                     上传发布（设备 token）
+#   GET    /nnlc/models/<id>/file           下载（设备 token；唯一设备计入下载量）
+#   POST   /nnlc/models/<id>/like           点赞/取消（{"like": true/false}，可省略=切换）
+#   DELETE /nnlc/models/<id>                管理员删除
+
+NNLC_DIR = "_nnlc"
+NNLC_MAX_BODY = 512 * 1024
+NNLC_INPUT_VARS = [
+  "v_ego", "desired_lateral_accel", "friction_input", "roll",
+  "desired_lateral_accel_tm03", "desired_lateral_accel_tm02", "desired_lateral_accel_tm01",
+  "desired_lateral_accel_tp03", "desired_lateral_accel_tp06",
+  "desired_lateral_accel_tp10", "desired_lateral_accel_tp15",
+  "roll_tm03", "roll_tm02", "roll_tm01",
+  "roll_tp03", "roll_tp06", "roll_tp10", "roll_tp15",
+]
+NNLC_SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+NNLC_SAFE_CAR = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+
+
+def nnlc_root() -> str:
+  return os.path.join(CONFIG["dir"], NNLC_DIR)
+
+
+def _nnlc_read_json(path: str, default):
+  try:
+    with open(path, "r", encoding="utf-8") as f:
+      return json.load(f)
+  except (OSError, ValueError):
+    return default
+
+
+def _nnlc_write_json(path: str, payload) -> None:
+  os.makedirs(os.path.dirname(path), exist_ok=True)
+  tmp = path + ".tmp"
+  data = json.dumps(payload, ensure_ascii=False, indent=1).encode("utf-8")
+  with open(tmp, "wb") as f:
+    f.write(data)
+    f.flush()
+    try:
+      os.fsync(f.fileno())
+    except OSError:
+      pass
+  os.replace(tmp, path)
+
+
+def _nnlc_load_index() -> dict:
+  data = _nnlc_read_json(os.path.join(nnlc_root(), "index.json"), {"models": []})
+  if not isinstance(data, dict) or not isinstance(data.get("models"), list):
+    return {"models": []}
+  return data
+
+
+def _nnlc_save_index(data: dict) -> None:
+  _nnlc_write_json(os.path.join(nnlc_root(), "index.json"), data)
+
+
+def _nnlc_load_state() -> dict:
+  data = _nnlc_read_json(os.path.join(nnlc_root(), "state.json"),
+                         {"likes": {}, "downloads": {}})
+  if not isinstance(data, dict):
+    data = {}
+  for key in ("likes", "downloads"):
+    if not isinstance(data.get(key), dict):
+      data[key] = {}
+  return data
+
+
+def _nnlc_save_state(state: dict) -> None:
+  _nnlc_write_json(os.path.join(nnlc_root(), "state.json"), state)
+
+
+def _nnlc_is_num(x) -> bool:
+  return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(float(x))
+
+
+def _nnlc_flat(value, label: str) -> list:
+  out, stack = [], [value]
+  while stack:
+    cur = stack.pop()
+    if isinstance(cur, (list, tuple)):
+      for item in reversed(cur):
+        stack.append(item)
+    else:
+      if not _nnlc_is_num(cur):
+        raise ValueError(f"{label}: 含非数值或非有限值")
+      out.append(float(cur))
+  return out
+
+
+def _nnlc_validate_model(obj) -> bytes:
+  """与设备端 epl_nnlc.validate_model_dict 同口径的严格校验；返回规范 JSON 字节。"""
+  if not isinstance(obj, dict):
+    raise ValueError("模型根节点必须是 JSON 对象")
+  try:
+    raw = json.dumps(obj, ensure_ascii=False, sort_keys=True,
+                     separators=(",", ":"), allow_nan=False).encode("utf-8")
+  except (TypeError, ValueError) as exc:
+    raise ValueError(f"模型不是合法 JSON 数值: {exc}") from exc
+  if len(raw) > 256 * 1024:
+    raise ValueError(f"模型过大（{len(raw)} 字节）")
+  if obj.get("input_size") != len(NNLC_INPUT_VARS):
+    raise ValueError(f"input_size 必须是 {len(NNLC_INPUT_VARS)}")
+  if obj.get("output_size") != 1:
+    raise ValueError("output_size 必须是 1")
+  if list(obj.get("input_vars") or []) != NNLC_INPUT_VARS:
+    raise ValueError("input_vars 与 NNLC 18 输入顺序不一致")
+  mean = _nnlc_flat(obj.get("input_mean"), "input_mean")
+  std = _nnlc_flat(obj.get("input_std"), "input_std")
+  if len(mean) != len(NNLC_INPUT_VARS) or len(std) != len(NNLC_INPUT_VARS):
+    raise ValueError("input_mean/input_std 长度必须是 18")
+  if any(abs(v) > 1e6 for v in mean + std):
+    raise ValueError("input_mean/input_std 数值过大")
+  if any(v <= 1e-9 for v in std):
+    raise ValueError("input_std 必须为正数")
+  layers = obj.get("layers")
+  if not isinstance(layers, list) or not (1 <= len(layers) <= 8):
+    raise ValueError("layers 必须是 1..8 层的数组")
+  in_dim = len(NNLC_INPUT_VARS)
+  total = 0
+  for idx, layer in enumerate(layers):
+    if not isinstance(layer, dict):
+      raise ValueError(f"layers[{idx}] 不是对象")
+    if layer.get("activation") not in ("σ", "sigmoid", "identity"):
+      raise ValueError(f"layers[{idx}] 激活函数不支持")
+    w_keys = [k for k in layer.keys() if str(k).endswith("_W")]
+    b_keys = [k for k in layer.keys() if str(k).endswith("_b")]
+    if len(w_keys) != 1 or len(b_keys) != 1:
+      raise ValueError(f"layers[{idx}] 必须各有且只有一个 *_W 和 *_b")
+    W = layer[w_keys[0]]
+    if not isinstance(W, list) or not W:
+      raise ValueError(f"layers[{idx}].W 不是二维矩阵")
+    rows = len(W)
+    if rows <= 0 or rows > 256:
+      raise ValueError(f"layers[{idx}].W 输出维度异常")
+    cols = None
+    for row in W:
+      if not isinstance(row, list) or not row:
+        raise ValueError(f"layers[{idx}].W 不是二维矩阵")
+      if cols is None:
+        cols = len(row)
+      elif len(row) != cols:
+        raise ValueError(f"layers[{idx}].W 各行长度不一致")
+      _nnlc_flat(row, f"layers[{idx}].W")
+    if cols != in_dim:
+      raise ValueError(f"layers[{idx}].W 输入维度 {cols} != 上一层输出 {in_dim}")
+    b = _nnlc_flat(layer[b_keys[0]], f"layers[{idx}].b")
+    if len(b) != rows:
+      raise ValueError(f"layers[{idx}].b 长度 {len(b)} != {rows}")
+    total += rows * int(cols) + rows
+    if total > 200_000:
+      raise ValueError("模型参数总量过大")
+    in_dim = rows
+  if in_dim != 1:
+    raise ValueError(f"最后一层输出维度应为 1，实际 {in_dim}")
+  return raw
+
+
+def _nnlc_clean_text(value, max_len: int) -> str:
+  text = "".join(ch for ch in str(value or "") if ch >= " " and ch != "\x7f").strip()
+  return text[:max_len]
+
+
+def _nnlc_public(entry: dict, state: dict, device: str = "") -> dict:
+  mid = str(entry.get("id") or "")
+  likes = list(state.get("likes", {}).get(mid, []))
+  downloads = list(state.get("downloads", {}).get(mid, []))
+  out = {
+    "id": mid,
+    "car": str(entry.get("car") or ""),
+    "name": str(entry.get("name") or ""),
+    "description": str(entry.get("description") or ""),
+    "sha256": str(entry.get("sha256") or ""),
+    "size": int(entry.get("size", 0) or 0),
+    "uploaded_at": int(entry.get("uploaded_at", 0) or 0),
+    "author": str(entry.get("author") or ""),
+    "likes": len(likes),
+    "downloads": len(downloads),
+  }
+  if device:
+    out["liked"] = device in likes
+  return out
+
+
+def nnlc_file_path(model_id: str) -> str | None:
+  if not NNLC_SAFE_ID.match(model_id or ""):
+    return None
+  return os.path.join(nnlc_root(), "files", model_id + ".json")
+
+
+def _nnlc_author_of(device: str) -> str:
+  # 展示用匿名作者，不暴露原始 dongle_id
+  return "设备 " + hashlib.sha256(device.encode("utf-8")).hexdigest()[:6]
 
 
 def parse_range(header: str, size: int):
@@ -471,7 +673,21 @@ class Handler(BaseHTTPRequestHandler):
       return self._register()
     if rel == "_admin":
       return self._admin_post()
+    if rel == "nnlc/models":
+      return self._nnlc_upload()
+    m = re.match(r"^nnlc/models/([A-Za-z0-9._-]+)/like$", rel)
+    if m:
+      return self._nnlc_like(m.group(1))
     return self._not_found()
+
+  def do_DELETE(self):  # noqa: N802
+    rel = self._strip_prefix()
+    m = re.match(r"^nnlc/models/([A-Za-z0-9._-]+)$", rel)
+    if not m:
+      return self._not_found()
+    if not self._admin_ok():
+      return self._json(401, {"error": "admin required"})
+    return self._nnlc_delete(m.group(1))
 
   def do_PUT(self):  # noqa: N802
     rel = self._strip_prefix()
@@ -485,6 +701,11 @@ class Handler(BaseHTTPRequestHandler):
     rel = self._strip_prefix()
     if rel in ("", "_index"):
       return self._index_page()
+    if rel == "nnlc/models":
+      return self._nnlc_list()
+    m = re.match(r"^nnlc/models/([A-Za-z0-9._-]+)/file$", rel)
+    if m:
+      return self._nnlc_download(m.group(1))
     if rel == "_admin":
       if not self._admin_ok():
         return self._login_page()
@@ -542,6 +763,195 @@ class Handler(BaseHTTPRequestHandler):
         print(f"register reuse: {dongle_id}")
 
     self._json(200, {"token": token, "prefix": CONFIG["prefix"].strip("/"), "v": 2})
+
+  # -------------------------------------------------------------- NNLC 市场
+
+  def _nnlc_device(self) -> str:
+    """设备 token -> dongle_id；管理员 token 记为 admin；未注册返回空串。"""
+    dev = self._device_of_token(self._bearer())
+    if dev:
+      return dev
+    if self._is_admin():
+      return "admin"
+    return ""
+
+  def _nnlc_json_body(self, max_len: int, allow_empty: bool = False):
+    try:
+      length = int(self.headers.get("Content-Length", "0") or 0)
+    except ValueError:
+      return None, "bad content-length"
+    if length > max_len:
+      return None, "body too large"
+    if length <= 0:
+      return ({}, "") if allow_empty else (None, "empty body")
+    body = self._read_body(length)
+    if body is None:
+      return None, "read failed"
+    try:
+      payload = json.loads(body.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+      return None, "bad json"
+    if not isinstance(payload, dict):
+      return None, "body must be json object"
+    return payload, ""
+
+  def _nnlc_list(self) -> None:
+    qs = parse_qs(urlparse(self.path).query)
+    car = (qs.get("car", [""])[0] or "").strip()
+    if car and not NNLC_SAFE_CAR.match(car):
+      return self._json(400, {"error": "bad car fingerprint"})
+    device = self._nnlc_device()
+    with LOCK:
+      index = _nnlc_load_index()
+      state = _nnlc_load_state()
+      models = [_nnlc_public(e, state, device) for e in index.get("models", [])
+                if isinstance(e, dict) and (not car or str(e.get("car") or "") == car)]
+    models.sort(key=lambda m: (-m["downloads"], -m["likes"], -m["uploaded_at"], m["id"]))
+    self._json(200, {"models": models, "car": car, "count": len(models)})
+
+  def _nnlc_upload(self) -> None:
+    device = self._nnlc_device()
+    if not device:
+      return self._json(401, {"error": "bad token"})
+    payload, err = self._nnlc_json_body(NNLC_MAX_BODY)
+    if payload is None:
+      return self._json(413 if err == "body too large" else 400, {"error": err})
+    car = str(payload.get("car") or "").strip()
+    if not NNLC_SAFE_CAR.match(car):
+      return self._json(400, {"error": "bad car fingerprint"})
+    name = _nnlc_clean_text(payload.get("name"), 48)
+    if not name:
+      return self._json(400, {"error": "missing model name"})
+    desc = _nnlc_clean_text(payload.get("description"), 200)
+    try:
+      raw = _nnlc_validate_model(payload.get("model"))
+    except ValueError as exc:
+      return self._json(400, {"error": str(exc)})
+    sha = hashlib.sha256(raw).hexdigest()
+
+    with LOCK:
+      index = _nnlc_load_index()
+      state = _nnlc_load_state()
+      models = index.setdefault("models", [])
+      for existing in models:
+        if (isinstance(existing, dict) and
+            str(existing.get("car") or "") == car and
+            str(existing.get("sha256") or "") == sha):
+          return self._json(200, {"ok": True, "duplicate": True,
+                                  "model": _nnlc_public(existing, state, device)})
+      mid = secrets.token_hex(8)
+      path = nnlc_file_path(mid)
+      if path is None:
+        return self._json(500, {"error": "bad model id"})
+      os.makedirs(os.path.dirname(path), exist_ok=True)
+      tmp = path + ".tmp"
+      with open(tmp, "wb") as f:
+        f.write(raw)
+        f.flush()
+        try:
+          os.fsync(f.fileno())
+        except OSError:
+          pass
+      os.replace(tmp, path)
+      entry = {
+        "id": mid,
+        "car": car,
+        "name": name,
+        "description": desc,
+        "sha256": sha,
+        "size": len(raw),
+        "uploaded_at": int(time.time()),
+        "author": _nnlc_author_of(device),
+      }
+      models.append(entry)
+      _nnlc_save_index(index)
+      state.setdefault("likes", {}).setdefault(mid, [])
+      state.setdefault("downloads", {}).setdefault(mid, [])
+      _nnlc_save_state(state)
+      public = _nnlc_public(entry, state, device)
+    print(f"nnlc upload: {mid} car={car} sha={sha[:12]} bytes={len(raw)}")
+    self._json(201, {"ok": True, "duplicate": False, "model": public})
+
+  def _nnlc_download(self, model_id: str) -> None:
+    device = self._nnlc_device()
+    if not device:
+      return self._json(401, {"error": "bad token"})
+    path = nnlc_file_path(model_id)
+    if path is None:
+      return self._json(400, {"error": "bad model id"})
+    with LOCK:
+      index = _nnlc_load_index()
+      entry = next((m for m in index.get("models", [])
+                    if isinstance(m, dict) and str(m.get("id") or "") == model_id), None)
+      if entry is None or not os.path.isfile(path):
+        return self._json(404, {"error": "model not found"})
+      if device != "admin":
+        state = _nnlc_load_state()
+        seen = state.setdefault("downloads", {}).setdefault(model_id, [])
+        if not isinstance(seen, list):
+          seen = []
+          state["downloads"][model_id] = seen
+        if device not in seen:
+          seen.append(device)
+          _nnlc_save_state(state)
+    self._serve_file(path, "application/json; charset=utf-8", allow_range=False)
+
+  def _nnlc_like(self, model_id: str) -> None:
+    device = self._nnlc_device()
+    if not device:
+      return self._json(401, {"error": "bad token"})
+    if not NNLC_SAFE_ID.match(model_id or ""):
+      return self._json(400, {"error": "bad model id"})
+    payload, err = self._nnlc_json_body(4096, allow_empty=True)
+    if payload is None:
+      return self._json(400, {"error": err})
+    want = payload.get("like")
+    if want is not None and not isinstance(want, bool):
+      return self._json(400, {"error": "like must be boolean"})
+    with LOCK:
+      index = _nnlc_load_index()
+      entry = next((m for m in index.get("models", [])
+                    if isinstance(m, dict) and str(m.get("id") or "") == model_id), None)
+      if entry is None:
+        return self._json(404, {"error": "model not found"})
+      state = _nnlc_load_state()
+      likes = state.setdefault("likes", {}).setdefault(model_id, [])
+      if not isinstance(likes, list):
+        likes = []
+        state["likes"][model_id] = likes
+      liked = device in likes
+      target = (not liked) if want is None else bool(want)
+      if target and not liked:
+        likes.append(device)
+      elif not target and liked:
+        likes.remove(device)
+      _nnlc_save_state(state)
+      result = {"ok": True, "liked": target, "likes": len(likes)}
+    self._json(200, result)
+
+  def _nnlc_delete(self, model_id: str) -> None:
+    if not NNLC_SAFE_ID.match(model_id or ""):
+      return self._json(400, {"error": "bad model id"})
+    path = nnlc_file_path(model_id)
+    with LOCK:
+      index = _nnlc_load_index()
+      models = index.get("models", [])
+      kept = [m for m in models if not (isinstance(m, dict) and str(m.get("id") or "") == model_id)]
+      if len(kept) == len(models):
+        return self._json(404, {"error": "model not found"})
+      index["models"] = kept
+      _nnlc_save_index(index)
+      state = _nnlc_load_state()
+      state.get("likes", {}).pop(model_id, None)
+      state.get("downloads", {}).pop(model_id, None)
+      _nnlc_save_state(state)
+      try:
+        if path and os.path.isfile(path):
+          os.remove(path)
+      except OSError:
+        pass
+    print(f"nnlc delete: {model_id}")
+    self._json(200, {"ok": True, "deleted": model_id})
 
   def _put_log(self, rel: str) -> None:
     if "/" not in rel.strip("/"):

@@ -615,17 +615,18 @@ kbd{font-family:var(--font-mono),monospace;font-size:10.5px;padding:1px 5px;bord
         <div class="panel" id="panel-models">
           <div class="h1row">
             <h1>模型</h1>
-            <div class="status"><i></i>已获取 4 个模型</div>
+            <div class="status"><i></i>公共 v25 · 42 个模型</div>
           </div>
-          <p class="sub">模型选择器：后台下载 .part（支持断点续传）→ SHA256 校验 → 原子替换安装 → 写 EplModelActive</p>
+          <p class="sub">模型选择器：公共 driving_models_v25.json（hf-mirror 回退）→ 后台下载 .part 断点续传 → SHA256 校验 → 原子替换 → 写 EplModelActive；官方内置仍走 stock modeld</p>
           <div class="sec-title">模型状态</div>
           <div class="card glass">
-            <div class="row"><div class="txt"><b>当前模型</b><span>选择后后台下载并校验，完成后自动切换</span></div><div class="ctrl"><span class="tag ok">tang-dmi-2021-v1</span></div></div>
-            <div class="row"><div class="txt"><b>状态</b><span id="modelStatus">已获取 4 个模型（12-28 18:20）</span></div><div class="ctrl"><span class="tag info">就绪</span></div></div>
-            <div class="row"><div class="txt"><b>模型列表</b><span>从服务器重新拉取清单（示例地址 119.29.232.132:8787）</span></div><div class="ctrl"><button class="btn" id="refreshModels">刷新</button></div></div>
+            <div class="row"><div class="txt"><b>当前模型</b><span>选择后后台下载并校验，完成后在下次上线生效</span></div><div class="ctrl"><span class="tag ok" id="modelCurrent">官方内置（stock）</span></div></div>
+            <div class="row"><div class="txt"><b>状态</b><span id="modelStatus">已获取 42 个模型（12-30 15:20）</span></div><div class="ctrl"><span class="tag info">就绪</span></div></div>
+            <div class="row"><div class="txt"><b>模型列表</b><span>从公共 v25 清单刷新（HuggingFace 失败自动回退 hf-mirror）</span></div><div class="ctrl"><button class="btn" id="refreshModels">刷新</button></div></div>
             <div class="row"><div class="txt"><b>可清理缓存</b><span id="cacheDesc">可清理：412 MB（2 个未使用模型）</span></div><div class="ctrl"><button class="btn" id="clearCache">清理</button></div></div>
-            <div class="row"><div class="txt"><b>官方内置模型</b><span>切回 openpilot 自带模型；已下载文件保留</span></div><div class="ctrl"><button class="btn" id="stockModel">切回</button></div></div>
-            <div class="row"><div class="txt"><b>模型筛选</b><span>全部 / 收藏 / 匹配本车</span></div><div class="ctrl"><div class="seg" data-seg><button aria-pressed="true">全部</button><button>收藏</button><button>匹配本车</button></div></div></div>
+            <div class="row"><div class="txt"><b>官方内置模型</b><span>切回 openpilot 自带模型（stock modeld）；已下载文件保留</span></div><div class="ctrl"><button class="btn" id="stockModel">切回</button></div></div>
+            <div class="row"><div class="txt"><b>模型筛选</b><span>全部 / 收藏 / 20Hz · 12 条/页</span></div><div class="ctrl"><div class="seg" data-seg><button aria-pressed="true">全部</button><button>收藏</button><button>20Hz</button></div></div></div>
+            <div class="row"><div class="txt"><b>分页</b><span id="modelPage">第 1 / 4 页</span></div><div class="ctrl"><button class="btn compact" id="modelPrev">上一页</button><button class="btn compact" id="modelNext">下一页</button></div></div>
           </div>
 
           <div class="sec-title">可用模型 <span class="hint">点击星标收藏 · 示例数据</span></div>
@@ -651,7 +652,25 @@ kbd{font-family:var(--font-mono),monospace;font-size:10.5px;padding:1px 5px;bord
               <div class="model-side"><span class="tag info">下载中</span></div>
             </div>
           </div>
-          <div class="note"><b>说明：</b>列表来自服务器静态 JSON；只接收同一 0.10.x 模型管线可加载的四件套，下载完成后校验 sha256 并原子替换。模型名与时间为示意数据。</div>
+          <div class="note"><b>说明：</b>列表来自公共 v25 清单的 bundles（SPTGPLN1 分块 pkl，sunnypilot-2026 管线），下载完成后校验 sha256 并原子替换；官方内置走 stock modeld，非内置走移植的 modeld_v2。模型名与时间为示意数据。</div>
+
+          <div class="sec-title">NNLC 神经网络横向 <span class="hint">原版逻辑 · 唐 DM-i 内置 · 默认关</span></div>
+          <div class="card glass">
+            <div class="row"><div class="txt"><b>启用 NNLC</b><span id="nnlcStatus">未启用 · 当前车型：内置唐模型 · 市场 1 个模型</span></div><div class="ctrl"><button class="switch" id="nnlcSwitch" role="switch" aria-checked="false" aria-label="启用 NNLC"></button></div></div>
+            <div class="row"><div class="txt"><b>内置模型</b><span>BYD_TANG_DMI_21 · 仅唐 DM-i 内置；其他车型没有内置文件时保持不可用，可从市场下载</span></div><div class="ctrl"><span class="tag ok" id="nnlcBuiltinTag">当前</span></div></div>
+            <div class="row"><div class="txt"><b>当前 NNLC 模型</b><span id="nnlcCurrent">官方内置 BYD_TANG_DMI_21.json</span></div><div class="ctrl"><span class="tag info" id="nnlcSource">内置</span></div></div>
+            <div class="row"><div class="txt"><b>导入发布</b><span id="nnlcImport">/data/media/0/easypilot/nnlc/import/ · 发布最新 .json 到市场</span></div><div class="ctrl"><button class="btn" id="nnlcUpload">发布</button></div></div>
+          </div>
+
+          <div class="sec-title">NNLC 市场 <span class="hint">按 op 选择的车型区分 · 按唯一设备计数</span></div>
+          <div class="card glass" id="nnlcList">
+            <div class="model-row">
+              <button class="star" id="nnlcLike" aria-label="点赞">☆</button>
+              <div class="model-main"><b id="nnlcMarketName">唐 DM-i 舒适横向模型</b><span id="nnlcMarketMeta">BYD_TANG_DMI_21 · 设备 abcdef · 赞 12 · 下载 34</span></div>
+              <div class="model-side"><button class="btn compact" id="nnlcUse">使用</button></div>
+            </div>
+          </div>
+          <div class="note"><b>说明：</b>NNLC 默认关闭；启用后缺模型或推理异常会逐拍回退原扭矩控制器。市场模型只显示当前 CarParams 指纹对应的车型；下载/点赞按 dongle 唯一设备计数，重复点击不刷量。</div>
         </div>
 
         <!-- ===== 视觉 ===== -->
@@ -1025,6 +1044,21 @@ kbd{font-family:var(--font-mono),monospace;font-size:10.5px;padding:1px 5px;bord
     if (card) card.hidden = !on;
   }
 
+  const nnlcState = { enabled: false, liked: false, likes: 12, downloads: 34, market: false };
+  let modelPage = 1;
+  function renderNnlc() {
+    const status = $('#nnlcStatus');
+    if (!status) return;
+    status.textContent = `${nnlcState.enabled ? '已启用' : '未启用'} · 当前${nnlcState.market ? '市场模型' : '内置唐模型'} · 市场 1 个模型`;
+    $('#nnlcBuiltinTag').textContent = nnlcState.market ? '可用' : '当前';
+    $('#nnlcCurrent').textContent = nnlcState.market ? '市场：唐 DM-i 舒适横向模型' : '官方内置 BYD_TANG_DMI_21.json';
+    $('#nnlcSource').textContent = nnlcState.market ? '市场' : '内置';
+    $('#nnlcLike').textContent = nnlcState.liked ? '★' : '☆';
+    $('#nnlcLike').classList.toggle('on', nnlcState.liked);
+    $('#nnlcMarketMeta').textContent = `BYD_TANG_DMI_21 · 设备 abcdef · 赞 ${nnlcState.likes} · 下载 ${nnlcState.downloads}`;
+    $('#nnlcUse').textContent = nnlcState.market ? '当前' : '使用';
+  }
+
   document.addEventListener('click', e => {
     // 开关
     const sw = e.target.closest('.switch');
@@ -1039,6 +1073,11 @@ kbd{font-family:var(--font-mono),monospace;font-size:10.5px;padding:1px 5px;bord
       if (sw.id === 'selfTune' && next && $('#overrideToggle')) {
         $('#overrideToggle').setAttribute('aria-checked', 'false');
         syncOverrideLabels();
+      }
+      if (sw.id === 'nnlcSwitch') {
+        nnlcState.enabled = next;
+        renderNnlc();
+        toast(next ? 'NNLC 已启用（下次上线生效，异常自动回退）' : 'NNLC 已关闭（原扭矩控制器继续工作）');
       }
       return;
     }
@@ -1070,6 +1109,34 @@ kbd{font-family:var(--font-mono),monospace;font-size:10.5px;padding:1px 5px;bord
     const modelAct = e.target.closest('[data-model-act]');
     if (modelAct) {
       toast(modelAct.textContent.trim() === '切换' ? '正在校验并切换模型…' : '开始下载模型（支持断点续传）…');
+      return;
+    }
+    if (e.target.closest('#modelPrev')) {
+      modelPage = Math.max(1, modelPage - 1);
+      $('#modelPage').textContent = `第 ${modelPage} / 4 页`;
+      return;
+    }
+    if (e.target.closest('#modelNext')) {
+      modelPage = Math.min(4, modelPage + 1);
+      $('#modelPage').textContent = `第 ${modelPage} / 4 页`;
+      return;
+    }
+    if (e.target.closest('#nnlcLike')) {
+      nnlcState.liked = !nnlcState.liked;
+      nnlcState.likes += nnlcState.liked ? 1 : -1;
+      renderNnlc();
+      toast(nnlcState.liked ? '已点赞（同设备不重复计数）' : '已取消点赞');
+      return;
+    }
+    if (e.target.closest('#nnlcUse')) {
+      nnlcState.market = true;
+      $('#nnlcImport').textContent = '/data/media/0/easypilot/nnlc/import/ · 已下载并校验市场模型';
+      renderNnlc();
+      toast('已切换到市场 NNLC 模型（下次上线生效）');
+      return;
+    }
+    if (e.target.closest('#nnlcUpload')) {
+      toast('已发布最新 .json 到 NNLC 市场（按本车车型）');
       return;
     }
     // Torque modal / crash modal
@@ -1426,6 +1493,22 @@ kbd{font-family:var(--font-mono),monospace;font-size:10.5px;padding:1px 5px;bord
     res.stepper = document.querySelector('[data-value="laneOffset"]').textContent === '+5 cm';
     minus.click();
     res.stepperReset = document.querySelector('[data-value="laneOffset"]').textContent === '0 cm';
+
+    // 模型分页 + NNLC 开关/点赞/切换
+    document.querySelector('.rail button[data-panel="models"]').click();
+    document.getElementById('modelNext').click();
+    res.modelPage = document.getElementById('modelPage').textContent === '第 2 / 4 页';
+    const nnlcSw = document.getElementById('nnlcSwitch');
+    nnlcSw.click();
+    res.nnlcEnable = nnlcSw.getAttribute('aria-checked') === 'true' &&
+      document.getElementById('nnlcStatus').textContent.includes('已启用');
+    document.getElementById('nnlcLike').click();
+    res.nnlcLike = document.getElementById('nnlcLike').textContent === '★' &&
+      document.getElementById('nnlcMarketMeta').textContent.includes('赞 13');
+    document.getElementById('nnlcUse').click();
+    res.nnlcUse = document.getElementById('nnlcUse').textContent === '当前' &&
+      document.getElementById('nnlcSource').textContent === '市场' &&
+      document.getElementById('nnlcCurrent').textContent.includes('市场');
 
     res.tokens = getComputedStyle(document.documentElement).getPropertyValue('--c-glass-sheet').trim();
     res.pass = Object.entries(res).every(([k, val]) => (k === 'tokens' ? !!val : val === true));

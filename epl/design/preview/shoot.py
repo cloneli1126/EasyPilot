@@ -99,6 +99,10 @@ def main() -> int:
             scroll_section(text)
             shot(f"settings-assist-part{idx}.png", 250)
 
+        pg.click(".rail button[data-panel=models]")
+        scroll_section("NNLC 神经网络横向")
+        shot("settings-models-nnlc.png", 250)
+
         pg.click(".rail button[data-panel=visuals]")
         scroll_section("限速与巡航")
         shot("settings-visuals-part2.png", 250)

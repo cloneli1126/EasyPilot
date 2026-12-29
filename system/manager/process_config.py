@@ -114,6 +114,7 @@ procs = [
   PythonProcess("deleter", "system.loggerd.deleter", always_run),
   PythonProcess("epl_collectord", "selfdrive.controls.lib.epl_collectord", always_run),
   PythonProcess("epl_model_managerd", "selfdrive.controls.lib.epl_model_managerd", always_run),
+  PythonProcess("epl_nnlc_marketd", "selfdrive.controls.lib.epl_nnlc_marketd", always_run),
   PythonProcess("epl_updaterd", "selfdrive.controls.lib.epl_updaterd", always_run),
   PythonProcess("epl_calibd", "selfdrive.controls.lib.epl_calibd", always_run),
   PythonProcess("dmonitoringd", "selfdrive.monitoring.dmonitoringd", driverview, enabled=(WEBCAM or not PC)),
