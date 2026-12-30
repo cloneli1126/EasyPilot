@@ -1811,6 +1811,7 @@ def copy_ui(tree: str, check_only: bool = False) -> list[str]:
     else:
         pairs += [
             ("trip.py", os.path.join("selfdrive", "ui", "layouts", "settings", "trip.py")),
+            ("dongle_restore.py", os.path.join("selfdrive", "ui", "layouts", "settings", "dongle_restore.py")),
             ("models.py", os.path.join("selfdrive", "ui", "layouts", "settings", "models.py")),
             ("software.py", os.path.join("selfdrive", "ui", "layouts", "settings", "software.py")),
             ("developer.py", os.path.join("selfdrive", "ui", "layouts", "settings", "developer.py")),

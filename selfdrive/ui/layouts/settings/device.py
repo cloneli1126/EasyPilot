@@ -15,8 +15,10 @@ from openpilot.system.ui.lib.multilang import multilang, tr, tr_noop
 from openpilot.system.ui.widgets import Widget, DialogResult
 from openpilot.system.ui.widgets.confirm_dialog import ConfirmDialog, alert_dialog
 from openpilot.system.ui.widgets.html_render import HtmlModal
+from openpilot.system.ui.widgets.keyboard import Keyboard
 from openpilot.system.ui.widgets.list_view import text_item, button_item, dual_button_item
 from openpilot.system.ui.widgets.option_dialog import MultiOptionDialog
+from openpilot.selfdrive.ui.layouts.settings.dongle_restore import current_dongle_id, format_current, normalize_dongle_id
 from openpilot.system.ui.widgets.scroller_tici import Scroller
 
 # Description constants
@@ -28,6 +30,9 @@ DESCRIPTIONS = {
   'force_offroad': tr_noop(
     "开启后设备保持离线（Always Offroad），即使车辆点火也不启动行车进程；联网与模型下载仍可用。"
     "关闭后恢复随点火自动上线。设备重启/manager 重启后会退出强制下线，避免忘在离线状态。"),
+  'restore_dongle': tr_noop(
+    "正常换分支部署不会改变 Dongle ID；仅因参数被清空、注册失败变成 UnregisteredDevice 等异常需要恢复时使用。"
+    "输入旧设备生成的 Dongle ID，保存后需重启设备生效。"),
 }
 
 
@@ -42,6 +47,7 @@ class DeviceLayout(Widget):
     self._pair_device_dialog: PairingDialog | None = None
     self._fcc_dialog: HtmlModal | None = None
     self._training_guide: TrainingGuide | None = None
+    self._dongle_keyboard = Keyboard(max_text_size=64, min_text_size=1)
 
     items = self._initialize_items()
     self._scroller = Scroller(items, line_separator=True, spacing=0)
@@ -66,8 +72,17 @@ class DeviceLayout(Widget):
     self._power_off_btn = dual_button_item(lambda: tr("Reboot"), lambda: tr("Power Off"),
                                            left_callback=self._reboot_prompt, right_callback=self._power_off_prompt)
 
+    self._restore_dongle_btn = button_item(
+      lambda: tr("恢复 Dongle ID"),
+      lambda: tr("恢复"),
+      lambda: tr(DESCRIPTIONS['restore_dongle']),
+      callback=self._restore_dongle_prompt,
+      enabled=ui_state.is_offroad,
+    )
+
     items = [
       text_item(lambda: tr("Dongle ID"), self._params.get("DongleId") or (lambda: tr("N/A"))),
+      self._restore_dongle_btn,
       text_item(lambda: tr("Serial"), self._params.get("HardwareSerial") or (lambda: tr("N/A"))),
       self._pair_device_btn,
       button_item(lambda: tr("Driver Camera"), lambda: tr("PREVIEW"), lambda: tr(DESCRIPTIONS['driver_camera']),
@@ -126,6 +141,52 @@ class DeviceLayout(Widget):
       return
     self._params.put_bool_nonblocking("OffroadMode", enable)
     self._offroad_mode = enable
+
+  def _restore_dongle_prompt(self):
+    if ui_state.engaged or not ui_state.is_offroad():
+      gui_app.set_modal_overlay(alert_dialog(tr("请先停车并退出辅助驾驶再恢复 Dongle ID")))
+      return
+    self._dongle_keyboard.reset()
+    self._dongle_keyboard.set_title(tr("恢复 Dongle ID"), tr("输入旧设备生成的 Dongle ID，保存后需重启设备生效"))
+    gui_app.set_modal_overlay(self._dongle_keyboard, callback=self._on_restore_dongle_submit)
+
+  def _on_restore_dongle_submit(self, result: int):
+    if result != DialogResult.CONFIRM:
+      return
+    if ui_state.engaged or not ui_state.is_offroad():
+      gui_app.set_modal_overlay(alert_dialog(tr("请先停车并退出辅助驾驶再恢复 Dongle ID")))
+      return
+    try:
+      new_id = normalize_dongle_id(self._dongle_keyboard.text)
+    except ValueError as e:
+      gui_app.set_modal_overlay(alert_dialog(tr(str(e))))
+      return
+
+    current = current_dongle_id(self._params.get("DongleId"))
+    if new_id == current:
+      gui_app.set_modal_overlay(alert_dialog(tr("当前 Dongle ID 已是该值，无需修改")))
+      return
+
+    dialog = ConfirmDialog(
+      tr("将 Dongle ID 从 {} 改为 {}？保存后需要重启设备生效。").format(format_current(current), new_id),
+      tr("恢复"),
+    )
+    gui_app.set_modal_overlay(dialog, callback=lambda confirm_result: self._perform_restore_dongle(new_id, confirm_result))
+
+  def _perform_restore_dongle(self, new_id: str, result: int):
+    if result != DialogResult.CONFIRM:
+      return
+    if ui_state.engaged or not ui_state.is_offroad():
+      gui_app.set_modal_overlay(alert_dialog(tr("请先停车并退出辅助驾驶再恢复 Dongle ID")))
+      return
+    self._params.put("DongleId", new_id)
+    # 旧 token 绑定旧 DongleId，清掉后日志/NNLC 会在下次请求按新 ID 自动重新注册
+    for key in ("EplLogUploadToken", "EplNnlcToken"):
+      try:
+        self._params.remove(key)
+      except Exception:
+        pass
+    gui_app.set_modal_overlay(alert_dialog(tr("Dongle ID 已保存，请重启设备后生效")))
 
   def _render(self, rect):
     self._scroller.render(rect)

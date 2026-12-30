@@ -163,12 +163,13 @@ def _install_stubs():
 
     def __init__(self):
       self.offroad_callbacks = []
+      self.started = False
 
     def add_offroad_transition_callback(self, cb):
       self.offroad_callbacks.append(cb)
 
     def is_offroad(self):
-      return True
+      return not self.started
 
   ui_state_mod.ui_state = UiState()
 
@@ -204,6 +205,33 @@ def _install_stubs():
   html_render.HtmlModal = type("HtmlModal", (), {})
   option_dialog = _module("openpilot.system.ui.widgets.option_dialog")
   option_dialog.MultiOptionDialog = type("MultiOptionDialog", (), {})
+
+  class FakeKeyboard:
+    def __init__(self, max_text_size=255, min_text_size=0, password_mode=False, show_password_toggle=False):
+      self.max_text_size = max_text_size
+      self.min_text_size = min_text_size
+      self.text = ""
+      self.title = ""
+      self.sub_title = ""
+      self.reset_count = 0
+
+    def reset(self, min_text_size=None):
+      self.text = ""
+      self.reset_count += 1
+
+    def set_title(self, title, sub_title=""):
+      self.title = title
+      self.sub_title = sub_title
+
+  kb = _module("openpilot.system.ui.widgets.keyboard")
+  kb.Keyboard = FakeKeyboard
+
+  # 运行树里的 dongle_restore 纯逻辑模块（真实加载，供 device.py import）
+  dr_path = os.path.join(DEFAULT_TREE, "selfdrive", "ui", "layouts", "settings", "dongle_restore.py")
+  dr_spec = importlib.util.spec_from_file_location("openpilot.selfdrive.ui.layouts.settings.dongle_restore", dr_path)
+  dr_mod = importlib.util.module_from_spec(dr_spec)
+  sys.modules[dr_spec.name] = dr_mod
+  dr_spec.loader.exec_module(dr_mod)
 
   lv = _module("openpilot.system.ui.widgets.list_view")
 
@@ -260,8 +288,8 @@ def run(tree: str) -> int:
   params = layout._params
   ui_state = sys.modules["openpilot.selfdrive.ui.ui_state"].ui_state
 
-  if len(layout._scroller.items) != 10:
-    failures.append(f"设备页应有 10 项（官方 9 + 强制下线/上线），实际 {len(layout._scroller.items)}")
+  if len(layout._scroller.items) != 11:
+    failures.append(f"设备页应有 11 项（官方 9 + 强制下线/上线 + 恢复 Dongle ID），实际 {len(layout._scroller.items)}")
   if layout._force_offroad_btn.button_text() != "强制下线":
     failures.append("默认按钮应为「强制下线」")
   if "随点火自动上下线" not in layout._force_offroad_btn.description():
@@ -328,11 +356,65 @@ def run(tree: str) -> int:
   if layout._scroller.shown != 1 or layout._scroller.rendered != 1:
     failures.append("show_event/_render 未走到 Scroller")
 
+  # DongleId 恢复：非法输入拦截、正常输入确认后写入、需重启提示
+  params.put("DongleId", "old1234567890abcd")
+  params.put("EplLogUploadToken", "old-log-token")
+  params.put("EplNnlcToken", "old-nnlc-token")
+  layout._restore_dongle_prompt()
+  kb = state["overlay"]
+  if not hasattr(kb, "set_title") or "旧设备" not in kb.sub_title:
+    failures.append("恢复 Dongle ID 应弹出键盘并带说明")
+  kb.text = "bad id"
+  state["callback"](mod.DialogResult.CONFIRM)
+  if params.get("DongleId") != "old1234567890abcd" or not isinstance(state["overlay"], FakeAlert):
+    failures.append("非法 Dongle ID 不应写入，且应弹出错误提示")
+
+  layout._restore_dongle_prompt()
+  kb = state["overlay"]
+  kb.text = " cb38263377b873ee "
+  state["callback"](mod.DialogResult.CONFIRM)
+  dlg = state["overlay"]
+  if not isinstance(dlg, FakeDialog) or "cb38263377b873ee" not in dlg.text:
+    failures.append("合法 Dongle ID 应弹出确认框并展示新旧值")
+  state["callback"](mod.DialogResult.CANCEL)
+  if params.get("DongleId") != "old1234567890abcd":
+    failures.append("取消确认不应修改 DongleId")
+  layout._restore_dongle_prompt()
+  kb = state["overlay"]
+  kb.text = "cb38263377b873ee"
+  state["callback"](mod.DialogResult.CONFIRM)
+  state["callback"](mod.DialogResult.CONFIRM)
+  if params.get("DongleId") != "cb38263377b873ee":
+    failures.append("确认后未写入新 DongleId")
+  if params.get("EplLogUploadToken") is not None or params.get("EplNnlcToken") is not None:
+    failures.append("修改 DongleId 后应清掉绑定旧 ID 的日志/NNLC token")
+  if not isinstance(state["overlay"], FakeAlert) or "重启" not in state["overlay"].text:
+    failures.append("保存后应提示重启设备生效")
+
+  layout._restore_dongle_prompt()
+  kb = state["overlay"]
+  kb.text = "cb38263377b873ee"
+  state["callback"](mod.DialogResult.CONFIRM)
+  if not isinstance(state["overlay"], FakeAlert):
+    failures.append("DongleId 未变化时应提示无需修改")
+
+  # engaged / onroad 时禁止恢复
+  ui_state.engaged = True
+  layout._restore_dongle_prompt()
+  if not isinstance(state["overlay"], FakeAlert):
+    failures.append("engaged 时应禁止恢复 Dongle ID")
+  ui_state.engaged = False
+  ui_state.started = True
+  layout._restore_dongle_prompt()
+  if not isinstance(state["overlay"], FakeAlert):
+    failures.append("onroad 时应禁止恢复 Dongle ID")
+  ui_state.started = False
+
   if failures:
     for f in failures:
       print("FAIL " + f)
     return 1
-  print("ok   device_ui_smoke 10 items + force offline/online confirm + engaged guard + readback")
+  print("ok   device_ui_smoke 11 items + force offline/online confirm + DongleId restore + guards")
   return 0
 
 

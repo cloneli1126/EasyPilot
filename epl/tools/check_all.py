@@ -117,6 +117,7 @@ def main() -> int:
         ([py, os.path.join("server", "test_updates.py")], "更新补丁发布/路由"),
         ([py, os.path.join("server", "test_nnlc_market.py")], "NNLC 市场后端"),
         ([py, os.path.join("server", "test_e2e.py")], "日志上传端到端"),
+        ([py, os.path.join("src", "features", "ui", "test_dongle_restore.py"), args.tree], "DongleId 恢复"),
     ]
 
     if kind in ("0.10", "1.0"):
