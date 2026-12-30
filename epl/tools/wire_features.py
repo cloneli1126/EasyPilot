@@ -665,6 +665,40 @@ UPDATE_SRC = os.path.join(REPO, "src", "features", "update")
 
 
 CALIB_SRC = os.path.join(REPO, "src", "features", "calibration")
+TRIP_SRC = os.path.join(REPO, "src", "features", "trip")
+
+
+def copy_trip(tree: str, check_only: bool = False) -> list[str]:
+    """把行程统计核心与守护进程拷进 selfdrive/controls/lib。"""
+    out = []
+    for name in ("epl_trip.py", "epl_tripd.py"):
+        src = os.path.join(TRIP_SRC, name)
+        dst = os.path.join(tree, SUB, "selfdrive", "controls", "lib", name)
+        if os.path.exists(dst) and read(dst) == read(src):
+            out.append(f"up to date   selfdrive/controls/lib/{name}")
+            continue
+        if not check_only:
+            shutil.copyfile(src, dst)
+        out.append(f"copied       selfdrive/controls/lib/{name}")
+    return out
+
+
+def patch_process_config_trip(path: str, check_only: bool = False) -> str:
+    """挂上 epl_tripd（always_run）：重启机器后自动恢复心跳，并持续统计本机行程。"""
+    src = read(path)
+    if '"epl_tripd"' in src:
+        return "already wired"
+    m = re.search(r'^(\s*)PythonProcess\("epl_calibd",[^\n]*\n', src, re.M)
+    if m is None:
+        m = re.search(r'^(\s*)PythonProcess\("epl_collectord",[^\n]*\n', src, re.M)
+    if m is None:
+        raise SystemExit("process_config.py: epl_calibd/epl_collectord Process anchor not found (trip)")
+    module = (SUB + "." if SUB else "") + "selfdrive.controls.lib.epl_tripd"
+    line = f'{m.group(1)}PythonProcess("epl_tripd", "{module}", always_run),\n'
+    out = src[:m.end()] + line + src[m.end():]
+    if not check_only:
+        write(path, out)
+    return "patched"
 
 
 def copy_calib(tree: str, check_only: bool = False) -> list[str]:
@@ -1776,6 +1810,7 @@ def copy_ui(tree: str, check_only: bool = False) -> list[str]:
         pass
     else:
         pairs += [
+            ("trip.py", os.path.join("selfdrive", "ui", "layouts", "settings", "trip.py")),
             ("models.py", os.path.join("selfdrive", "ui", "layouts", "settings", "models.py")),
             ("software.py", os.path.join("selfdrive", "ui", "layouts", "settings", "software.py")),
             ("developer.py", os.path.join("selfdrive", "ui", "layouts", "settings", "developer.py")),
@@ -3069,6 +3104,7 @@ def main() -> int:
         ((SUB + "/" if SUB else "") + "system/manager/process_config.py", patch_process_config(targets["process_config.py"], args.check)),
         ((SUB + "/" if SUB else "") + "common/params_keys.h (calib)", patch_params_keys_calib(targets["params_keys.h"], args.check)),
         ((SUB + "/" if SUB else "") + "system/manager/process_config.py (calib)", patch_process_config_calib(targets["process_config.py"], args.check)),
+        ((SUB + "/" if SUB else "") + "system/manager/process_config.py (trip)", patch_process_config_trip(targets["process_config.py"], args.check)),
         ((SUB + "/" if SUB else "") + "common/params_keys.h (speed limit)", patch_params_keys_speed_limit(targets["params_keys.h"], args.check)),
         ((SUB + "/" if SUB else "") + "common/params_keys.h (visuals)", patch_params_keys_visuals(targets["params_keys.h"], args.check)),
         ((SUB + "/" if SUB else "") + "common/params_keys.h (p1)", patch_params_keys_p1(targets["params_keys.h"], args.check)),
@@ -3091,6 +3127,7 @@ def main() -> int:
       + patch_force_offroad_backend(tree, args.check)
     copies = (copy_mads(tree, args.check) + copy_telemetry(tree, args.check)
               + copy_collector(tree, args.check) + copy_calib(tree, args.check)
+              + copy_trip(tree, args.check)
               + copy_p1(tree, args.check) + copy_p2(tree, args.check))
     if not SUB:
         copies += copy_models(tree, args.check)

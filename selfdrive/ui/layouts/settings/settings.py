@@ -1,7 +1,7 @@
-"""EasyPilot 0.10.x 设置页：玻璃侧栏 + 品牌/版本 + 导航图标 + 视觉/模型面板。
+"""EasyPilot 0.10.x 设置页：玻璃侧栏 + 品牌/版本 + 导航图标 + 视觉/模型/行程面板。
 
-实车走 0.10.3 分体模型管线，侧栏顺序与 1.0 对齐：
-Device / Network / Toggles / Assist / Models / Visuals / Software / Firehose / Developer。
+侧栏顺序：
+Device / Network / Toggles / Assist / Trip / Models / Visuals / Software / Vehicle / Firehose / Developer。
 绘制改动不影响任何按钮命中矩形。
 """
 
@@ -14,6 +14,7 @@ from openpilot.selfdrive.ui.layouts.settings.developer import DeveloperLayout
 from openpilot.selfdrive.ui.layouts.settings.assist import AssistLayout
 from openpilot.selfdrive.ui.layouts.settings.vehicle import VehicleLayout
 from openpilot.selfdrive.ui.layouts.settings.models import ModelsLayout
+from openpilot.selfdrive.ui.layouts.settings.trip import TripLayout
 from openpilot.selfdrive.ui.layouts.settings.visuals import VisualsLayout
 from openpilot.selfdrive.ui.layouts.settings.device import DeviceLayout
 from openpilot.selfdrive.ui.layouts.settings.firehose import FirehoseLayout
@@ -30,19 +31,20 @@ from openpilot.system.ui.widgets.network import NetworkUI
 SIDEBAR_WIDTH = 500
 CLOSE_BTN_SIZE = 200
 CLOSE_ICON_SIZE = 70
-NAV_BTN_HEIGHT = 62
+NAV_BTN_HEIGHT = 56
 PANEL_MARGIN = 50
 LOGO_SIZE = 84
 BRAND_NAME = "EasyPilot"
 BRAND_SUB = "BYD TANG DM-i"
 
-NAV_ICON_SIZE = 36
-NAV_TEXT_SIZE = 46
+NAV_ICON_SIZE = 32
+NAV_TEXT_SIZE = 42
 NAV_ICON_FILES = {
   "DEVICE": "icons/epl_nav_device.png",
   "NETWORK": "icons/epl_nav_network.png",
   "TOGGLES": "icons/epl_nav_toggles.png",
   "ASSIST": "icons/epl_nav_assist.png",
+  "TRIP": "icons/epl_nav_trip.png",
   "MODELS": "icons/epl_nav_models.png",
   "VISUALS": "icons/epl_nav_visuals.png",
   "SOFTWARE": "icons/epl_nav_software.png",
@@ -90,12 +92,13 @@ class PanelType(IntEnum):
   NETWORK = 1
   TOGGLES = 2
   ASSIST = 3
-  MODELS = 4
-  VISUALS = 5
-  SOFTWARE = 6
-  VEHICLE = 7
-  FIREHOSE = 8
-  DEVELOPER = 9
+  TRIP = 4
+  MODELS = 5
+  VISUALS = 6
+  SOFTWARE = 7
+  VEHICLE = 8
+  FIREHOSE = 9
+  DEVELOPER = 10
 
 
 @dataclass
@@ -119,6 +122,7 @@ class SettingsLayout(Widget):
       PanelType.NETWORK: PanelInfo(tr_noop("Network"), NetworkUI(wifi_manager)),
       PanelType.TOGGLES: PanelInfo(tr_noop("Toggles"), TogglesLayout()),
       PanelType.ASSIST: PanelInfo(tr_noop("Assist"), AssistLayout()),
+      PanelType.TRIP: PanelInfo(tr_noop("行程"), TripLayout()),
       PanelType.MODELS: PanelInfo(tr_noop("Models"), ModelsLayout()),
       PanelType.VISUALS: PanelInfo(tr_noop("Visuals"), VisualsLayout()),
       PanelType.SOFTWARE: PanelInfo(tr_noop("Software"), SoftwareLayout()),
@@ -198,8 +202,8 @@ class SettingsLayout(Widget):
     # Store close button rect for click detection
     self._close_btn_rect = close_btn_rect
 
-    # Navigation buttons（10 项，从 344 开始、行高 62：344 + 10*62 = 964 < 底部版本信息 991）
-    y = rect.y + 344
+    # Navigation buttons（11 项，从 340 开始、行高 56：340 + 11*56 = 956 < 底部版本信息 991）
+    y = rect.y + 340
     for panel_type, panel_info in self._panels.items():
       button_rect = rl.Rectangle(rect.x + 50, y, rect.width - 150, NAV_BTN_HEIGHT)
 

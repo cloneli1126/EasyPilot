@@ -89,7 +89,7 @@ def main() -> int:
 
         # 3) settings panels
         pg.click("#tabs button[data-goto=settings]")
-        for panel in ("assist", "visuals", "vehicle", "models", "developer", "device", "software", "toggles"):
+        for panel in ("assist", "trip", "visuals", "vehicle", "models", "developer", "device", "software", "toggles"):
             pg.click(f".rail button[data-panel={panel}]")
             shot(f"settings-{panel}.png", 300)
 

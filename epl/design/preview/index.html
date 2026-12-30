@@ -450,6 +450,10 @@ kbd{font-family:var(--font-mono),monospace;font-size:10.5px;padding:1px 5px;bord
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="8.2"/><path d="M3.9 12h6.3M13.8 12h6.3M12 12v8.1"/></svg>
           辅助 <span class="cnt">32</span>
         </button>
+        <button class="nav-btn" data-panel="trip">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V10M10 20V6M16 20v-7M21 20H3"/><path d="m5 8 5-3 5 2 5-4"/></svg>
+          行程 <span class="cnt">128</span>
+        </button>
         <button class="nav-btn" data-panel="models">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="7" y="7" width="10" height="10" rx="2"/><path d="M10 3.5v3M14 3.5v3M10 17.5v3M14 17.5v3M3.5 10h3M3.5 14h3M17.5 10h3M17.5 14h3"/></svg>
           模型
@@ -608,6 +612,41 @@ kbd{font-family:var(--font-mono),monospace;font-size:10.5px;padding:1px 5px;bord
             <div class="row"><div class="txt"><b>标定步骤</b><span>挂 P 挡且车辆静止后可开始</span></div><div class="ctrl"><span class="val" id="calibStep">未开始</span></div></div>
             <div class="row"><div class="txt"><b>标定结果</b><span>完成后写入标定结果</span></div><div class="ctrl"><span class="val" id="calibResult">未开始</span></div></div>
             <div class="row"><div class="txt"><b>标定动画</b><span>手机动画提示复用数据采集器网页</span></div><div class="ctrl"><span class="val">打开数据采集器后可用</span></div></div>
+          </div>
+        </div>
+
+        <!-- ===== 行程 ===== -->
+        <div class="panel" id="panel-trip">
+          <div class="h1row">
+            <h1>行程</h1>
+            <div class="status"><i></i>128 次 · 1880.5 km</div>
+          </div>
+          <p class="sub">开去哪数据上报：行程结束自动上传；上传失败保留待补传，重启继续；报表每秒刷新，历史/生涯本地留存，云端失败不清空</p>
+
+          <div class="sec-title">本次行程 <span class="hint">上行 12.46 km · 17 分钟</span></div>
+          <div class="card glass">
+            <div class="row"><div class="txt"><b>总里程 / 辅助里程</b><span>辅助里程占比 89%</span></div><div class="ctrl"><span class="val">12.46 km / 11.10 km</span></div></div>
+            <div class="row"><div class="txt"><b>总时长 / 辅助时长</b><span>最长连续辅助 4 分钟</span></div><div class="ctrl"><span class="val">17 分钟 / 14 分钟</span></div></div>
+            <div class="row"><div class="txt"><b>平均 / 最高车速</b><span>仅统计行驶中速度</span></div><div class="ctrl"><span class="val">44.2 / 121.5 km/h</span></div></div>
+            <div class="row"><div class="txt"><b>驾驶员接管</b><span>辅助中踩刹车或退出</span></div><div class="ctrl"><span class="tag warn">11 次</span></div></div>
+            <div class="row"><div class="txt"><b>打灯变道</b><span>ALC 成功变道次数</span></div><div class="ctrl"><span class="val">23 次</span></div></div>
+            <div class="row"><div class="txt"><b>温度 / CPU / 内存</b><span>本次行程最高值</span></div><div class="ctrl"><span class="val">73.5°C · 114.5% · 65.2%</span></div></div>
+          </div>
+
+          <div class="sec-title">历史行程 <span class="hint">最近 6 次</span></div>
+          <div class="card glass">
+            <div class="row"><div class="txt"><b>12-30</b><span>12.46 km · 17 分钟 · 辅助 89% · 接管 11</span></div><div class="ctrl"><span class="val">12.5 km</span></div></div>
+            <div class="row"><div class="txt"><b>12-29</b><span>52.30 km · 48 分钟 · 辅助 86% · 接管 3</span></div><div class="ctrl"><span class="val">52.3 km</span></div></div>
+            <div class="row"><div class="txt"><b>12-28</b><span>184.90 km · 152 分钟 · 辅助 91% · 接管 7</span></div><div class="ctrl"><span class="val">184.9 km</span></div></div>
+            <div class="row"><div class="txt"><b>12-27</b><span>30.10 km · 31 分钟 · 辅助 88% · 接管 2</span></div><div class="ctrl"><span class="val">30.1 km</span></div></div>
+          </div>
+
+          <div class="sec-title">生涯累计 <span class="hint">128 次</span></div>
+          <div class="card glass">
+            <div class="row"><div class="txt"><b>生涯里程</b><span>辅助 1500.0 km</span></div><div class="ctrl"><span class="val">1880.5 km</span></div></div>
+            <div class="row"><div class="txt"><b>生涯时长</b><span>含辅助时长 12.4 小时</span></div><div class="ctrl"><span class="val">16.8 小时</span></div></div>
+            <div class="row"><div class="txt"><b>云端上报</b><span id="tripCloud">心跳正常 · 12 秒前 · 待上传 0</span></div><div class="ctrl"><span class="tag ok">正常</span></div></div>
+            <div class="row"><div class="txt"><b>设备标识</b><span>取自 DongleId；服务地址见 EplTripUrl</span></div><div class="ctrl"><span class="val">dev1234…890</span></div></div>
           </div>
         </div>
 
@@ -893,7 +932,7 @@ kbd{font-family:var(--font-mono),monospace;font-size:10.5px;padding:1px 5px;bord
     </section>
   </div>
 
-  <div class="foot"><kbd>1</kbd> 行车 · <kbd>2</kbd> 设置 · 侧栏切换 10 个面板 · 行车页顶部按钮切换演示情景 · 示意数据，以实车为准</div>
+  <div class="foot"><kbd>1</kbd> 行车 · <kbd>2</kbd> 设置 · 侧栏切换 11 个面板 · 行车页顶部按钮切换演示情景 · 示意数据，以实车为准</div>
 </div>
 
 <script>
@@ -1427,6 +1466,10 @@ kbd{font-family:var(--font-mono),monospace;font-size:10.5px;padding:1px 5px;bord
     const pick = seg.querySelectorAll('button')[2];
     pick.click();
     res.segPress = pick.getAttribute('aria-pressed') === 'true';
+
+    document.querySelector('.rail button[data-panel="trip"]').click();
+    res.tripPanel = document.querySelector('.panel.active').id === 'panel-trip' &&
+      document.querySelectorAll('#panel-trip .row').length >= 10;
 
     document.querySelector('.rail button[data-panel="visuals"]').click();
     res.railSwitch = document.querySelector('.panel.active').id === 'panel-visuals';

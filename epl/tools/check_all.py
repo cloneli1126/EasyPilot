@@ -111,6 +111,8 @@ def main() -> int:
         ([py, os.path.join("src", "features", "models", "test_models.py")], "模型列表解析"),
         ([py, os.path.join("src", "features", "models", "test_model_manager.py")], "模型管理器"),
         ([py, os.path.join("src", "features", "models", "test_model_managerd.py")], "模型管理守护"),
+        ([py, os.path.join("src", "features", "trip", "test_trip.py")], "行程统计与开去哪上报"),
+        ([py, os.path.join("src", "features", "trip", "test_tripd.py")], "行程守护进程"),
         ([py, os.path.join("src", "features", "update", "test_updater.py")], "在线更新核心/守护"),
         ([py, os.path.join("server", "test_updates.py")], "更新补丁发布/路由"),
         ([py, os.path.join("server", "test_nnlc_market.py")], "NNLC 市场后端"),
@@ -131,6 +133,7 @@ def main() -> int:
                 checks.append(([py, os.path.join("tools", "hud_smoke.py"), "--tree", args.tree], "HUD 冒烟"))
                 checks.append(([py, os.path.join("tools", "visuals_ui_smoke.py"), "--tree", args.tree], "视觉面板冒烟"))
                 checks.append(([py, os.path.join("tools", "assist_ui_smoke.py"), "--tree", args.tree], "辅助面板冒烟"))
+                checks.append(([py, os.path.join("tools", "trip_ui_smoke.py"), "--tree", args.tree], "行程面板冒烟"))
                 checks.append(([py, os.path.join("tools", "models_ui_smoke.py"), "--tree", args.tree], "模型面板冒烟"))
                 checks.append(([py, os.path.join("tools", "software_ui_smoke.py"), "--tree", args.tree], "在线更新面板冒烟"))
                 checks.append(([py, os.path.join("tools", "developer_ui_smoke.py"), "--tree", args.tree], "开发面板冒烟"))
@@ -141,6 +144,7 @@ def main() -> int:
                 checks.append(([py, os.path.join("tools", "hud_smoke.py"), "--tree", args.tree], "HUD 冒烟"))
                 checks.append(([py, os.path.join("tools", "visuals_ui_smoke.py"), "--tree", args.tree], "视觉面板冒烟"))
                 checks.append(([py, os.path.join("tools", "assist_ui_smoke.py"), "--tree", args.tree], "辅助面板冒烟"))
+                checks.append(([py, os.path.join("tools", "trip_ui_smoke.py"), "--tree", args.tree], "行程面板冒烟"))
                 checks.append(([py, os.path.join("tools", "scroller_group_test.py"), "--tree", args.tree], "分组布局"))
                 checks.append(([py, os.path.join("tools", "models_ui_smoke.py"), "--tree", args.tree], "模型面板冒烟"))
 

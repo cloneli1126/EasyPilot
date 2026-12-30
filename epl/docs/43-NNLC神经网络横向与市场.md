@@ -77,7 +77,7 @@
 - `epl/server/test_nnlc_market.py`：注册、上传幂等、公开列表、按车型过滤、唯一设备下载/点赞计数、管理删除、鉴权与 413。
 - `epl/tools/models_ui_smoke.py`：NNLC 面板构造、内置解析、市场列表、启用开关、点赞、切换、文件缺失回退、发布按钮。
 - `epl/design/preview/index.html`：模型分页与 NNLC 区间自检通过；新增 `shots/settings-models-nnlc.png`。
-- `epl/tools/check_all.py`：**51/51 全部通过**（开发树；随后同步 `elp-deploy` 再跑部署树）。
+- `epl/tools/check_all.py`：当前两树均 **54/54 全部通过**（含行程新测试；NNLC 导入当轮为 51/51）。
 
 ## 7. 待确认 / 实车验证
 

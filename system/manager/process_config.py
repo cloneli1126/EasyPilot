@@ -117,6 +117,8 @@ procs = [
   PythonProcess("epl_nnlc_marketd", "selfdrive.controls.lib.epl_nnlc_marketd", always_run),
   PythonProcess("epl_updaterd", "selfdrive.controls.lib.epl_updaterd", always_run),
   PythonProcess("epl_calibd", "selfdrive.controls.lib.epl_calibd", always_run),
+  # 行程统计 + 开去哪心跳/行程上报：always_run 保证重启机器后自动心跳，不依赖外部脚本
+  PythonProcess("epl_tripd", "selfdrive.controls.lib.epl_tripd", always_run),
   PythonProcess("dmonitoringd", "selfdrive.monitoring.dmonitoringd", driverview, enabled=(WEBCAM or not PC)),
   PythonProcess("qcomgpsd", "system.qcomgpsd.qcomgpsd", qcomgps, enabled=TICI),
   PythonProcess("pandad", "selfdrive.pandad.pandad", always_run),
